@@ -17,8 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GetCursorPos, IDI_APPLICATION, LoadIconW, MF_STRING, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_RBUTTONUP, WNDCLASSW,
-    WS_OVERLAPPED,
+    TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{Result, w};
 
@@ -147,6 +147,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if event == WM_CONTEXTMENU || event == WM_RBUTTONUP {
                     show_menu(hwnd);
                 }
+                LRESULT(0)
+            }
+            WM_DISPLAYCHANGE => {
+                crate::app::DISPLAYS_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
                 LRESULT(0)
             }
             WM_DESTROY => {
