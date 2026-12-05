@@ -1,12 +1,14 @@
 //! Pure logic ported from snowdrift-gnome's `src/core/`: no Windows calls here.
 
 pub mod bottom_pile;
+pub mod falls;
 pub mod frame_stats;
 pub mod heightmap;
 pub mod icon;
 pub mod ledges;
 pub mod rng;
 pub mod settings;
+pub mod side_resize;
 pub mod snowfield;
 pub mod spans;
 pub mod spindrift;

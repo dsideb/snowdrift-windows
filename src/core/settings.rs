@@ -43,6 +43,8 @@ pub struct PileSettings {
     pub window_max_depth: f64,
     /// Wind erosion multiplier on window tops.
     pub window_erosion: f64,
+    /// Snow crumbles off moved windows (animated); false: it just goes.
+    pub window_crumble: bool,
 }
 
 impl PileSettings {
@@ -75,6 +77,7 @@ impl Default for PileSettings {
             windows: true,
             window_max_depth: 18.0,
             window_erosion: 2.0,
+            window_crumble: true,
         }
     }
 }
@@ -159,6 +162,7 @@ impl Settings {
              pile-windows = {}\n\
              pile-window-max-depth = {}\n\
              pile-window-erosion = {}\n\
+             pile-window-crumble = {}\n\
              pile-melt-rate = {}\n\
              pile-growth = {}\n\
              pile-erosion = {}\n\
@@ -182,6 +186,7 @@ impl Settings {
             p.windows,
             p.window_max_depth,
             p.window_erosion,
+            p.window_crumble,
             p.params.melt_rate,
             p.params.growth,
             p.params.erosion,
@@ -234,6 +239,7 @@ impl Settings {
                 "pile-windows" => set(&mut o.pile.windows, flag(value)),
                 "pile-window-max-depth" => set(&mut o.pile.window_max_depth, num(value)),
                 "pile-window-erosion" => set(&mut o.pile.window_erosion, num(value)),
+                "pile-window-crumble" => set(&mut o.pile.window_crumble, flag(value)),
                 "pile-melt-rate" => set(&mut o.pile.params.melt_rate, num(value)),
                 "pile-growth" => set(&mut o.pile.params.growth, num(value)),
                 "pile-erosion" => set(&mut o.pile.params.erosion, num(value)),
@@ -275,6 +281,7 @@ mod tests {
         s.pile.windows = false;
         s.pile.window_max_depth = 30.0;
         s.pile.window_erosion = 0.5;
+        s.pile.window_crumble = false;
         s.pile.params.melt_rate = 0.5;
         s.pile.params.growth = 10.0;
         s.pile.params.erosion = 0.0;

@@ -21,9 +21,20 @@ Port of the lying part of snowdrift-gnome's window piles
   (64 samples, open ends: snow falls off the sides). Snow only lands where the
   top edge is open to the sky (`src/core/spans.rs`): not under another window
   and inside a monitor's work area. Steps with the bottom piles every 2 s and
-  blends on the GPU between steps. A window that moves or changes width loses
-  its snow; minimised or closed, its ledge goes. A window on another virtual
-  desktop keeps its snow until it is back.
+  blends on the GPU between steps. A window that moves loses its snow, which
+  crumbles off; minimised or closed, its ledge goes and the snow falls too.
+  Resized from the left or right edge only, just the snow over the part that
+  is gone falls, or a small band at the old edge when it grows; the rest
+  stays put (`src/core/side_resize.rs`, port of GNOME's `sideResize.ts`). A
+  window being dragged gets no new snow until it is let go. A window on
+  another virtual desktop keeps its snow until it is back.
+- **Crumbling** (`src/core/falls.rs`, `xs_falls` in `snow.hlsl`): port of the
+  crumbling mode of GNOME's `ledge.frag.glsl`. The CPU keeps a frozen copy of
+  the snow that let go and sends its age each frame for 1.6 s; the shader cuts
+  it into cells that let go at random moments and drop as powder and chunks,
+  with gravity, the wind and the window's own speed (measured 20 ms after the
+  snow let go). Up to 24 falls per monitor at once; windows above the one it
+  fell from hide it.
 - **Drawing**: in the same pass as the flakes and the bottom pile. Each
   overlay gets the ledges over its monitor and up to 32 window rectangles,
   top first; a ledge pixel is dropped where a window stacked above the
@@ -37,11 +48,11 @@ Port of the lying part of snowdrift-gnome's window piles
 | `pile-windows` | on | "Snow piles up on top of windows" |
 | `pile-window-max-depth` | 18 px | "Deepest on windows", 4–100 |
 | `pile-window-erosion` | 2× | file only, 0–10 |
+| `pile-window-crumble` | on | "Crumble when windows move" (off: the snow just goes) |
 
 Growth and melting are shared with the bottom pile, as in GNOME.
 
 ## Not ported yet
 
-- The snow crumbling off when a window moves, resizes, minimises or closes
-  (GNOME's falling clumps); here it just goes. Next.
-- Side resizes keeping the rest of the snow.
+- Saving the snow on windows across restarts (GNOME keeps it for windows
+  that are still there).

@@ -5,16 +5,17 @@
 //! The topmost MAX_LEDGES windows that hold snow get a ledge: a heightmap
 //! with open ends (snow falls off the sides) that only collects where the
 //! window's top edge is open to the sky (spans.rs). When a window moves or
-//! changes width its snow goes and the ledge starts bare; minimised or closed,
-//! the ledge goes. A window that is still there but off screen (another
+//! changes width its snow falls off (a FallStart for falls.rs) and the ledge
+//! starts bare; minimised or closed, the ledge goes and its snow falls too.
+//! Resized from one side only, just the snow over the part that is gone falls
+//! (side_resize.rs). A window that is still there but off screen (another
 //! virtual desktop) keeps its snow, parked, until it is back.
-//!
-//! Not ported yet: the snow crumbling off (GNOME's falling clumps) and side
-//! resizes keeping the snow; here it just goes.
 
 use super::bottom_pile::BottomPile;
+use super::falls::{FallStart, SIDE_CRUMBLE_PX};
 use super::heightmap::PileParams;
 use super::rng::Rng;
+use super::side_resize::{Edge, SideSource, moved_side, roughness, split};
 use super::spans::{OPEN_BAND, Rect, StackedWindow, fill_mask, visible_top_spans};
 
 /// Most windows that hold snow at once (the topmost ones).
@@ -47,12 +48,40 @@ pub struct Ledge {
     pub open: usize,
     /// Off screen (another desktop): hidden, not stepped, snow kept.
     pub parked: bool,
+    /// Physical px per logical px of the window's monitor.
+    scale: f32,
+    /// The snow from before a run of side resizes; None once the pile steps again.
+    side: Option<SideSource>,
+    /// Fixes the roughness of cut ends.
+    seed: u32,
+}
+
+impl Ledge {
+    /// Its snow as it lets go: all of it, from the window's old top edge.
+    fn fall(&self, moved_to: Option<(i32, i32)>) -> FallStart {
+        let heights = self.pile.target().to_vec();
+        FallStart {
+            id: self.id,
+            rect: self.rect,
+            top: self.pile.peak() + 1.0,
+            heights,
+            hold: 1.0,
+            scale: self.scale,
+            moved_to,
+        }
+    }
+
+    fn has_snow(&self) -> bool {
+        !self.parked && self.pile.peak() > EMPTY
+    }
 }
 
 pub struct Ledges {
     ledges: Vec<Ledge>,
     params: PileParams,
     seed: u32,
+    /// Snow that let go since the last take_falls.
+    falls: Vec<FallStart>,
 }
 
 impl Ledges {
@@ -61,6 +90,7 @@ impl Ledges {
             ledges: Vec::new(),
             params,
             seed,
+            falls: Vec::new(),
         }
     }
 
@@ -89,6 +119,12 @@ impl Ledges {
 
     pub fn clear(&mut self) {
         self.ledges.clear();
+        self.falls.clear();
+    }
+
+    /// Snow that let go of its window since the last call.
+    pub fn take_falls(&mut self) -> Vec<FallStart> {
+        std::mem::take(&mut self.falls)
     }
 
     /// Lays the ledges out again. `windows`: the windows on screen, bottom
@@ -124,11 +160,18 @@ impl Ledges {
         let kept = |id: u64| keep.iter().any(|&i| windows[i].id == id);
         let on_screen = |id: u64| windows.iter().any(|w| w.id == id);
         let mut parked = 0;
+        let falls = &mut self.falls;
         self.ledges.retain_mut(|l| {
             if kept(l.id) {
                 return true;
             }
-            if on_screen(l.id) || !exists(l.id) || l.pile.peak() <= EMPTY || parked >= MAX_PARKED {
+            let gone = !exists(l.id);
+            if on_screen(l.id) || gone || l.pile.peak() <= EMPTY || parked >= MAX_PARKED {
+                // Still on screen (maximised, too small, too many) or gone
+                // (minimised, closed): its snow falls off where it was.
+                if (on_screen(l.id) || gone) && l.has_snow() {
+                    falls.push(l.fall(None));
+                }
                 return false;
             }
             l.parked = true;
@@ -152,19 +195,73 @@ impl Ledges {
                         mask: vec![true; n],
                         open: n,
                         parked: false,
+                        scale: w.scale,
+                        side: None,
+                        seed: self.seed,
                     });
                     self.ledges.len() - 1
                 }
             };
             let l = &mut self.ledges[index];
             let r = l.rect;
+            l.scale = w.scale;
             if r.x != w.rect.x || r.y != w.rect.y || r.width != w.rect.width {
-                // Moved or new width: the snow goes, the ledge starts bare.
-                if r.width != w.rect.width {
-                    self.seed = self.seed.wrapping_add(0x9e37_79b9);
-                    l.pile = BottomPile::ledge(width, self.params, Rng::new(self.seed));
+                let from = Edge {
+                    x: f64::from(r.x),
+                    width: f64::from(r.width),
+                };
+                let to = Edge {
+                    x: f64::from(w.rect.x),
+                    width: f64::from(w.rect.width),
+                };
+                let moved = moved_side(from, to);
+                if r.y == w.rect.y && moved.is_some() && !l.parked {
+                    // Resized from one side: only the snow over the part that is gone falls.
+                    if l.side
+                        .as_ref()
+                        .is_none_or(|s| s.side().is_some_and(|d| Some(d) != moved))
+                    {
+                        l.side = Some(SideSource::new(l.pile.target(), from));
+                    }
+                    let source = l.side.as_mut().expect("side source");
+                    let n = l.pile.target().len();
+                    let band = SIDE_CRUMBLE_PX * f64::from(w.scale);
+                    let cut = split(source, from, to, n, band, &roughness(l.seed));
+                    let peak = cut.falling.iter().fold(0f32, |a, &b| a.max(b));
+                    let edge = cut.falling_edge;
+                    if peak > EMPTY && edge.width >= 1.0 {
+                        self.falls.push(FallStart {
+                            id: l.id,
+                            rect: Rect {
+                                x: edge.x.round() as i32,
+                                y: r.y,
+                                width: (edge.width.round() as i32).max(1),
+                                height: r.height,
+                            },
+                            heights: cut.falling,
+                            top: peak + 1.0,
+                            hold: 0.0,
+                            scale: w.scale,
+                            moved_to: None,
+                        });
+                    }
+                    if r.width != w.rect.width {
+                        self.seed = self.seed.wrapping_add(0x9e37_79b9);
+                        l.pile = BottomPile::ledge(width, self.params, Rng::new(self.seed));
+                    }
+                    l.pile.load(&cut.kept);
                 } else {
-                    l.pile.clear();
+                    // Moved: all its snow crumbles off, the ledge starts bare.
+                    if l.has_snow() {
+                        self.falls.push(l.fall(Some((w.rect.x, w.rect.y))));
+                    }
+                    l.side = None;
+                    if r.width != w.rect.width {
+                        self.seed = self.seed.wrapping_add(0x9e37_79b9);
+                        l.pile = BottomPile::ledge(width, self.params, Rng::new(self.seed));
+                    } else {
+                        l.pile.clear();
+                    }
                 }
             }
             l.rect = w.rect;
@@ -177,11 +274,14 @@ impl Ledges {
         }
     }
 
-    /// Steps every ledge on screen by `dt` s (the pile clock).
-    pub fn step(&mut self, dt: f64, rate: f64, wind: f64, time: f32) {
+    /// Steps every ledge on screen by `dt` s (the pile clock). `grabbed`: the
+    /// window being moved or resized with the mouse gets no new snow until it
+    /// is let go (or every pause in the drag would grow snow the next move drops).
+    pub fn step(&mut self, dt: f64, rate: f64, wind: f64, time: f32, grabbed: Option<u64>) {
         for l in &mut self.ledges {
-            if !l.parked {
+            if !l.parked && Some(l.id) != grabbed {
                 l.pile.step(dt, rate, wind, time);
+                l.side = None;
             }
         }
     }
@@ -226,7 +326,7 @@ mod tests {
 
     fn snow(l: &mut Ledges) {
         for i in 0..30 {
-            l.step(2.0, 0.5, 0.0, i as f32);
+            l.step(2.0, 0.5, 0.0, i as f32, None);
         }
     }
 
@@ -254,15 +354,70 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_window_clears_its_snow() {
+    fn moving_a_window_drops_its_snow() {
         let mut l = ledges();
         l.update(&[win(1, 100, 200, 400)], &SKY, |_| true);
         snow(&mut l);
+        let peak = l.iter().next().unwrap().pile.peak();
         l.update(&[win(1, 120, 200, 400)], &SKY, |_| true);
         assert_eq!(l.iter().next().unwrap().pile.peak(), 0.0);
-        // A new width: a new heightmap, bare too.
+        let falls = l.take_falls();
+        assert_eq!(falls.len(), 1);
+        let f = &falls[0];
+        assert_eq!((f.rect.x, f.rect.y, f.rect.width), (100, 200, 400));
+        assert_eq!(f.moved_to, Some((120, 200)));
+        assert_eq!(f.hold, 1.0);
+        assert!((f.top - peak - 1.0).abs() < 1e-4);
+        // Moved and a new width: a new heightmap, bare too.
         snow(&mut l);
-        l.update(&[win(1, 120, 200, 500)], &SKY, |_| true);
+        l.update(&[win(1, 140, 200, 500)], &SKY, |_| true);
+        assert_eq!(l.iter().next().unwrap().pile.peak(), 0.0);
+        assert_eq!(l.take_falls().len(), 1);
+        // Nothing on it: nothing falls.
+        l.update(&[win(1, 300, 300, 500)], &SKY, |_| true);
+        assert!(l.take_falls().is_empty());
+    }
+
+    #[test]
+    fn resizing_one_side_drops_only_the_cut_part() {
+        let mut l = ledges();
+        l.update(&[win(1, 100, 200, 600)], &SKY, |_| true);
+        snow(&mut l);
+        l.update(&[win(1, 100, 200, 300)], &SKY, |_| true);
+        let ledge = l.iter().next().unwrap();
+        let h = ledge.pile.target();
+        assert!(h[h.len() / 3] > 1.0, "the rest stays");
+        let falls = l.take_falls();
+        assert_eq!(falls.len(), 1);
+        let f = &falls[0];
+        assert_eq!((f.rect.x, f.rect.width), (400, 300));
+        assert_eq!(f.hold, 0.0);
+        assert_eq!(f.moved_to, None);
+        assert!(f.heights.iter().any(|&v| v > 1.0));
+        // Growing back: a band at the old edge crumbles, the pile stays.
+        l.update(&[win(1, 100, 200, 500)], &SKY, |_| true);
+        assert!(l.iter().next().unwrap().pile.peak() > 1.0);
+    }
+
+    #[test]
+    fn closed_and_minimised_windows_drop_their_snow() {
+        let mut l = ledges();
+        l.update(&[win(1, 100, 200, 400)], &SKY, |_| true);
+        snow(&mut l);
+        l.update(&[], &SKY, |_| false);
+        assert!(l.is_empty());
+        let falls = l.take_falls();
+        assert_eq!(falls.len(), 1);
+        assert_eq!(falls[0].moved_to, None);
+    }
+
+    #[test]
+    fn the_grabbed_window_gets_no_snow() {
+        let mut l = ledges();
+        l.update(&[win(1, 100, 200, 400)], &SKY, |_| true);
+        for i in 0..30 {
+            l.step(2.0, 0.5, 0.0, i as f32, Some(1));
+        }
         assert_eq!(l.iter().next().unwrap().pile.peak(), 0.0);
     }
 
@@ -278,6 +433,7 @@ mod tests {
         // 1 closed, 2 on another desktop.
         l.update(&[], &SKY, |id| id == 2);
         assert_eq!(l.len(), 1);
+        assert_eq!(l.take_falls().len(), 1, "only the closed one's snow falls");
         assert!(l.iter().next().unwrap().parked);
         let before = l.iter().next().unwrap().pile.peak();
         snow(&mut l);
