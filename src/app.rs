@@ -174,6 +174,9 @@ pub struct App {
     seed: u32,
     /// Each overlay's bottom pile (None: piles off).
     piles: Vec<Option<BottomPile>>,
+    /// Each overlay's neighbours (left, right): monitors that continue the
+    /// screen there with the same bottom edge, so the pile runs on.
+    neighbours: Vec<[Option<usize>; 2]>,
     /// Snowfall under the current snow settings, px of pile height per second.
     pile_rate: f64,
     last_pile_step: Instant,
@@ -212,6 +215,7 @@ impl App {
             cpu_at_last_stats: process_cpu_100ns(),
             seed,
             piles: Vec::new(),
+            neighbours: Vec::new(),
             pile_rate: 0.0,
             last_pile_step: now,
             pile_steps: 0,
@@ -261,6 +265,8 @@ impl App {
                 self.render_scale,
             )?);
         }
+        self.neighbours = neighbours(&self.overlays);
+        self.apply_seams();
         self.stats = self
             .overlays
             .iter()
@@ -294,6 +300,15 @@ impl App {
                 self.piles[i] = self.new_pile(i, width);
             }
         }
+        self.apply_seams();
+    }
+
+    fn apply_seams(&mut self) {
+        for (pile, n) in self.piles.iter_mut().zip(&self.neighbours) {
+            if let Some(pile) = pile {
+                pile.set_seams(n[0].is_some(), n[1].is_some());
+            }
+        }
     }
 
     /// Steps every visible monitor's pile (every PILE_STEP_SECONDS). Paused
@@ -308,6 +323,19 @@ impl App {
             {
                 pile.step(PILE_STEP_SECONDS, self.pile_rate, wind, time);
                 self.pile_steps += 1;
+            }
+        }
+        // Snow blown past a seam lands on the neighbour's pile.
+        for i in 0..self.piles.len() {
+            let Some(spill) = self.piles[i].as_mut().map(BottomPile::take_spill) else {
+                continue;
+            };
+            for (side, volume) in spill.into_iter().enumerate() {
+                if let Some(j) = self.neighbours[i][side]
+                    && let Some(next) = &mut self.piles[j]
+                {
+                    next.receive(1 - side, volume);
+                }
             }
         }
         self.pile_work_max_us = self.pile_work_max_us.max(t0.elapsed().as_secs_f64() * 1e6);
@@ -352,7 +380,7 @@ impl App {
         }
 
         let o = &mut self.overlays[i];
-        let r = o.monitor.rect;
+        let r = o.rect;
         let scale = o.monitor.scale;
         let mut constants = SnowConstants::new(
             self.field.uniforms(),
@@ -363,8 +391,11 @@ impl App {
         if self.empty {
             constants.cell = [0.0; 4];
         }
-        let (w, h) = o.monitor.logical_size();
-        constants.res = [w, h];
+        // The window's size: the pile's bottom is the window's bottom.
+        constants.res = [
+            (r.right - r.left) as f32 / scale,
+            (r.bottom - r.top) as f32 / scale,
+        ];
         if let Some(pile) = &mut self.piles[i] {
             if pile.take_dirty() {
                 self.gpu
@@ -537,6 +568,26 @@ impl App {
             self.pile_work_max_us = 0.0;
         }
     }
+}
+
+/// For each overlay, the overlay whose monitor touches its left and right
+/// edges with the same bottom edge, if any.
+fn neighbours(overlays: &[Overlay]) -> Vec<[Option<usize>; 2]> {
+    let rects: Vec<RECT> = overlays.iter().map(|o| o.monitor.rect).collect();
+    rects
+        .iter()
+        .map(|a| {
+            let find = |touches: &dyn Fn(&RECT) -> bool| {
+                rects
+                    .iter()
+                    .position(|b| b.bottom == a.bottom && touches(b))
+            };
+            [
+                find(&|b: &RECT| b.right == a.left),
+                find(&|b: &RECT| b.left == a.right),
+            ]
+        })
+        .collect()
 }
 
 fn monitors() -> Vec<Monitor> {

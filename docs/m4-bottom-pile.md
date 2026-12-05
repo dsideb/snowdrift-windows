@@ -29,6 +29,14 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
   topmost windows. Every 0.5 s the app checks the topmost z-order and, if an
   overlay is above a taskbar or the hidden-icons pop-up, moves the overlays
   right under the lowest of them. Ordinary windows stay under the snow.
+  The overlays leave the monitor's top pixel row uncovered: Explorer drops
+  the taskbar out of the topmost windows while a topmost window covers a
+  whole monitor (it takes it for a fullscreen app), and then nothing can go
+  under it (found on the test PC, 2026-12-05).
+- **Seams**: where two monitors meet with the same bottom edge, the piles
+  run on: snow the wind blows past the edge lands on the next monitor's pile
+  instead of drifting up against the edge (the GNOME wall ramp looked like an
+  odd slant in the middle of the desk).
 - **Floor** (`pile-min-depth`, Windows only): snow that is always there under
   the pile, so it can show above the taskbar from the start. The heightmap
   grows on top of it, up to the deepest-snow setting in all.

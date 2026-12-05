@@ -117,6 +117,14 @@ pub struct Heightmap {
     params: PileParams,
     rng: Rng,
     edges: Edges,
+    /// Windows port: ends (left, right) where the screen continues on another
+    /// monitor. Snow blown past them is handed to that monitor's pile
+    /// (`take_spill`, `receive`) instead of drifting against a wall.
+    seams: [bool; 2],
+    /// Snow blown out past each seam since `take_spill`, px².
+    spill: [f64; 2],
+    /// Snow handed in at each end, px², laid down at the next step.
+    inbound: [f64; 2],
 }
 
 impl Heightmap {
@@ -155,6 +163,9 @@ impl Heightmap {
             params: sanitize_pile(params),
             rng,
             edges,
+            seams: [false; 2],
+            spill: [0.0; 2],
+            inbound: [0.0; 2],
         };
         m.fill_capacity();
         m
@@ -208,6 +219,42 @@ impl Heightmap {
         self.heights.fill(0.0);
     }
 
+    /// Marks the ends (left, right) that continue on another monitor.
+    pub fn set_seams(&mut self, left: bool, right: bool) {
+        self.seams = [left, right];
+    }
+
+    /// Snow blown out past the left and right seams since the last call, px².
+    pub fn take_spill(&mut self) -> [f64; 2] {
+        std::mem::take(&mut self.spill)
+    }
+
+    /// Snow blown in from a neighbour at the left (0) or right (1) end, px².
+    pub fn receive(&mut self, side: usize, volume: f64) {
+        if side < 2 && volume.is_finite() && volume > 0.0 {
+            self.inbound[side] += volume;
+        }
+    }
+
+    /// Lays snow handed in by a neighbour along the first samples of that
+    /// end, thinning out inwards (the slope limit smooths the rest).
+    fn lay_inbound(&mut self) {
+        let n = self.count();
+        let k_max = UPWIND_RAMP.min(n);
+        let weights: f64 = (1..=k_max).map(|w| w as f64).sum();
+        for side in 0..2 {
+            let volume = std::mem::take(&mut self.inbound[side]);
+            if volume <= 0.0 {
+                continue;
+            }
+            let height = volume / self.spacing;
+            for k in 0..k_max {
+                let i = if side == 0 { k } else { n - 1 - k };
+                self.heights[i] += (height * (k_max - k) as f64 / weights) as f32;
+            }
+        }
+    }
+
     /// Advances by `dt` s. `rate`: snowfall, px of height per second; `wind`: px/s, + = right.
     pub fn step(&mut self, dt: f64, rate: f64, wind: f64) {
         if dt.is_nan() || dt <= 0.0 {
@@ -232,14 +279,19 @@ impl Heightmap {
             }
         }
 
+        // 1b. Snow blown in from the neighbouring monitors.
+        self.lay_inbound();
+
         // 2. Wind moves loose surface snow one sample downwind.
         let share = (WIND_TRANSPORT * wind.abs() * dt * REFERENCE_SPACING / self.spacing).min(0.5);
         if share > 0.0 {
             let dir: isize = if wind > 0.0 { 1 } else { -1 };
+            let downwind = usize::from(wind > 0.0);
+            let leaves = self.edges == Edges::Open || self.seams[downwind];
             for i in 0..n {
                 let j = i as isize + dir;
                 let inside = j >= 0 && j < n as isize;
-                self.moved[i] = if inside || self.edges == Edges::Open {
+                self.moved[i] = if inside || leaves {
                     (share * f64::from(self.heights[i]).min(LOOSE_DEPTH)) as f32
                 } else {
                     0.0
@@ -254,6 +306,8 @@ impl Heightmap {
                 let j = i as isize + dir;
                 if j >= 0 && j < n as isize {
                     self.heights[j as usize] += v;
+                } else if self.seams[downwind] {
+                    self.spill[downwind] += f64::from(v) * self.spacing;
                 }
             }
         }
@@ -304,6 +358,7 @@ impl Heightmap {
         let right = wind > 0.0;
         let spacing = self.spacing;
         let drop = SHADOW_SLOPE * spacing;
+        let upwind_wall = self.edges == Edges::Walls && !self.seams[usize::from(!right)];
         let h = &mut self.heights;
         let mut carry = 0.0f64;
         let mut shadow = f64::NEG_INFINITY;
@@ -328,7 +383,7 @@ impl Heightmap {
                     0.0
                 };
                 let exposure = (1.0 + 2.0 * rise).clamp(0.3, 2.5);
-                let edge = if self.edges == Edges::Walls && k < UPWIND_RAMP {
+                let edge = if upwind_wall && k < UPWIND_RAMP {
                     (k + 1) as f64 / (UPWIND_RAMP + 1) as f64
                 } else {
                     1.0
@@ -341,8 +396,13 @@ impl Heightmap {
             upwind = here;
             h[i] = v as f32;
         }
-        if self.edges == Edges::Walls && carry > 0.0 {
-            self.fill_against_wall(carry, right);
+        let downwind = usize::from(right);
+        if carry > 0.0 {
+            if self.seams[downwind] {
+                self.spill[downwind] += carry * spacing;
+            } else if self.edges == Edges::Walls {
+                self.fill_against_wall(carry, right);
+            }
         }
     }
 
@@ -543,5 +603,54 @@ mod tests {
         assert!(m.load(&v));
         assert_eq!(m.heights()[0], 48.0);
         assert_eq!(m.heights()[1], 0.0);
+    }
+
+    #[test]
+    fn seams_pass_snow_on_instead_of_drifting_against_them() {
+        let p = PileParams {
+            melt_rate: 0.0,
+            erosion: 3.0,
+            ..Default::default()
+        };
+        let mut walled = map(1920.0, p, 9);
+        let mut seamed = map(1920.0, p, 9);
+        seamed.set_seams(false, true);
+        // Snow, then a gale to the right.
+        run(&mut walled, 600.0, 0.1, 0.0);
+        run(&mut seamed, 600.0, 0.1, 0.0);
+        run(&mut walled, 120.0, 0.0, 150.0);
+        let before = seamed.total();
+        run(&mut seamed, 120.0, 0.0, 150.0);
+        let spill = seamed.take_spill();
+        assert_eq!(spill[0], 0.0);
+        assert!(spill[1] > 0.0);
+        // Nothing lost: what left is what is missing.
+        assert!(
+            (before - seamed.total() - spill[1]).abs() < 1e-3 * before,
+            "{before} {} {}",
+            seamed.total(),
+            spill[1]
+        );
+        // No ramp against the seam: the last samples stay lower than at the wall.
+        let tail = |m: &Heightmap| {
+            m.heights()[PILE_SAMPLES - 4..]
+                .iter()
+                .copied()
+                .fold(0.0, f32::max)
+        };
+        assert!(
+            tail(&seamed) < tail(&walled),
+            "{} {}",
+            tail(&seamed),
+            tail(&walled)
+        );
+        // The neighbour gets it at its left end.
+        let mut next = map(1920.0, p, 10);
+        next.set_seams(true, false);
+        let handed = spill[1].min(500.0); // within the depth limit near the edge
+        next.receive(0, handed);
+        next.step(STEP, 0.0, 0.0);
+        assert!((next.total() - handed).abs() < 1e-3 * handed);
+        assert!(next.heights()[0] > next.heights()[PILE_SAMPLES / 2]);
     }
 }

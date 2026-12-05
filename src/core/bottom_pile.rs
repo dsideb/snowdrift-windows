@@ -69,6 +69,21 @@ impl BottomPile {
         }
     }
 
+    /// Ends (left, right) that continue on another monitor: see Heightmap::set_seams.
+    pub fn set_seams(&mut self, left: bool, right: bool) {
+        self.map.set_seams(left, right);
+    }
+
+    /// Snow blown out past the left and right seams, px².
+    pub fn take_spill(&mut self) -> [f64; 2] {
+        self.map.take_spill()
+    }
+
+    /// Snow blown in at the left (0) or right (1) end, px².
+    pub fn receive(&mut self, side: usize, volume: f64) {
+        self.map.receive(side, volume);
+    }
+
     pub fn clear(&mut self) {
         self.map.clear();
         self.show_now();
