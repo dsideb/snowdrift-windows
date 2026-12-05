@@ -1,0 +1,21 @@
+# Manual build on a Windows runner. Run it from the Actions tab
+# ("Run workflow"); nothing builds automatically on push or pull request.
+name: build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --release -- -D warnings
+      - run: cargo test --lib
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snowdrift
+          path: target/release/snowdrift.exe
