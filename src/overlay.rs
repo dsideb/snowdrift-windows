@@ -14,7 +14,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_QUERY_TIMESTAMP, D3D11_QUERY_TIMESTAMP_DISJOINT, ID3D11Query, ID3D11RenderTargetView,
     ID3D11Texture2D,
 };
-use windows::Win32::Graphics::DirectComposition::{IDCompositionTarget, IDCompositionVisual};
+use windows::Win32::Graphics::DirectComposition::{
+    DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR, IDCompositionTarget, IDCompositionVisual,
+};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
@@ -63,18 +65,24 @@ pub struct Overlay {
     _visual: IDCompositionVisual,
     width: u32,
     height: u32,
+    /// Render px per physical px.
+    pub render_scale: f32,
     timing: Vec<Timing>,
     timing_next: usize,
     pub visible: bool,
 }
 
 impl Overlay {
-    pub fn new(gpu: &Gpu, monitor: Monitor, with_timing: bool) -> Result<Self> {
+    /// `render_scale` < 1 draws into a smaller swap chain that DirectComposition
+    /// stretches to the monitor: less pixel work, softer flakes.
+    pub fn new(gpu: &Gpu, monitor: Monitor, with_timing: bool, render_scale: f32) -> Result<Self> {
         unsafe {
             register_class();
             let r = monitor.rect;
-            let width = (r.right - r.left).max(1) as u32;
-            let height = (r.bottom - r.top).max(1) as u32;
+            let screen_w = (r.right - r.left).max(1);
+            let screen_h = (r.bottom - r.top).max(1);
+            let width = ((screen_w as f32 * render_scale).ceil() as u32).max(1);
+            let height = ((screen_h as f32 * render_scale).ceil() as u32).max(1);
             let instance = GetModuleHandleW(None)?;
             let hwnd = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP
@@ -88,8 +96,8 @@ impl Overlay {
                 WS_POPUP,
                 r.left,
                 r.top,
-                width as i32,
-                height as i32,
+                screen_w,
+                screen_h,
                 None,
                 None,
                 Some(instance.into()),
@@ -129,6 +137,14 @@ impl Overlay {
             let target = gpu.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let visual = gpu.dcomp.CreateVisual()?;
             visual.SetContent(&swap_chain)?;
+            if width as i32 != screen_w || height as i32 != screen_h {
+                let m = windows_numerics::Matrix3x2::scale(
+                    screen_w as f32 / width as f32,
+                    screen_h as f32 / height as f32,
+                );
+                visual.SetTransform2(&m)?;
+                visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
+            }
             target.SetRoot(&visual)?;
             gpu.dcomp.Commit()?;
 
@@ -156,6 +172,7 @@ impl Overlay {
                 _visual: visual,
                 width,
                 height,
+                render_scale,
                 timing,
                 timing_next: 0,
                 visible: true,

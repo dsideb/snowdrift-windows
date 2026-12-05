@@ -56,6 +56,10 @@ pub struct Options {
     pub write_icon: Option<std::path::PathBuf>,
     /// `--settings`: open the settings window at start.
     pub open_settings: bool,
+    /// `--render-scale X` (0.25..1): draw at X times the monitor resolution.
+    pub render_scale: f32,
+    /// `--empty`: draw no flakes (measures the cost of presenting alone).
+    pub empty: bool,
 }
 
 impl Options {
@@ -68,6 +72,8 @@ impl Options {
             save: true,
             write_icon: None,
             open_settings: false,
+            render_scale: 1.0,
+            empty: false,
         };
         let s = &mut o.settings;
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -77,6 +83,16 @@ impl Options {
             match a.as_str() {
                 "--stats" => o.stats = true,
                 "--settings" => o.open_settings = true,
+                "--empty" => {
+                    o.empty = true;
+                    o.save = false;
+                }
+                "--render-scale" => {
+                    if let Some(v) = num() {
+                        o.render_scale = (v as f32).clamp(0.25, 1.0);
+                        o.save = false;
+                    }
+                }
                 "--write-icon" => o.write_icon = it.next().map(Into::into),
                 "--divisor" => {
                     if let Some(v) = num() {
@@ -125,6 +141,8 @@ impl Options {
 
 pub struct App {
     settings: Settings,
+    render_scale: f32,
+    empty: bool,
     stats_on: bool,
     save: bool,
     /// When settings last changed and are not saved yet.
@@ -154,6 +172,8 @@ impl App {
         let now = Instant::now();
         let mut app = Self {
             settings,
+            render_scale: options.render_scale,
+            empty: options.empty,
             stats_on: options.stats,
             save: options.save,
             unsaved_since: None,
@@ -192,8 +212,12 @@ impl App {
                     f64::from(r.bottom - r.top) / f64::from(m.scale),
                 )
             ));
-            self.overlays
-                .push(Overlay::new(&self.gpu, m, self.stats_on)?);
+            self.overlays.push(Overlay::new(
+                &self.gpu,
+                m,
+                self.stats_on,
+                self.render_scale,
+            )?);
         }
         self.stats = self
             .overlays
@@ -245,12 +269,15 @@ impl App {
         let o = &mut self.overlays[i];
         let r = o.monitor.rect;
         let scale = o.monitor.scale;
-        let constants = SnowConstants::new(
+        let mut constants = SnowConstants::new(
             self.field.uniforms(),
             [1.0, 1.0, 1.0],
             [r.left as f32 / scale, r.top as f32 / scale],
-            scale,
+            scale * o.render_scale,
         );
+        if self.empty {
+            constants.cell = [0.0; 4];
+        }
         let result = o.render(&self.gpu, &constants, self.settings.frame_divisor);
 
         if self.stats_on {
