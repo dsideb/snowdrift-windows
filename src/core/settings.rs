@@ -6,6 +6,8 @@
 //! an older or newer version, or one edited by hand, always loads.
 
 use super::heightmap::{PileParams, sanitize_pile};
+use super::layers::Placement;
+use super::santa::{SantaParams, sanitize_santa};
 use super::snowfield::{MAX_LAYERS, Quality, SnowParams, sanitize};
 use super::spindrift::MAX_INTENSITY;
 use super::wind::{MAX_RANDOMNESS, WindParams};
@@ -15,6 +17,11 @@ pub struct Settings {
     pub snow: SnowParams,
     pub wind: WindParams,
     pub pile: PileSettings,
+    /// Where the falling snow goes: behind windows, or partly in front.
+    pub placement: Placement,
+    /// AboveWindows placement: how many front layers fall in front of windows (0-4).
+    pub layers_over_windows: usize,
+    pub santa: SantaSettings,
     /// Draw every Nth refresh: 1 = refresh rate, 2 = half (default), up to MAX_DIVISOR.
     pub frame_divisor: u32,
     /// Hide the snow while running on battery.
@@ -24,6 +31,36 @@ pub struct Settings {
 }
 
 pub const MAX_DIVISOR: u32 = 4;
+
+/// Which monitors Santa flies over (GNOME's `santa-monitors`, which also
+/// takes connector names; here only these two).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SantaMonitors {
+    All,
+    Primary,
+}
+
+/// Santa's sleigh crossing the screens every few minutes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SantaSettings {
+    pub enabled: bool,
+    pub params: SantaParams,
+    /// The front snow layer falls in front of him; false: all the snow behind
+    /// the windows is behind him too.
+    pub front_snow: bool,
+    pub monitors: SantaMonitors,
+}
+
+impl Default for SantaSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            params: SantaParams::default(),
+            front_snow: true,
+            monitors: SantaMonitors::All,
+        }
+    }
+}
 
 /// Snow piling up along the bottom of each monitor (on top of the taskbar).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +125,9 @@ impl Default for Settings {
             snow: SnowParams::default(),
             wind: WindParams::default(),
             pile: PileSettings::default(),
+            placement: Placement::Desktop,
+            layers_over_windows: 1,
+            santa: SantaSettings::default(),
             frame_divisor: 2,
             pause_on_battery: true,
             paused: false,
@@ -130,6 +170,8 @@ impl Settings {
         self.pile.spindrift = clamp(self.pile.spindrift, (0.0, MAX_INTENSITY), 1.0);
         self.pile.window_max_depth = clamp(self.pile.window_max_depth, range::WINDOW_DEPTH, 18.0);
         self.pile.window_erosion = clamp(self.pile.window_erosion, (0.0, 10.0), 2.0);
+        self.layers_over_windows = self.layers_over_windows.min(MAX_LAYERS);
+        self.santa.params = sanitize_santa(self.santa.params);
         self.frame_divisor = self.frame_divisor.clamp(1, MAX_DIVISOR);
         self
     }
@@ -138,6 +180,15 @@ impl Settings {
         let s = &self.snow;
         let w = &self.wind;
         let p = &self.pile;
+        let sa = &self.santa;
+        let placement = match self.placement {
+            Placement::Desktop => "desktop",
+            Placement::AboveWindows => "above-windows",
+        };
+        let santa_monitors = match sa.monitors {
+            SantaMonitors::All => "all",
+            SantaMonitors::Primary => "primary",
+        };
         let quality = match s.quality {
             Quality::Smooth => "smooth",
             Quality::Fast => "fast",
@@ -150,6 +201,8 @@ impl Settings {
              fall-speed = {}\n\
              layers = {}\n\
              quality = {quality}\n\
+             snow-placement = {placement}\n\
+             layers-over-windows = {}\n\
              wind = {}\n\
              wind-strength = {}\n\
              gusts-per-minute = {}\n\
@@ -166,6 +219,14 @@ impl Settings {
              pile-melt-rate = {}\n\
              pile-growth = {}\n\
              pile-erosion = {}\n\
+             santa-enabled = {}\n\
+             santa-interval = {}\n\
+             santa-speed = {}\n\
+             santa-wind = {}\n\
+             santa-size-min = {}\n\
+             santa-size-max = {}\n\
+             santa-front-snow = {}\n\
+             santa-monitors = {santa_monitors}\n\
              frame-divisor = {}\n\
              pause-on-battery = {}\n\
              paused = {}\n",
@@ -174,6 +235,7 @@ impl Settings {
             s.size_max,
             s.fall_speed,
             s.layers,
+            self.layers_over_windows,
             w.enabled,
             w.strength,
             w.gusts_per_minute,
@@ -190,6 +252,13 @@ impl Settings {
             p.params.melt_rate,
             p.params.growth,
             p.params.erosion,
+            sa.enabled,
+            sa.params.interval,
+            sa.params.speed,
+            sa.params.wind,
+            sa.params.size_min,
+            sa.params.size_max,
+            sa.front_snow,
             self.frame_divisor,
             self.pause_on_battery,
             self.paused,
@@ -218,13 +287,33 @@ impl Settings {
                 "size-min" => set(&mut o.snow.size_min, num(value)),
                 "size-max" => set(&mut o.snow.size_max, num(value)),
                 "fall-speed" => set(&mut o.snow.fall_speed, num(value)),
-                "layers" => set(
+                "layers" | "snow-layers" => set(
                     &mut o.snow.layers,
                     value.parse::<usize>().ok().map(|n| n.clamp(1, MAX_LAYERS)),
                 ),
                 "quality" => match value {
                     "smooth" => o.snow.quality = Quality::Smooth,
                     "fast" => o.snow.quality = Quality::Fast,
+                    _ => {}
+                },
+                "snow-placement" => match value {
+                    "desktop" => o.placement = Placement::Desktop,
+                    "above-windows" => o.placement = Placement::AboveWindows,
+                    _ => {}
+                },
+                "layers-over-windows" => {
+                    set(&mut o.layers_over_windows, value.parse::<usize>().ok())
+                }
+                "santa-enabled" => set(&mut o.santa.enabled, flag(value)),
+                "santa-interval" => set(&mut o.santa.params.interval, num(value)),
+                "santa-speed" => set(&mut o.santa.params.speed, num(value)),
+                "santa-wind" => set(&mut o.santa.params.wind, num(value)),
+                "santa-size-min" => set(&mut o.santa.params.size_min, num(value)),
+                "santa-size-max" => set(&mut o.santa.params.size_max, num(value)),
+                "santa-front-snow" => set(&mut o.santa.front_snow, flag(value)),
+                "santa-monitors" => match value {
+                    "all" => o.santa.monitors = SantaMonitors::All,
+                    "primary" => o.santa.monitors = SantaMonitors::Primary,
                     _ => {}
                 },
                 "wind" => set(&mut o.wind.enabled, flag(value)),
@@ -287,6 +376,16 @@ mod tests {
         s.pile.params.erosion = 0.0;
         s.pause_on_battery = false;
         s.paused = true;
+        s.placement = Placement::AboveWindows;
+        s.layers_over_windows = 3;
+        s.santa.enabled = false;
+        s.santa.params.interval = 0.5;
+        s.santa.params.speed = 300.0;
+        s.santa.params.wind = 1.5;
+        s.santa.params.size_min = 0.5;
+        s.santa.params.size_max = 2.5;
+        s.santa.front_snow = false;
+        s.santa.monitors = SantaMonitors::Primary;
         assert_eq!(Settings::from_text(&s.to_text()), s);
     }
 

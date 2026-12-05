@@ -1,6 +1,6 @@
 [package]
 name = "snowdrift"
-version = "0.7.0"
+version = "0.8.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Falling snow over the Windows desktop, a successor to xsnow"
@@ -21,6 +21,7 @@ features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
@@ -42,3 +43,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[dependencies]
+png = "0.18.1"

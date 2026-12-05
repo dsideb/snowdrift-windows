@@ -1,6 +1,11 @@
-//! The settings window: plain Win32 controls in four groups (Snow, Wind,
-//! Snow piles, Behaviour). Every change applies at once and is saved; there is no OK or
-//! Apply. One window at a time; opening it again brings it to the front.
+//! The settings window: plain Win32 controls in five groups over two columns
+//! (Snow, Wind, Behaviour | Snow piles, Santa), short enough for a 768 px
+//! high screen at 100 %. Every change applies at once and is saved; there is
+//! no OK or Apply. One window at a time; opening it again brings it to the
+//! front.
+//!
+//! Sliders and drop-down lists get their label as their accessible name
+//! (IAccPropServices), so screen readers say what each one is.
 //!
 //! Layout is in 96-DPI units, scaled to the window's monitor, and rebuilt when
 //! the window moves to a monitor with another scale.
@@ -8,13 +13,19 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-use snowdrift::core::settings::{MAX_DIVISOR, Settings, range};
+use snowdrift::core::layers::Placement;
+use snowdrift::core::santa::limits as santa_limits;
+use snowdrift::core::settings::{MAX_DIVISOR, SantaMonitors, Settings, range};
 use snowdrift::core::snowfield::{MAX_LAYERS, Quality};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     COLOR_WINDOW, CreateFontIndirectW, DeleteObject, GetSysColorBrush, HBRUSH, HFONT, HGDIOBJ,
 };
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{CAccPropServices, IAccPropServices, PROPID_ACC_NAME};
 use windows::Win32::UI::Controls::{
     ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
     TBM_SETPAGESIZE, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_NOTICKS, TRACKBAR_CLASSW,
@@ -35,16 +46,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SETICON, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_CONTROLPARENT, WS_GROUP, WS_OVERLAPPED,
     WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
+use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::store;
 
 static HWND_OPEN: AtomicIsize = AtomicIsize::new(0);
 
-/// Width and height of the client area, 96-DPI px.
-const WIDTH: i32 = 460;
+/// One column's width, 96-DPI px; the client area holds two.
+const COL_W: i32 = 432;
 const MARGIN: i32 = 14;
-const ROW: i32 = 30;
+/// Width of the client area, 96-DPI px.
+const WIDTH: i32 = 3 * MARGIN + 2 * COL_W;
+const ROW: i32 = 28;
 const LABEL_W: i32 = 150;
 const VALUE_W: i32 = 70;
 /// SS_RIGHT: right-aligned static text.
@@ -69,8 +83,12 @@ const ID_AUTOSTART: i32 = 202;
 const ID_PILE: i32 = 203;
 const ID_WINDOW_PILE: i32 = 204;
 const ID_CRUMBLE: i32 = 205;
+const ID_SANTA: i32 = 206;
+const ID_SANTA_FRONT: i32 = 207;
 const ID_RATE: i32 = 300;
 const ID_QUALITY: i32 = 301;
+const ID_PLACEMENT: i32 = 302;
+const ID_SANTA_MONITORS: i32 = 303;
 const ID_RESET: i32 = 400;
 const ID_CLOSE: i32 = 401;
 
@@ -129,6 +147,83 @@ const SNOW_SLIDERS: [Slider; 5] = [
         get: |s| s.snow.layers as i32,
         set: |s, v| s.snow.layers = v as usize,
         show: |v| v.to_string(),
+    },
+];
+
+const PLACEMENTS: [&str; 2] = [
+    "Behind windows (default)",
+    "Front layers in front of windows",
+];
+
+const OVER_SLIDERS: [Slider; 1] = [Slider {
+    id: 105,
+    label: "Layers over windows",
+    min: 0,
+    max: MAX_LAYERS as i32,
+    get: |s| s.layers_over_windows as i32,
+    set: |s, v| s.layers_over_windows = v as usize,
+    show: |v| v.to_string(),
+}];
+
+const SANTA_SLIDERS: [Slider; 5] = [
+    Slider {
+        id: 140,
+        label: "Minutes between flights",
+        // Half minutes.
+        min: 1,
+        max: 120,
+        get: |s| (s.santa.params.interval * 2.0).round().max(1.0) as i32,
+        set: |s, v| s.santa.params.interval = f64::from(v) / 2.0,
+        show: |v| {
+            if v % 2 == 0 {
+                format!("{} min", v / 2)
+            } else {
+                format!("{}.5 min", v / 2)
+            }
+        },
+    },
+    Slider {
+        id: 141,
+        label: "Santa's speed",
+        // Tens of px/s.
+        min: (santa_limits::SPEED.0 / 10.0) as i32,
+        max: (santa_limits::SPEED.1 / 10.0) as i32,
+        get: |s| (s.santa.params.speed / 10.0).round() as i32,
+        set: |s, v| s.santa.params.speed = f64::from(v) * 10.0,
+        show: |v| format!("{} px/s", v * 10),
+    },
+    Slider {
+        id: 142,
+        label: "Wind on Santa",
+        min: 0,
+        max: (santa_limits::WIND.1 * 100.0) as i32,
+        get: |s| pct(s.santa.params.wind),
+        set: |s, v| s.santa.params.wind = f64::from(v) / 100.0,
+        show: |v| format!("{v} %"),
+    },
+    Slider {
+        id: 143,
+        label: "Smallest Santa",
+        min: (santa_limits::SIZE.0 * 100.0) as i32,
+        max: (santa_limits::SIZE.1 * 100.0) as i32,
+        get: |s| pct(s.santa.params.size_min),
+        set: |s, v| {
+            s.santa.params.size_min = f64::from(v) / 100.0;
+            s.santa.params.size_max = s.santa.params.size_max.max(s.santa.params.size_min);
+        },
+        show: |v| format!("{v} %"),
+    },
+    Slider {
+        id: 144,
+        label: "Largest Santa",
+        min: (santa_limits::SIZE.0 * 100.0) as i32,
+        max: (santa_limits::SIZE.1 * 100.0) as i32,
+        get: |s| pct(s.santa.params.size_max),
+        set: |s, v| {
+            s.santa.params.size_max = f64::from(v) / 100.0;
+            s.santa.params.size_min = s.santa.params.size_min.min(s.santa.params.size_max);
+        },
+        show: |v| format!("{v} %"),
     },
 ];
 
@@ -238,6 +333,39 @@ struct State {
     font: HFONT,
     icons: [HICON; 2],
     children: Vec<HWND>,
+    /// Keeps the accessible names' service alive while the controls live.
+    _names: AccNames,
+}
+
+/// Accessible names for controls whose label is a separate static text.
+struct AccNames {
+    service: Option<IAccPropServices>,
+}
+
+impl AccNames {
+    fn new() -> Self {
+        let service =
+            unsafe { CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER).ok() };
+        Self { service }
+    }
+
+    fn none() -> Self {
+        Self { service: None }
+    }
+
+    fn set(&self, hwnd: HWND, name: &str) {
+        if let Some(s) = &self.service {
+            unsafe {
+                let _ = s.SetHwndPropStr(
+                    hwnd,
+                    OBJID_CLIENT.0 as u32,
+                    CHILDID_SELF,
+                    PROPID_ACC_NAME,
+                    &HSTRING::from(name),
+                );
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -247,6 +375,8 @@ thread_local! {
 fn all_sliders() -> impl Iterator<Item = &'static Slider> {
     SNOW_SLIDERS
         .iter()
+        .chain(OVER_SLIDERS.iter())
+        .chain(SANTA_SLIDERS.iter())
         .chain(WIND_SLIDERS.iter())
         .chain(PILE_SLIDERS.iter())
         .chain(WINDOW_SLIDERS.iter())
@@ -266,6 +396,8 @@ pub fn open() -> Result<()> {
             dwICC: ICC_BAR_CLASSES | ICC_STANDARD_CLASSES,
         };
         let _ = InitCommonControlsEx(&icc);
+        // For the accessible names (IAccPropServices); fine if already done.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
         let instance = GetModuleHandleW(None)?;
         let class = WNDCLASSW {
@@ -352,11 +484,22 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             font,
             children: Vec::new(),
             y: MARGIN,
+            x0: MARGIN,
+            names: AccNames::new(),
         };
         let s = store::current();
 
-        b.group("Snow", SNOW_SLIDERS.len() as i32 * ROW, |b| {
+        // Left column.
+        b.group("Snow", (SNOW_SLIDERS.len() + 2) as i32 * ROW, |b| {
             for sl in &SNOW_SLIDERS {
+                b.slider(sl, &s);
+            }
+            let placement = b.combo(ID_PLACEMENT, "Snow falls", &PLACEMENTS);
+            set_combo(
+                placement,
+                usize::from(s.placement == Placement::AboveWindows),
+            );
+            for sl in &OVER_SLIDERS {
                 b.slider(sl, &s);
             }
         });
@@ -366,6 +509,30 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 b.slider(sl, &s);
             }
         });
+        b.group("Behaviour", 4 * ROW, |b| {
+            let rate = b.combo(ID_RATE, "Frame rate", &RATES);
+            set_combo(rate, s.frame_divisor as usize - 1);
+            let quality = b.combo(
+                ID_QUALITY,
+                "Flake quality",
+                &["Smooth (default)", "Fast (less GPU work)"],
+            );
+            set_combo(
+                quality,
+                if s.snow.quality == Quality::Fast {
+                    1
+                } else {
+                    0
+                },
+            );
+            b.check(ID_BATTERY, "Pause the snow on battery", s.pause_on_battery);
+            b.check(ID_AUTOSTART, "Start with Windows", store::autostart());
+        });
+        let left_bottom = b.y;
+
+        // Right column.
+        b.x0 = 2 * MARGIN + COL_W;
+        b.y = MARGIN;
         let pile_rows = 3 + PILE_SLIDERS.len() + WINDOW_SLIDERS.len();
         b.group("Snow piles", pile_rows as i32 * ROW, |b| {
             b.check(
@@ -390,37 +557,45 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 s.pile.window_crumble,
             );
         });
-        b.group("Behaviour", 4 * ROW, |b| {
-            let rate = b.combo(ID_RATE, "Frame rate", &RATES);
-            set_combo(rate, s.frame_divisor as usize - 1);
-            let quality = b.combo(
-                ID_QUALITY,
-                "Flake quality",
-                &["Smooth (default)", "Fast (less GPU work)"],
+        b.group("Santa", (3 + SANTA_SLIDERS.len()) as i32 * ROW, |b| {
+            b.check(
+                ID_SANTA,
+                "Santa flies across the screens every few minutes",
+                s.santa.enabled,
+            );
+            for sl in &SANTA_SLIDERS {
+                b.slider(sl, &s);
+            }
+            b.check(
+                ID_SANTA_FRONT,
+                "The nearest snow falls in front of Santa",
+                s.santa.front_snow,
+            );
+            let monitors = b.combo(
+                ID_SANTA_MONITORS,
+                "Santa flies over",
+                &["All monitors", "The main monitor only"],
             );
             set_combo(
-                quality,
-                if s.snow.quality == Quality::Fast {
-                    1
-                } else {
-                    0
-                },
+                monitors,
+                usize::from(s.santa.monitors == SantaMonitors::Primary),
             );
-            b.check(ID_BATTERY, "Pause the snow on battery", s.pause_on_battery);
-            b.check(ID_AUTOSTART, "Start with Windows", store::autostart());
         });
-        let by = b.y + 4;
+        let by = b.y.max(left_bottom) + 4;
+        b.x0 = MARGIN;
         b.button(ID_RESET, "Reset to defaults", MARGIN, by, 150);
         b.button(ID_CLOSE, "Close", WIDTH - MARGIN - 100, by, 100);
         let height = by + 28 + MARGIN;
 
         let children = std::mem::take(&mut b.children);
+        let names = std::mem::replace(&mut b.names, AccNames::none());
         STATE.with(|st| {
             *st.borrow_mut() = Some(State {
                 dpi,
                 font,
                 icons,
                 children,
+                _names: names,
             })
         });
         sync_enabled(hwnd, &s);
@@ -468,6 +643,9 @@ struct Builder {
     children: Vec<HWND>,
     /// Next row's top, 96-DPI px.
     y: i32,
+    /// The current column's left edge, 96-DPI px.
+    x0: i32,
+    names: AccNames,
 }
 
 impl Builder {
@@ -516,7 +694,7 @@ impl Builder {
             title,
             BS_GROUPBOX as u32,
             -1,
-            (MARGIN, top, WIDTH - 2 * MARGIN, inner + 34),
+            (self.x0, top, COL_W, inner + 34),
         );
         self.y = top + 24;
         body(self);
@@ -529,14 +707,14 @@ impl Builder {
             text,
             0,
             -1,
-            (MARGIN + 12, self.y + 5, LABEL_W, 20),
+            (self.x0 + 12, self.y + 4, LABEL_W, 20),
         );
     }
 
     fn slider(&mut self, sl: &Slider, s: &Settings) {
         self.label(sl.label);
-        let x = MARGIN + 12 + LABEL_W;
-        let w = WIDTH - 2 * MARGIN - 24 - LABEL_W - VALUE_W;
+        let x = self.x0 + 12 + LABEL_W;
+        let w = COL_W - 24 - LABEL_W - VALUE_W;
         let tb = self.child(
             TRACKBAR_CLASSW,
             "",
@@ -544,6 +722,7 @@ impl Builder {
             sl.id,
             (x, self.y, w, 26),
         );
+        self.names.set(tb, sl.label);
         let value = (sl.get)(s);
         unsafe {
             SendMessageW(
@@ -576,7 +755,7 @@ impl Builder {
             &(sl.show)(value),
             SS_RIGHT,
             sl.id + 1000,
-            (x + w, self.y + 5, VALUE_W, 20),
+            (x + w, self.y + 4, VALUE_W, 20),
         );
         self.y += ROW;
     }
@@ -587,7 +766,7 @@ impl Builder {
             text,
             BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0 | WS_GROUP.0,
             id,
-            (MARGIN + 12, self.y + 3, WIDTH - 2 * MARGIN - 24, 22),
+            (self.x0 + 12, self.y + 3, COL_W - 24, 22),
         );
         unsafe {
             SendMessageW(cb, BM_SETCHECK, Some(WPARAM(on as usize)), None);
@@ -597,14 +776,15 @@ impl Builder {
 
     fn combo(&mut self, id: i32, label: &str, items: &[&str]) -> HWND {
         self.label(label);
-        let x = MARGIN + 12 + LABEL_W;
+        let x = self.x0 + 12 + LABEL_W;
         let cb = self.child(
             w!("COMBOBOX"),
             "",
             CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0,
             id,
-            (x, self.y + 1, WIDTH - 2 * MARGIN - 24 - LABEL_W, 200),
+            (x, self.y, COL_W - 24 - LABEL_W, 200),
         );
+        self.names.set(cb, label);
         for item in items {
             let text = HSTRING::from(*item);
             unsafe {
@@ -678,6 +858,18 @@ fn refresh(hwnd: HWND) {
             None,
         );
         SendMessageW(
+            item(hwnd, ID_SANTA),
+            BM_SETCHECK,
+            Some(WPARAM(s.santa.enabled as usize)),
+            None,
+        );
+        SendMessageW(
+            item(hwnd, ID_SANTA_FRONT),
+            BM_SETCHECK,
+            Some(WPARAM(s.santa.front_snow as usize)),
+            None,
+        );
+        SendMessageW(
             item(hwnd, ID_BATTERY),
             BM_SETCHECK,
             Some(WPARAM(s.pause_on_battery as usize)),
@@ -689,6 +881,14 @@ fn refresh(hwnd: HWND) {
         item(hwnd, ID_QUALITY),
         usize::from(s.snow.quality == Quality::Fast),
     );
+    set_combo(
+        item(hwnd, ID_PLACEMENT),
+        usize::from(s.placement == Placement::AboveWindows),
+    );
+    set_combo(
+        item(hwnd, ID_SANTA_MONITORS),
+        usize::from(s.santa.monitors == SantaMonitors::Primary),
+    );
     sync_enabled(hwnd, &s);
 }
 
@@ -698,7 +898,13 @@ fn sync_enabled(hwnd: HWND, s: &Settings) {
         .iter()
         .map(|sl| (sl, s.wind.enabled))
         .chain(PILE_SLIDERS.iter().map(|sl| (sl, s.pile.bottom)))
-        .chain(WINDOW_SLIDERS.iter().map(|sl| (sl, s.pile.windows)));
+        .chain(WINDOW_SLIDERS.iter().map(|sl| (sl, s.pile.windows)))
+        .chain(
+            OVER_SLIDERS
+                .iter()
+                .map(|sl| (sl, s.placement == Placement::AboveWindows)),
+        )
+        .chain(SANTA_SLIDERS.iter().map(|sl| (sl, s.santa.enabled)));
     for (sl, on) in rows {
         unsafe {
             let _ = EnableWindow(item(hwnd, sl.id), on);
@@ -706,6 +912,8 @@ fn sync_enabled(hwnd: HWND, s: &Settings) {
     }
     unsafe {
         let _ = EnableWindow(item(hwnd, ID_CRUMBLE), s.pile.windows);
+        let _ = EnableWindow(item(hwnd, ID_SANTA_FRONT), s.santa.enabled);
+        let _ = EnableWindow(item(hwnd, ID_SANTA_MONITORS), s.santa.enabled);
     }
 }
 
@@ -730,6 +938,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         || before.snow.size_max != after.snow.size_max
                         || before.pile.min_depth != after.pile.min_depth
                         || before.pile.params.max_depth != after.pile.params.max_depth
+                        || before.santa.params.size_min != after.santa.params.size_min
+                        || before.santa.params.size_max != after.santa.params.size_max
                     {
                         refresh(hwnd);
                     }
@@ -758,6 +968,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let on = checked(hwnd, ID_PILE);
                         store::update(|s| s.pile.bottom = on);
                         sync_enabled(hwnd, &store::current());
+                    }
+                    (ID_SANTA, BN_CLICKED) => {
+                        let on = checked(hwnd, ID_SANTA);
+                        store::update(|s| s.santa.enabled = on);
+                        sync_enabled(hwnd, &store::current());
+                    }
+                    (ID_SANTA_FRONT, BN_CLICKED) => {
+                        let on = checked(hwnd, ID_SANTA_FRONT);
+                        store::update(|s| s.santa.front_snow = on);
+                    }
+                    (ID_PLACEMENT, CBN_SELCHANGE) => {
+                        let i = SendMessageW(item(hwnd, ID_PLACEMENT), CB_GETCURSEL, None, None).0;
+                        store::update(|s| {
+                            s.placement = if i == 1 {
+                                Placement::AboveWindows
+                            } else {
+                                Placement::Desktop
+                            }
+                        });
+                        sync_enabled(hwnd, &store::current());
+                    }
+                    (ID_SANTA_MONITORS, CBN_SELCHANGE) => {
+                        let i =
+                            SendMessageW(item(hwnd, ID_SANTA_MONITORS), CB_GETCURSEL, None, None).0;
+                        store::update(|s| {
+                            s.santa.monitors = if i == 1 {
+                                SantaMonitors::Primary
+                            } else {
+                                SantaMonitors::All
+                            }
+                        });
                     }
                     (ID_BATTERY, BN_CLICKED) => {
                         let on = checked(hwnd, ID_BATTERY);
