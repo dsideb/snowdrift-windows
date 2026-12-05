@@ -53,17 +53,20 @@ pub struct Options {
     pub save: bool,
     /// `--write-icon <path>`: write snowdrift.ico and exit (used by packaging).
     pub write_icon: Option<std::path::PathBuf>,
+    /// `--settings`: open the settings window at start.
+    pub open_settings: bool,
 }
 
 impl Options {
     /// `--stats --divisor N --quality smooth|fast --layers N --density X
-    ///  --wind X --gusts X --write-icon PATH`
+    ///  --wind X --gusts X --settings --write-icon PATH`
     pub fn from_args(saved: Settings) -> Self {
         let mut o = Self {
             settings: saved,
             stats: false,
             save: true,
             write_icon: None,
+            open_settings: false,
         };
         let s = &mut o.settings;
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -72,6 +75,7 @@ impl Options {
             let mut num = || it.next().and_then(|v| v.parse::<f64>().ok());
             match a.as_str() {
                 "--stats" => o.stats = true,
+                "--settings" => o.open_settings = true,
                 "--write-icon" => o.write_icon = it.next().map(Into::into),
                 "--divisor" => {
                     if let Some(v) = num() {

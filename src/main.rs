@@ -87,13 +87,19 @@ fn run() -> windows::core::Result<()> {
         // One instance per user session.
         let mutex = CreateMutexW(None, false, w!("Local\\snowdrift.single-instance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // Started again (Start menu, shortcut): show the running copy's settings.
+            tray::ask_running_instance_to_open_settings();
             let _ = CloseHandle(mutex);
             return Ok(());
         }
 
         let tray = tray::Tray::create()?;
         log(&format!("starting with {options:?}"));
+        let open_settings = options.open_settings;
         let mut app = app::App::new(options)?;
+        if open_settings {
+            settings_window::open()?;
+        }
 
         // One thread does everything. It sleeps until a swap chain can take a
         // frame or a window message arrives, so there is no busy loop and no

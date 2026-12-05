@@ -19,15 +19,18 @@ use windows::Win32::UI::Shell::{NIM_MODIFY, NIN_SELECT};
 /// NIN_SELECT | NINF_KEY: the icon chosen with the keyboard.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, GetCursorPos, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem,
-    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP,
-    WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DestroyWindow, FindWindowW, GetCursorPos, GetWindowThreadProcessId,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{Result, w};
 
 const WM_TRAY: u32 = WM_APP + 1;
+/// Sent by a second copy of the app: open the settings window.
+const WM_OPEN_SETTINGS: u32 = WM_APP + 2;
 const TRAY_ID: u32 = 1;
 const CMD_SETTINGS: usize = 100;
 const CMD_PAUSE: usize = 101;
@@ -185,6 +188,19 @@ unsafe fn show_menu(hwnd: HWND) {
     }
 }
 
+/// Called by a second copy at startup, before it exits.
+pub fn ask_running_instance_to_open_settings() {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("SnowdriftTrayWindow"), None) {
+            // Let the running copy bring its window to the front.
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let _ = AllowSetForegroundWindow(pid);
+            let _ = PostMessageW(Some(hwnd), WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn open_settings() {
     if let Err(e) = crate::settings_window::open() {
         crate::log(&format!("could not open the settings window: {e}"));
@@ -202,6 +218,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 } else if event == NIN_SELECT || event == NIN_KEYSELECT {
                     open_settings();
                 }
+                LRESULT(0)
+            }
+            WM_OPEN_SETTINGS => {
+                open_settings();
                 LRESULT(0)
             }
             WM_DISPLAYCHANGE => {
