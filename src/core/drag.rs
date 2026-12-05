@@ -2,20 +2,20 @@
 //! overlay's frame is on screen.
 //!
 //! The overlay draws from the last window scan, and Windows shows a dragged
-//! window at a slightly different moment than the overlay's frame (ahead or
-//! behind it, depending on the app and DWM). Left alone, snow on the window
-//! below shows over the dragged window's edges for a moment. So, as an
-//! occluder, the dragged window covers everywhere it was in the last TRAIL s
-//! and where it is about to be, LEAD s ahead at its current speed. Hiding a
-//! little too much snow next to a moving window is not noticeable; snow over
-//! it is. (GNOME has no such lag: the shell draws the snow with the windows.)
+//! window ahead of the overlay's frame: recordings on the test PC showed the
+//! snow on the window below reaching ~10 px into the dragged window's leading
+//! edge at 150-300 px/s, about 40-70 ms of lag (never behind it). So, as an
+//! occluder, the dragged window covers where it was scanned and where it is
+//! about to be, LEAD s ahead at its current speed, plus MARGIN px. (0.5.2
+//! also covered the last 0.1 s of its path: that hid a wide band of snow
+//! behind it. GNOME has no such lag: the shell draws the snow with the windows.)
 
 use super::spans::Rect;
 
 /// How far ahead to cover, s: about two frames at 30 fps.
 pub const LEAD: f64 = 0.06;
-/// How far back to cover, s.
-pub const TRAIL: f64 = 0.1;
+/// Extra px around a dragged window.
+const MARGIN: i32 = 3;
 /// No move for this long, s: the window is held still.
 const STILL: f64 = 0.08;
 /// Furthest it is covered ahead, px.
@@ -28,8 +28,6 @@ pub struct Drag {
     time: f64,
     /// Smoothed velocity, px/s.
     v: [f64; 2],
-    /// Where it was lately, oldest first, with when it left there.
-    trail: Vec<(f64, Rect)>,
 }
 
 impl Drag {
@@ -39,7 +37,6 @@ impl Drag {
             rect,
             time: now,
             v: [0.0, 0.0],
-            trail: Vec::new(),
         }
     }
 
@@ -48,8 +45,6 @@ impl Drag {
         if rect == self.rect {
             return;
         }
-        self.trail.retain(|(t, _)| now - t < TRAIL);
-        self.trail.push((now, self.rect));
         let resized = rect.width != self.rect.width || rect.height != self.rect.height;
         let dt = now - self.time;
         let inst = if !resized && dt > 0.001 && dt < STILL {
@@ -70,10 +65,15 @@ impl Drag {
         self.time = now;
     }
 
-    /// Everywhere it may be shown at `now`: its last TRAIL s, where it was
-    /// scanned, and LEAD s ahead.
+    /// Everywhere it may be shown at `now`: where it was scanned and LEAD s
+    /// ahead, MARGIN px around.
     pub fn cover(&self, now: f64) -> Rect {
-        let mut r = self.rect;
+        let mut r = Rect {
+            x: self.rect.x - MARGIN,
+            y: self.rect.y - MARGIN,
+            width: self.rect.width + 2 * MARGIN,
+            height: self.rect.height + 2 * MARGIN,
+        };
         if now - self.time < STILL {
             let d = |v: f64| (v * LEAD).clamp(-MAX_LEAD_PX, MAX_LEAD_PX).round() as i32;
             r = union(
@@ -84,11 +84,6 @@ impl Drag {
                     ..r
                 },
             );
-        }
-        for (t, old) in &self.trail {
-            if now - t < TRAIL {
-                r = union(r, *old);
-            }
         }
         r
     }
@@ -117,18 +112,27 @@ mod tests {
         }
     }
 
+    fn grown(r: Rect) -> Rect {
+        Rect {
+            x: r.x - MARGIN,
+            y: r.y - MARGIN,
+            width: r.width + 2 * MARGIN,
+            height: r.height + 2 * MARGIN,
+        }
+    }
+
     #[test]
-    fn covers_behind_and_ahead_of_a_drag() {
+    fn covers_ahead_of_a_drag_not_behind() {
         let mut d = Drag::new(1, at(0, 0), 0.0);
         for i in 1..=10 {
             d.seen(at(i * 10, 0), f64::from(i) / 60.0);
         }
         let c = d.cover(10.0 / 60.0 + 0.005);
         // Ahead: 600 px/s x 60 ms = 36 px past x 100.
-        assert!((c.right() - (500 + 36)).abs() <= 1, "{c:?}");
-        // Behind: where it was 0.1 s ago (x 40 at 4/60 s).
-        assert!(c.x <= 50 && c.x >= 30, "{c:?}");
-        assert_eq!((c.y, c.height), (0, 300));
+        assert!((c.right() - (500 + 36 + MARGIN)).abs() <= 1, "{c:?}");
+        // Behind: only the margin.
+        assert_eq!(c.x, 100 - MARGIN);
+        assert_eq!((c.y, c.height), (-MARGIN, 300 + 2 * MARGIN));
     }
 
     #[test]
@@ -136,7 +140,7 @@ mod tests {
         let mut d = Drag::new(1, at(0, 0), 0.0);
         d.seen(at(10, 0), 1.0 / 60.0);
         d.seen(at(20, 0), 2.0 / 60.0);
-        assert_eq!(d.cover(1.0), at(20, 0));
+        assert_eq!(d.cover(1.0), grown(at(20, 0)));
     }
 
     #[test]
@@ -149,7 +153,7 @@ mod tests {
             height: 300,
         };
         d.seen(r, 1.0 / 60.0);
-        assert_eq!(d.cover(1.0), r);
+        assert_eq!(d.cover(1.0), grown(r));
     }
 
     #[test]
@@ -157,6 +161,9 @@ mod tests {
         let mut d = Drag::new(1, at(0, 0), 0.0);
         d.seen(at(5000, 0), 0.01);
         d.seen(at(10000, 0), 0.02);
-        assert_eq!(d.cover(0.02).right(), 10000 + 400 + MAX_LEAD_PX as i32);
+        assert_eq!(
+            d.cover(0.02).right(),
+            10000 + 400 + MAX_LEAD_PX as i32 + MARGIN
+        );
     }
 }

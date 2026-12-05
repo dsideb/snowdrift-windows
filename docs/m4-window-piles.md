@@ -41,12 +41,12 @@ Port of the lying part of snowdrift-gnome's window piles
   small falls of a live resize join up when 50 ms apart or less); windows above the one it
   fell from hide it.
 - **Dragging** (`src/core/drag.rs`): the overlay draws from the last window
-  scan, and Windows shows a dragged window at a slightly different moment
-  than the overlay's frame. So while a window is dragged it hides the snow
-  under it everywhere it was in the last 0.1 s and 60 ms ahead at its
-  current speed: a little too much snow hidden next to a moving window, never
-  snow over it. (0.5.1 drew the window ahead only and at full frame rate:
-  worse on the PC.)
+  scan, and Windows shows a dragged window ahead of the overlay's frame (on
+  the test PC ~40-70 ms: snow on the window below reached ~10 px into the
+  dragged window's leading edge). So while a window is dragged it hides the
+  snow under where it was scanned and 60 ms ahead at its current speed, plus
+  3 px. (0.5.1 also drew at full frame rate, 0.5.2 also hid the last 0.1 s of
+  its path: both worse.)
 - **Drawing**: in the same pass as the flakes and the bottom pile. Each
   overlay gets the ledges over its monitor and up to 32 window rectangles,
   top first; a ledge pixel is dropped where a window stacked above the
