@@ -25,3 +25,11 @@ GPU does the drawing and the desktop stays usable underneath.
 4. **Features one at a time.** Piles at the screen bottom, snow on window tops,
    front and back layers, Santa with the snowdrift-gnome sprites. Each is a
    milestone with its own doc and has to keep the performance numbers.
+
+## Progress of step 4
+
+- 4a bottom piles and spindrift: [m4-bottom-pile.md](m4-bottom-pile.md).
+- 4b snow on window tops, crumbling: [m4-window-piles.md](m4-window-piles.md).
+- 4c Santa, and snow behind windows (front and back layers):
+  [m5-santa-layers.md](m5-santa-layers.md).
+- Still open: pile persistence, GPU power, screen-reader check.

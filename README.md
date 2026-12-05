@@ -13,10 +13,13 @@ Windows, and an installer. The snow pauses on a monitor where a fullscreen
 window is in front, and everywhere on battery (can be switched off). Snow
 piles up along the bottom of each monitor, behind the taskbar, and the wind
 reshapes it and blows spindrift off it. Snow also settles on top of windows
-and crumbles off when they move, resize, minimise or close.
+and crumbles off when they move, resize, minimise or close. The snow falls
+behind windows by default, or with its front layers in front of them, and
+Santa's sleigh crosses the screens every few minutes.
 See [docs/PLAN.md](docs/PLAN.md), [docs/m1-snow.md](docs/m1-snow.md),
-[docs/m4-bottom-pile.md](docs/m4-bottom-pile.md) and
-[docs/m4-window-piles.md](docs/m4-window-piles.md).
+[docs/m4-bottom-pile.md](docs/m4-bottom-pile.md),
+[docs/m4-window-piles.md](docs/m4-window-piles.md) and
+[docs/m5-santa-layers.md](docs/m5-santa-layers.md).
 
 ## Install
 
@@ -58,12 +61,13 @@ scripts\package.ps1   # release build + icon + installer in dist\ (needs Inno Se
 | `src/core/` | Pure logic ported from snowdrift-gnome's `src/core/` (wind, snow layers, frame stats), unit-tested |
 | `src/shaders/` | HLSL, compiled at startup with the system's `d3dcompiler_47.dll` |
 | `src/gpu.rs` | Direct3D 11 device, shaders, constant buffer, DirectComposition device |
-| `src/overlay.rs` | One click-through topmost window and swap chain per monitor |
+| `src/overlay.rs` | Per monitor: the topmost overlay and the desktop layer under the icons, click-through, each with its swap chain |
 | `src/app.rs` | Frame loop, shared wind and snow field, fullscreen pause, stats |
 | `src/tray.rs` | Tray icon and menu |
 | `src/settings_window.rs` | Settings window (Win32 controls), changes apply live |
 | `src/store.rs` | Live settings, `settings.ini`, the start-with-Windows registry value |
 | `src/core/settings.rs`, `src/core/icon.rs` | Settings file format; the snowflake icon, drawn in code |
+| `assets/` | Santa's sprite sheet (from snowdrift-gnome), embedded in the exe |
 | `installer/`, `scripts/` | Inno Setup script and the packaging script |
 
 The `build` workflow on GitHub runs the same checks on a Windows runner. It only

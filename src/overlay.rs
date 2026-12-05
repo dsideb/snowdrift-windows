@@ -1,12 +1,19 @@
 //! One monitor's snow windows, click-through, never activated, drawn by
 //! Direct3D 11 into composition swap chains with premultiplied alpha:
 //!
-//! - the overlay: topmost, the whole monitor, the falling snow and the snow
-//!   crumbling off windows, in front of every ordinary window;
-//! - the pile layer: a strip along the monitor's bottom edge holding the
-//!   bottom pile and its spindrift, kept right above the desktop and so
-//!   under every window (src/stacking.rs). DWM composites the windows over
-//!   it, so a moving window covers it exactly, with no guessed shapes.
+//! - the overlay: topmost, the whole monitor, the snow layers that fall in
+//!   front of windows and the snow crumbling off windows;
+//! - the desktop layer ("pile layer" in the code): in the desktop between the
+//!   wallpaper and the icons, so under every window. It holds the snow layers
+//!   that fall behind windows, Santa and the bottom pile with its spindrift:
+//!   the whole monitor when it has flakes or Santa, else only a strip along
+//!   the bottom edge for the pile. DWM composites the windows over it, so a
+//!   moving window covers it exactly, with no guessed shapes.
+//!
+//! One of the two swap chains paces the frames (its waitable is what the
+//! snow thread waits on): the desktop layer while it draws falling snow,
+//! else the overlay. The other one presents without waiting, and only when
+//! it has something new to show.
 //!
 //! The window has no redirection bitmap (WS_EX_NOREDIRECTIONBITMAP); its only
 //! content is a DirectComposition visual holding the swap chain, so DWM blends
@@ -104,6 +111,8 @@ pub struct PileLayer {
     /// In the desktop, between the wallpaper and the icons; otherwise a
     /// top-level window kept above the desktop (stacking::keep_above_desktop).
     pub in_desktop: bool,
+    /// Paces the frames (it draws falling snow every frame).
+    pub pacer: bool,
 }
 
 impl PileLayer {
@@ -143,6 +152,9 @@ pub struct Overlay {
     pub fall_buffer: ID3D11Buffer,
     /// Falls in the last upload (one more upload with none clears them).
     pub falls_shown: usize,
+    /// The overlay's last frame showed something (when it is not the pacer it
+    /// draws only then, and once more to clear).
+    pub overlay_drawn: bool,
 }
 
 impl Monitor {
@@ -339,11 +351,13 @@ impl Overlay {
             occ_ids: Vec::new(),
             fall_buffer: gpu.create_fall_buffer()?,
             falls_shown: 0,
+            overlay_drawn: true,
             rect: r,
         })
     }
 
-    /// Gives the overlay a pile layer `height` physical px tall (0: none).
+    /// Gives the overlay a desktop layer `height` physical px tall (0: none),
+    /// along the monitor's bottom edge (the whole monitor for its full height).
     /// It goes in the desktop between the wallpaper and the icons, or, where
     /// that cannot be done, the caller stacks it (stacking::keep_above_desktop).
     pub fn set_pile_layer(&mut self, gpu: &Gpu, height: i32) -> Result<()> {
@@ -390,13 +404,29 @@ impl Overlay {
             rect,
             stale: true,
             in_desktop,
+            pacer: false,
         });
         Ok(())
     }
 
-    /// Signalled when the swap chain can take the next frame.
+    /// Signalled when the pacing swap chain can take the next frame.
     pub fn waitable(&self) -> HANDLE {
-        self.surface.waitable
+        match &self.pile_layer {
+            Some(p) if p.pacer => p.surface.waitable,
+            _ => self.surface.waitable,
+        }
+    }
+
+    /// The desktop layer paces the frames (`pacer`) or the overlay does.
+    pub fn set_pacer(&mut self, layer: bool) {
+        if let Some(p) = &mut self.pile_layer {
+            p.pacer = layer;
+        }
+    }
+
+    /// True when the desktop layer paces the frames.
+    pub fn layer_paces(&self) -> bool {
+        self.pile_layer.as_ref().is_some_and(|p| p.pacer)
     }
 
     pub fn set_visible(&mut self, visible: bool) {
@@ -437,6 +467,15 @@ impl Overlay {
                 t.pending = true;
                 self.timing_next = (slot + 1) % QUERY_RING;
             }
+            if self.layer_paces() {
+                // Never waits: the desktop layer paces the frames. A frame
+                // still queued drops this one (the caller draws again).
+                let hr = self.surface.swap_chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+                if hr == DXGI_ERROR_WAS_STILL_DRAWING {
+                    return Ok(());
+                }
+                return hr.ok();
+            }
             self.surface
                 .swap_chain
                 .Present(sync_interval, DXGI_PRESENT(0))
@@ -444,11 +483,33 @@ impl Overlay {
         }
     }
 
-    /// Draws and presents the pile layer (constants for pass 1, see snow.hlsl).
-    pub fn render_pile(&mut self, gpu: &Gpu, constants: &SnowConstants) -> Result<()> {
+    /// Draws and presents the desktop layer (constants for pass 1, see snow.hlsl).
+    pub fn render_pile(
+        &mut self,
+        gpu: &Gpu,
+        constants: &SnowConstants,
+        sync_interval: u32,
+    ) -> Result<()> {
         let Some(p) = &mut self.pile_layer else {
             return Ok(());
         };
+        if p.pacer {
+            unsafe {
+                gpu.draw(
+                    &p.surface.target_view,
+                    p.surface.width,
+                    p.surface.height,
+                    constants,
+                    [&self.pile_buffer, &self.ledge_buffer, &self.fall_buffer],
+                )?;
+                p.surface
+                    .swap_chain
+                    .Present(sync_interval, DXGI_PRESENT(0))
+                    .ok()?;
+            }
+            p.stale = false;
+            return Ok(());
+        }
         unsafe {
             gpu.draw(
                 &p.surface.target_view,

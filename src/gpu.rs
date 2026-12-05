@@ -18,13 +18,17 @@ use windows::Win32::Graphics::Direct3D::{
     ID3DBlob,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
-    D3D11_VIEWPORT, D3D11CreateDevice, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
-    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11VertexShader,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11Buffer, ID3D11Device,
+    ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIFactory2};
 use windows::core::{Interface, PCSTR, Result, s};
 
@@ -63,6 +67,15 @@ pub struct SnowConstants {
     pub haze: [f32; 4],
     pub haze_size: f32,
     pub _pad3: [f32; 3],
+    /// Weights of the layers drawn in this pass (x = back ... w = front); in
+    /// the desktop pass, the layers under Santa.
+    pub lay_lo: [f32; 4],
+    /// Desktop pass: the layers over Santa.
+    pub lay_hi: [f32; 4],
+    /// Santa's rectangle in this window, logical px: x, y, width, height (0: none).
+    pub santa_rect: [f32; 4],
+    /// Santa's sprite frame, frames in the sheet, mirrored (0/1), texture LOD.
+    pub santa_frame: [f32; 4],
 }
 
 impl SnowConstants {
@@ -86,11 +99,15 @@ impl SnowConstants {
             haze: HAZE.uniform(),
             haze_size: 0.0,
             _pad3: [0.0; 3],
+            lay_lo: [1.0; 4],
+            lay_hi: [0.0; 4],
+            santa_rect: [0.0; 4],
+            santa_frame: [0.0, 1.0, 0.0, 0.0],
         }
     }
 }
 
-const _: () = assert!(size_of::<SnowConstants>() == 13 * 16);
+const _: () = assert!(size_of::<SnowConstants>() == 17 * 16);
 
 /// `cbuffer Pile` in snow.hlsl: the heights the shader blends to, then from.
 #[repr(C)]
@@ -206,6 +223,9 @@ pub struct Gpu {
     ps: ID3D11PixelShader,
     constants: ID3D11Buffer,
     ledge_ps: ID3D11PixelShader,
+    /// Santa's sprite sheet (premultiplied BGRA, with mipmaps), and its sampler.
+    santa: Option<ID3D11ShaderResourceView>,
+    sampler: ID3D11SamplerState,
 }
 
 impl Gpu {
@@ -260,6 +280,26 @@ impl Gpu {
             let mut constants = None;
             device.CreateBuffer(&desc, None, Some(&mut constants))?;
 
+            let santa = match santa_texture(&device, &context) {
+                Ok(v) => v,
+                Err(e) => {
+                    crate::log(&format!("Santa's sprite: {e}"));
+                    None
+                }
+            };
+            let mut sampler = None;
+            device.CreateSamplerState(
+                &D3D11_SAMPLER_DESC {
+                    Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                    AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    MaxLOD: f32::MAX,
+                    ..Default::default()
+                },
+                Some(&mut sampler),
+            )?;
+
             Ok(Self {
                 device,
                 context,
@@ -269,8 +309,15 @@ impl Gpu {
                 ps: ps.expect("no pixel shader"),
                 constants: constants.expect("no constant buffer"),
                 ledge_ps: ledge_ps.expect("no ledge pixel shader"),
+                santa,
+                sampler: sampler.expect("no sampler"),
             })
         }
+    }
+
+    /// Santa's sprite loaded: he can fly.
+    pub fn has_santa(&self) -> bool {
+        self.santa.is_some()
     }
 
     /// Recompiles the pixel shader for another quality.
@@ -445,6 +492,8 @@ impl Gpu {
                     Some(falls.clone()),
                 ]),
             );
+            ctx.PSSetShaderResources(0, Some(std::slice::from_ref(&self.santa)));
+            ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             // The shader writes every pixel (premultiplied, transparent where
             // there is no flake), so no clear and no blending are needed.
             ctx.Draw(3, 0);
@@ -508,6 +557,51 @@ impl Gpu {
             ctx.OMSetRenderTargets(None, None);
         }
         Ok(())
+    }
+}
+
+/// Santa's sprite sheet as a mipmapped texture (the mips keep him smooth
+/// when drawn smaller than the sheet's 2× frames).
+fn santa_texture(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+) -> Result<Option<ID3D11ShaderResourceView>> {
+    let Some((width, height, pixels)) = snowdrift::core::santa::sheet_bgra_premultiplied() else {
+        crate::log("Santa's sprite sheet could not be decoded: no Santa");
+        return Ok(None);
+    };
+    unsafe {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 0,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+            ..Default::default()
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        device.CreateTexture2D(&desc, None, Some(&mut texture))?;
+        let texture = texture.expect("no texture");
+        context.UpdateSubresource(
+            &texture,
+            0,
+            None,
+            pixels.as_ptr() as *const c_void,
+            width * 4,
+            0,
+        );
+        let mut view = None;
+        device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+        let view: ID3D11ShaderResourceView = view.expect("no view");
+        context.GenerateMips(&view);
+        Ok(Some(view))
     }
 }
 

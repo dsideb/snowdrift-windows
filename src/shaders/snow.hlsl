@@ -33,7 +33,8 @@ cbuffer Snow : register(b0) {
   float u_time;    // seconds, wrapped at XS_TIME_PERIOD
   float2 u_origin; // this monitor's top-left in logical px (keeps the pattern continuous across monitors)
   float u_scale;   // render px per logical px (monitor DPI / 96 x render scale)
-  float u_pass;    // 0: the overlay (flakes, falls); 1: the pile layer (pile, spindrift)
+  float u_pass;    // 0: the overlay, in front of windows (flakes, falls); 1: the desktop
+                   // layer, behind windows and icons (flakes, Santa, pile, spindrift)
   float4 u_pile_geom; // x: ground, logical px above the monitor's bottom edge (0: the pile
                       // rests on the screen bottom, behind the taskbar);
                       // y: tallest sample + 1 px, 0 = no pile;
@@ -49,7 +50,15 @@ cbuffer Snow : register(b0) {
   float4 u_haze;   // diffuse haze: same layout
   float u_haze_size; // haze height, 0..1 like |u_drift.x| but shrinking more slowly than it fades
   float3 u_pad3;
+  float4 u_lay_lo;  // weights of the layers this pass draws (desktop pass: under Santa)
+  float4 u_lay_hi;  // desktop pass: the layers over Santa (the front one)
+  float4 u_santa_rect;  // Santa in this window, logical px: x, y, width, height (0: none)
+  float4 u_santa_frame; // frame, frames in the sheet, mirrored (0/1), texture LOD
 };
+
+// Santa's sprite sheet: one horizontal strip of frames, premultiplied, with mips.
+Texture2D u_santa_tex : register(t0);
+SamplerState u_santa_smp : register(s0);
 
 cbuffer Pile : register(b1) {
   float4 u_pile[XS_PILE_VECS];      // pile heights, logical px, 4 samples per float4, left to right
@@ -141,6 +150,38 @@ float xs_layer(float2 px, float cell, float prob, float2 off, float seed) {
               max(xs_flake(c, float2(0.0, s.y), f, prob, seed), xs_flake(c, s, f, prob, seed)));
 #endif
   return cover;
+}
+
+// Coverage (0..1) of the layers weighted by `w` at logical pixel `px`.
+// Layers with weight 0 cost nothing (cell size 0: xs_layer returns at once).
+float xs_cover(float2 px, float4 w) {
+  float4 cell = u_cell * float4(w > 0.0);
+  float clear = 1.0;
+  clear *= 1.0 - w.x * u_alpha.x * xs_layer(px, cell.x, u_prob.x, float2(u_offx.x, u_offy.x), 11.0);
+  clear *= 1.0 - w.y * u_alpha.y * xs_layer(px, cell.y, u_prob.y, float2(u_offx.y, u_offy.y), 37.0);
+  clear *= 1.0 - w.z * u_alpha.z * xs_layer(px, cell.z, u_prob.z, float2(u_offx.z, u_offy.z), 71.0);
+  clear *= 1.0 - w.w * u_alpha.w * xs_layer(px, cell.w, u_prob.w, float2(u_offx.w, u_offy.w), 113.0);
+  return 1.0 - clear;
+}
+
+// Santa at `local` (logical px in this window), premultiplied; transparent
+// outside his rectangle. The sample stays inside his frame (by half a texel
+// of the mip level used), so the next frame of the strip never bleeds in.
+float4 xs_santa(float2 local) {
+  float4 r = u_santa_rect;
+  if (r.z <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+  float2 s = (local - r.xy) / r.zw;
+  if (s.x < 0.0 || s.y < 0.0 || s.x >= 1.0 || s.y >= 1.0) return float4(0.0, 0.0, 0.0, 0.0);
+  if (u_santa_frame.z > 0.5) s.x = 1.0 - s.x;
+  float2 size;
+  u_santa_tex.GetDimensions(size.x, size.y);
+  float fw = size.x / u_santa_frame.y;
+  float lod = u_santa_frame.w;
+  float inset = 0.5 * exp2(lod);
+  float x = clamp(s.x * fw, inset, fw - inset);
+  float y = clamp(s.y * size.y, inset, size.y - inset);
+  float2 uv = float2((u_santa_frame.x * fw + x) / size.x, y / size.y);
+  return u_santa_tex.SampleLevel(u_santa_smp, uv, lod);
 }
 
 // 0..1 through a pile step that started at u_time `start` (< 0: done).
@@ -414,15 +455,7 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   float2 local = pos.xy / u_scale; // logical px within the monitor
   float2 px = u_origin + local;
   bool pile_pass = u_pass > 0.5;
-  float a = 0.0;
-  if (!pile_pass) {
-    float clear = 1.0;
-    clear *= 1.0 - u_alpha.x * xs_layer(px, u_cell.x, u_prob.x, float2(u_offx.x, u_offy.x), 11.0);
-    clear *= 1.0 - u_alpha.y * xs_layer(px, u_cell.y, u_prob.y, float2(u_offx.y, u_offy.y), 37.0);
-    clear *= 1.0 - u_alpha.z * xs_layer(px, u_cell.z, u_prob.z, float2(u_offx.z, u_offy.z), 71.0);
-    clear *= 1.0 - u_alpha.w * xs_layer(px, u_cell.w, u_prob.w, float2(u_offx.w, u_offy.w), 113.0);
-    a = 1.0 - clear;
-  }
+  float a = xs_cover(px, u_lay_lo);
 
   // Pile: only near the bottom, so most pixels skip the lookups.
   float pa = 0.0;
@@ -433,7 +466,7 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   if (top > 0.0 && u_drift.x != 0.0) {
     top += max(lerp(u_stream.y, u_stream.z, abs(u_drift.x)), lerp(u_haze.y, u_haze.z, u_haze_size)) * u_drift.w;
   }
-  // The pile and its spindrift are drawn in the pile layer, under all
+  // The pile and its spindrift are drawn in the desktop layer, under all
   // windows. The overlay only needs the pile to end the flakes that reach
   // it, and not over windows, where the flakes fall on in front.
   if (up >= 0.0 && up < top && (pile_pass || !xs_occluded(local, (int)u_ledge_count.y))) {
@@ -452,9 +485,20 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
       da = (1.0 - smoothstep(0.0, 3.0, depth)) * xs_spindrift(local.x, px.x, up, h);
   }
 
-  // The spindrift is added light (premultiplied, no alpha of its own), so it
-  // has no border against the pile.
-  if (pile_pass) return float4(pc * pa + u_color * da, pa);
+  if (pile_pass) {
+    // Back to front: the layers under Santa, Santa, the front layer, the
+    // pile (Santa flies behind the piles, as on GNOME).
+    float4 col = float4(u_color * a, a);
+    float4 sa = xs_santa(local);
+    col = sa + col * (1.0 - sa.a);
+    float ah = xs_cover(px, u_lay_hi);
+    col = float4(u_color * ah, ah) + col * (1.0 - ah);
+    col = float4(pc * pa, pa) + col * (1.0 - pa);
+    // The spindrift is added light (premultiplied, no alpha of its own), so
+    // it has no border against the pile.
+    col.rgb += u_color * da;
+    return col;
+  }
   // Flakes end where they reach the pile.
   float fa = a * (1.0 - pa);
   float4 under = float4(u_color * fa, fa);

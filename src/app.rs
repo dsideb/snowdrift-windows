@@ -13,9 +13,11 @@ use snowdrift::core::drag::Drag;
 use snowdrift::core::falls::{Fall, FallStart, MAX_FALLS};
 use snowdrift::core::frame_stats::{FrameStats, format_summary};
 use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
+use snowdrift::core::layers::{LayerMasks, layer_masks};
 use snowdrift::core::ledges::{Ledges, WindowInfo};
 use snowdrift::core::rng::Rng;
-use snowdrift::core::settings::Settings;
+use snowdrift::core::santa::{Area, Pose, SANTA_SHEET, Santa};
+use snowdrift::core::settings::{SantaMonitors, Settings};
 use snowdrift::core::snowfield::{Quality, SnowField, expected_flakes};
 use snowdrift::core::spans::Rect;
 use snowdrift::core::spindrift::{HAZE, MAX_INTENSITY, Spindrift};
@@ -198,6 +200,16 @@ pub struct App {
     filled: Vec<HMONITOR>,
     /// Per overlay: the spindrift was on at the pile layer's last draw.
     pile_layer_drift_on: Vec<bool>,
+    /// Which snow layers the overlays and the desktop layers draw.
+    masks: LayerMasks,
+    /// Santa, while santa-enabled is on and his sprite loaded.
+    santa: Option<Santa>,
+    /// Where he is now (physical px, virtual screen), if in the sky.
+    santa_pose: Option<Pose>,
+    /// Field time of his last step.
+    santa_time: f64,
+    /// Per overlay: Santa was in its desktop layer at its last draw.
+    santa_drawn: Vec<bool>,
     /// Snow on window tops.
     ledges: Ledges,
     /// The windows on screen at the last scan, bottom first.
@@ -255,6 +267,11 @@ impl App {
             _hooks: crate::wintrack::Hooks::install(),
             filled: Vec::new(),
             pile_layer_drift_on: Vec::new(),
+            masks: LayerMasks::default(),
+            santa: None,
+            santa_pose: None,
+            santa_time: 0.0,
+            santa_drawn: Vec::new(),
             ledges: {
                 let mut l = Ledges::new(settings.pile.window_params(), seed);
                 l.set_follow(!settings.pile.window_crumble);
@@ -273,6 +290,8 @@ impl App {
             pile_work_max_us: 0.0,
         };
         app.pile_rate = snowfall_rate(app.field.layers());
+        app.masks = masks_for(&settings);
+        app.sync_santa(false);
         app.build_overlays()?;
         Ok(app)
     }
@@ -325,6 +344,7 @@ impl App {
             .collect();
         self.last_frame = vec![None; self.overlays.len()];
         self.pile_layer_drift_on = vec![false; self.overlays.len()];
+        self.santa_drawn = vec![false; self.overlays.len()];
         Ok(())
     }
 
@@ -337,6 +357,84 @@ impl App {
                 .wrapping_mul(0x9e37_79b9);
             BottomPile::new(width, p.params, p.min_depth, Rng::new(seed))
         })
+    }
+
+    /// Starts or stops Santa to match the settings; `soon`: he was just
+    /// switched on, so he flies within a few seconds.
+    fn sync_santa(&mut self, soon: bool) {
+        let s = self.settings.santa;
+        if !s.enabled || !self.gpu.has_santa() {
+            self.santa = None;
+            self.santa_pose = None;
+            return;
+        }
+        match &mut self.santa {
+            Some(santa) => santa.set_params(s.params),
+            None => {
+                self.santa = Some(Santa::new(s.params, self.seed ^ 0x5a17_a000, soon));
+                self.santa_time = self.field_time;
+            }
+        }
+    }
+
+    /// Moves Santa (once a frame), starting a flight over the monitors that
+    /// are not paused when one is due.
+    fn step_santa(&mut self, now: f64) {
+        let Some(santa) = &mut self.santa else {
+            return;
+        };
+        let dt = (now - self.santa_time).clamp(0.0, 0.25);
+        self.santa_time = now;
+        let primary_only = self.settings.santa.monitors == SantaMonitors::Primary;
+        let areas: Vec<Area> = if santa.flying() || santa.wait() <= dt {
+            self.overlays
+                .iter()
+                .filter(|o| o.visible)
+                .filter(|o| !primary_only || (o.monitor.rect.left == 0 && o.monitor.rect.top == 0))
+                .map(|o| Area {
+                    rect: rect(o.monitor.work),
+                    scale: f64::from(o.monitor.scale),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let was_flying = santa.flying();
+        // The wind as the front snow layer feels it (logical px/s).
+        self.santa_pose = santa.step(dt, self.wind.speed(), &areas);
+        if santa.flying() && !was_flying {
+            crate::log("Santa takes off");
+        }
+    }
+
+    /// Santa's rectangle in a desktop layer at `layer` (physical px), in its
+    /// logical px, and his frame constants; None when he is not over it.
+    fn santa_in(&self, layer: RECT, scale: f32) -> Option<([f32; 4], [f32; 4])> {
+        let p = self.santa_pose?;
+        if p.x >= layer.right
+            || p.x + p.width <= layer.left
+            || p.y >= layer.bottom
+            || p.y + p.height <= layer.top
+        {
+            return None;
+        }
+        let rect = [
+            (p.x - layer.left) as f32 / scale,
+            (p.y - layer.top) as f32 / scale,
+            p.width as f32 / scale,
+            p.height as f32 / scale,
+        ];
+        // Sheet px per drawn px: above 1 the mipmaps keep him smooth.
+        let lod = (SANTA_SHEET.frame_width as f32 / p.width.max(1) as f32)
+            .log2()
+            .max(0.0);
+        let frame = [
+            p.frame as f32,
+            SANTA_SHEET.frames as f32,
+            if p.mirrored { 1.0 } else { 0.0 },
+            lod,
+        ];
+        Some((rect, frame))
     }
 
     /// Applies the pile settings to every monitor.
@@ -352,9 +450,16 @@ impl App {
         } else {
             0.0
         };
+        // Falling snow behind windows or Santa: the whole monitor.
+        let full = self.masks.any_desk() || self.santa.is_some();
         for o in &mut self.overlays {
-            let height = (logical * f64::from(o.monitor.scale)).ceil() as i32;
+            let height = if full {
+                o.monitor.rect.bottom - o.monitor.rect.top
+            } else {
+                (logical * f64::from(o.monitor.scale)).ceil() as i32
+            };
             o.set_pile_layer(&self.gpu, height)?;
+            o.set_pacer(self.masks.any_desk());
         }
         crate::stacking::keep_above_desktop(
             self.overlays
@@ -782,12 +887,19 @@ impl App {
             crate::log(&format!("window snow: {e}"));
             self.ledge_windows.clear();
         }
+        if self.overlays.iter().position(|o| o.visible) == Some(i) {
+            self.step_santa(now);
+        }
         self.advance_falls(now);
         if let Some(data) = self.fall_constants(&self.overlays[i], now) {
             self.gpu.upload_falls(&self.overlays[i].fall_buffer, &data);
             self.overlays[i].falls_shown = data.count[0] as usize;
         }
 
+        let santa = self.overlays[i]
+            .pile_layer
+            .as_ref()
+            .and_then(|l| self.santa_in(l.rect, self.overlays[i].monitor.scale));
         let o = &mut self.overlays[i];
         let r = o.rect;
         let scale = o.monitor.scale;
@@ -818,22 +930,52 @@ impl App {
             constants.haze_size = self.drift.haze_size();
             constants.pile_geom[2] = pile.blend_start();
         }
-        let mut result = o.render(&self.gpu, &constants, self.settings.frame_divisor);
-        // The pile layer: only while something there moves or changed.
+        // The overlay: the layers in front of windows and the falls. When the
+        // desktop layer paces the frames it draws only while it shows
+        // something, and once more to clear.
+        constants.lay_lo = self.masks.overlay;
+        let overlay_content = self.masks.any_overlay() || o.falls_shown > 0;
+        let mut result = Ok(());
+        if !o.layer_paces() || overlay_content || o.overlay_drawn {
+            result = o.render(&self.gpu, &constants, self.settings.frame_divisor);
+            if result.is_ok() {
+                o.overlay_drawn = overlay_content;
+            }
+        }
+        // The desktop layer: every frame while it has falling snow (then it
+        // paces the frames) or Santa, else only while the pile changes.
         if result.is_ok()
-            && let (Some(pile), Some(layer)) = (&self.piles[i], &o.pile_layer)
+            && let Some(layer) = &o.pile_layer
         {
-            let moving = pile_uploaded
-                || self.drift.active()
-                || pile.blend_progress(constants.time) < 1.0
-                || layer.stale;
+            let pile = self.piles[i].as_ref();
+            let moving = pile.is_some_and(|p| {
+                pile_uploaded || self.drift.active() || p.blend_progress(constants.time) < 1.0
+            }) || layer.stale
+                || layer.pacer
+                || santa.is_some()
+                || self.santa_drawn[i];
             if moving || self.pile_layer_drift_on[i] {
                 let mut pc = constants;
                 pc.pass = 1.0;
-                // The pile layer draws at full size (no render scale).
+                // The desktop layer draws at full size (no render scale).
                 pc.scale = scale;
+                pc.origin = [
+                    layer.rect.left as f32 / scale,
+                    layer.rect.top as f32 / scale,
+                ];
                 pc.res[1] = (layer.rect.bottom - layer.rect.top) as f32 / scale;
-                result = o.render_pile(&self.gpu, &pc);
+                pc.lay_lo = self.masks.desk_under;
+                pc.lay_hi = self.masks.desk_over;
+                if self.empty {
+                    pc.lay_lo = [0.0; 4];
+                    pc.lay_hi = [0.0; 4];
+                }
+                if let Some((r, f)) = santa {
+                    pc.santa_rect = r;
+                    pc.santa_frame = f;
+                }
+                result = o.render_pile(&self.gpu, &pc, self.settings.frame_divisor);
+                self.santa_drawn[i] = santa.is_some();
             }
             // One more draw after the spindrift stops, to clear it.
             self.pile_layer_drift_on[i] = self.drift.active();
@@ -940,6 +1082,14 @@ impl App {
         }
         if s.wind != old.wind {
             self.wind.set_params(s.wind);
+        }
+        if s.santa != old.santa {
+            self.sync_santa(s.santa.enabled && !old.santa.enabled);
+        }
+        let masks = masks_for(&s);
+        if masks != self.masks || s.santa.enabled != old.santa.enabled {
+            self.masks = masks;
+            self.update_pile_layers()?;
         }
         if s.paused != old.paused || s.pause_on_battery != old.pause_on_battery {
             self.update_pause();
@@ -1051,6 +1201,16 @@ impl App {
             self.pile_work_max_us = 0.0;
         }
     }
+}
+
+/// The layer split for these settings.
+fn masks_for(s: &Settings) -> LayerMasks {
+    layer_masks(
+        s.snow.layers,
+        s.placement,
+        s.layers_over_windows,
+        s.santa.front_snow,
+    )
 }
 
 fn rect(r: RECT) -> Rect {
