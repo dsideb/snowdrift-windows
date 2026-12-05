@@ -23,7 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_MOVESIZESTART, EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
     GetAncestor, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
     IsIconic, IsWindowVisible, IsZoomed, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WINEVENT_SKIPOWNPROCESS, WS_CHILD, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
 
@@ -164,6 +165,14 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             if style & WS_CHILD.0 != 0 {
+                return;
+            }
+            // See-through overlays (screen recorders' frames, annotation and
+            // capture tools, other desktop toys): click-through, or layered
+            // and always on top. They neither hold snow nor hide it.
+            if ex & WS_EX_TRANSPARENT.0 != 0
+                || (ex & WS_EX_LAYERED.0 != 0 && ex & WS_EX_TOPMOST.0 != 0)
+            {
                 return;
             }
             let id = hwnd.0 as usize as u64;

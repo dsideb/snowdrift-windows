@@ -17,6 +17,10 @@ Port of the lying part of snowdrift-gnome's window piles
   120 x 60 px. Every visible window still hides the ones below it. The
   desktop and taskbars are ignored; Snowdrift's own settings window hides
   snow but holds none.
+- **Which windows count** (`src/wintrack.rs`): visible, not minimised, not
+  shell windows. See-through overlays (click-through, or layered and always
+  on top: screen recorders' frames such as ScreenToGif's, capture and
+  annotation tools) are ignored: they neither hold snow nor hide it.
 - **Ledges** (`src/core/ledges.rs`): the topmost 16 holders get a heightmap
   (64 samples, open ends: snow falls off the sides). Snow only lands where the
   top edge is open to the sky (`src/core/spans.rs`): not under another window
