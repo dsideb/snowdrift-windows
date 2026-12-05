@@ -49,7 +49,8 @@ pub struct SnowConstants {
     pub time: f32,
     pub origin: [f32; 2],
     pub scale: f32,
-    pub _pad: f32,
+    /// 0: the overlay (flakes, falls); 1: the pile layer (pile, spindrift).
+    pub pass: f32,
     /// Ground (logical px above the bottom edge), pile top + 1 px (0 = none),
     /// blend start (shader time, < 0 = none), unused.
     pub pile_geom: [f32; 4],
@@ -76,7 +77,7 @@ impl SnowConstants {
             time: u.time,
             origin,
             scale,
-            _pad: 0.0,
+            pass: 0.0,
             pile_geom: [0.0, 0.0, -1.0, 0.0],
             res: [1.0, 1.0],
             _pad2: [0.0; 2],

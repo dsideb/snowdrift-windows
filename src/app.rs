@@ -18,7 +18,7 @@ use snowdrift::core::rng::Rng;
 use snowdrift::core::settings::Settings;
 use snowdrift::core::snowfield::{Quality, SnowField, expected_flakes};
 use snowdrift::core::spans::Rect;
-use snowdrift::core::spindrift::Spindrift;
+use snowdrift::core::spindrift::{HAZE, MAX_INTENSITY, Spindrift};
 use snowdrift::core::wind::Wind;
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
@@ -196,6 +196,8 @@ pub struct App {
     _hooks: crate::wintrack::Hooks,
     /// Monitors whose front window is maximised or fills them (from the last scan).
     filled: Vec<HMONITOR>,
+    /// Per overlay: the spindrift was on at the pile layer's last draw.
+    pile_layer_drift_on: Vec<bool>,
     /// Snow on window tops.
     ledges: Ledges,
     /// The windows on screen at the last scan, bottom first.
@@ -252,6 +254,7 @@ impl App {
             drift: Spindrift::default(),
             _hooks: crate::wintrack::Hooks::install(),
             filled: Vec::new(),
+            pile_layer_drift_on: Vec::new(),
             ledges: {
                 let mut l = Ledges::new(settings.pile.window_params(), seed);
                 l.set_follow(!settings.pile.window_crumble);
@@ -314,12 +317,14 @@ impl App {
         }
         self.neighbours = neighbours(&self.overlays);
         self.apply_seams();
+        self.update_pile_layers()?;
         self.stats = self
             .overlays
             .iter()
             .map(|_| FrameStats::new(8192))
             .collect();
         self.last_frame = vec![None; self.overlays.len()];
+        self.pile_layer_drift_on = vec![false; self.overlays.len()];
         Ok(())
     }
 
@@ -335,6 +340,30 @@ impl App {
     }
 
     /// Applies the pile settings to every monitor.
+    /// Gives each monitor a pile layer tall enough for the deepest pile and
+    /// its highest spindrift, or none while piles are off.
+    fn update_pile_layers(&mut self) -> Result<()> {
+        let p = self.settings.pile;
+        let logical = if p.bottom {
+            p.params.max_depth.max(p.min_depth)
+                + 2.0
+                + f64::from(HAZE.height_max) * MAX_INTENSITY.sqrt()
+                + 2.0
+        } else {
+            0.0
+        };
+        for o in &mut self.overlays {
+            let height = (logical * f64::from(o.monitor.scale)).ceil() as i32;
+            o.set_pile_layer(&self.gpu, height)?;
+        }
+        crate::stacking::keep_above_desktop(
+            self.overlays
+                .iter()
+                .filter_map(|o| o.pile_layer.as_ref().map(|l| l.hwnd())),
+        );
+        Ok(())
+    }
+
     fn apply_pile(&mut self) {
         let p = self.settings.pile;
         for i in 0..self.overlays.len() {
@@ -776,18 +805,39 @@ impl App {
             (r.right - r.left) as f32 / scale,
             (r.bottom - r.top) as f32 / scale,
         ];
+        let mut pile_uploaded = false;
         if let Some(pile) = &mut self.piles[i] {
             if pile.take_dirty() {
                 self.gpu
                     .upload_pile(&o.pile_buffer, pile.target(), pile.prev());
                 self.pile_uploads += 1;
+                pile_uploaded = true;
             }
             constants.pile_geom[1] = pile.top();
             constants.drift = self.drift.uniform();
             constants.haze_size = self.drift.haze_size();
             constants.pile_geom[2] = pile.blend_start();
         }
-        let result = o.render(&self.gpu, &constants, self.settings.frame_divisor);
+        let mut result = o.render(&self.gpu, &constants, self.settings.frame_divisor);
+        // The pile layer: only while something there moves or changed.
+        if result.is_ok()
+            && let (Some(pile), Some(layer)) = (&self.piles[i], &o.pile_layer)
+        {
+            let moving = pile_uploaded
+                || self.drift.active()
+                || pile.blend_progress(constants.time) < 1.0
+                || layer.stale;
+            if moving || self.pile_layer_drift_on[i] {
+                let mut pc = constants;
+                pc.pass = 1.0;
+                // The pile layer draws at full size (no render scale).
+                pc.scale = scale;
+                pc.res[1] = (layer.rect.bottom - layer.rect.top) as f32 / scale;
+                result = o.render_pile(&self.gpu, &pc);
+            }
+            // One more draw after the spindrift stops, to clear it.
+            self.pile_layer_drift_on[i] = self.drift.active();
+        }
 
         if self.stats_on {
             let work = t0.elapsed().as_secs_f64() * 1e6;
@@ -830,6 +880,12 @@ impl App {
             self.last_pause_check = now;
             self.update_pause();
             crate::stacking::keep_below_taskbar(self.overlays.iter().map(|o| o.hwnd));
+            crate::stacking::keep_above_desktop(
+                self.overlays
+                    .iter()
+                    .filter(|o| o.visible)
+                    .filter_map(|o| o.pile_layer.as_ref().map(|l| l.hwnd())),
+            );
         }
         if now.duration_since(self.last_pile_step).as_secs_f64() >= PILE_STEP_SECONDS {
             self.last_pile_step = now;
@@ -854,6 +910,7 @@ impl App {
         }
         if s.pile != old.pile {
             self.apply_pile();
+            self.update_pile_layers()?;
             if s.pile.windows != old.pile.windows {
                 self.ledges.clear();
                 self.falls.clear();

@@ -31,15 +31,17 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
   right under the lowest of them. Ordinary windows stay under the falling
   snow.
 - **Behind windows** (0.7.0, Nicolas 2026-12-05): windows go over the pile.
-  The overlay stays in front, but the shader leaves out the pile and its
-  spindrift inside every window rectangle on the monitor (the same list, top
-  first, that hides snow crumbling off windows), so the pile looks like it
-  lies on the desktop behind them. Flakes still fall in front of windows. The
-  window list is now tracked even with snow on windows turned off.
-  The overlays leave the monitor's top pixel row uncovered: Explorer drops
-  the taskbar out of the topmost windows while a topmost window covers a
-  whole monitor (it takes it for a fullscreen app), and then nothing can go
-  under it (found on the test PC, 2026-12-05).
+  The pile and its spindrift are drawn in their own window per monitor, the
+  pile layer (`src/overlay.rs`): a click-through strip along the bottom edge,
+  as tall as the deepest pile plus the highest haze, kept right above the
+  desktop and under every other window (`stacking::keep_above_desktop`,
+  checked every 0.5 s). DWM composites windows over it, so a moving window
+  covers the pile exactly. (A first try masked the pile in the overlay with
+  the scanned window rectangles; they lag a moving window and left a gap.)
+  The same shader draws both, picked by `u_pass`. The pile layer is redrawn
+  only while the pile changes or eases in, or the spindrift blows. Flakes
+  in the overlay still end where they reach the pile, except over windows,
+  where they fall on in front.
 - **Seams**: where two monitors meet with the same bottom edge, the piles
   run on: snow the wind blows past the edge lands on the next monitor's pile
   instead of drifting up against the edge (the GNOME wall ramp looked like an
