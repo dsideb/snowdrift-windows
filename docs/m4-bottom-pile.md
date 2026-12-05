@@ -21,7 +21,9 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
   they reach the pile. Bluish-white body, a lit band under the surface, a 1 px
   soft edge measured across the slope.
 - **Ground**: the pile rests on the taskbar (the monitor's work area), re-read
-  every 0.5 s, so moving the taskbar or switching auto-hide moves it.
+  every 0.5 s, so moving the taskbar or switching auto-hide moves it. No
+  flakes are drawn over the taskbar either: they end at the ground (Nicolas,
+  2026-12-05: snow showed in the taskbar).
 - A paused monitor (fullscreen window, tray pause, battery) keeps its pile as
   it is: no growth, no melting. Piles carry over a monitor change when the
   monitor keeps its width; they start empty at each launch.

@@ -145,6 +145,8 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   float pa = 0.0;
   float3 pc = float3(0.0, 0.0, 0.0);
   float up = u_res.y - u_pile_geom.x - local.y; // px above the ground
+  // No snow over the taskbar: flakes end at the ground (soft over 1 px), pile or not.
+  a *= saturate(up + 0.5);
   if (up >= 0.0 && up < u_pile_geom.y) {
     float h = xs_pile_height(local.x);
     // px below the surface, measured across the slope (not straight down) so
