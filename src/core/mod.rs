@@ -7,4 +7,5 @@ pub mod icon;
 pub mod rng;
 pub mod settings;
 pub mod snowfield;
+pub mod spindrift;
 pub mod wind;

@@ -7,6 +7,7 @@
 
 use super::heightmap::{PileParams, sanitize_pile};
 use super::snowfield::{MAX_LAYERS, Quality, SnowParams, sanitize};
+use super::spindrift::MAX_INTENSITY;
 use super::wind::{MAX_RANDOMNESS, WindParams};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +34,9 @@ pub struct PileSettings {
     /// covers the bottom of the pile). The heightmap runs on top of it, up to
     /// `params.max_depth` in all.
     pub min_depth: f64,
+    /// How visible the spindrift is (snow streaming off the pile in strong
+    /// wind): 0 = none, 1 = default, up to 3.
+    pub spindrift: f64,
 }
 
 impl Default for PileSettings {
@@ -49,6 +53,7 @@ impl Default for PileSettings {
                 erosion: 2.0,
             },
             min_depth: 0.0,
+            spindrift: 1.0,
         }
     }
 }
@@ -97,6 +102,7 @@ impl Settings {
         self.pile.params = sanitize_pile(self.pile.params);
         self.pile.min_depth =
             clamp(self.pile.min_depth, range::PILE_MIN_DEPTH, 0.0).min(self.pile.params.max_depth);
+        self.pile.spindrift = clamp(self.pile.spindrift, (0.0, MAX_INTENSITY), 1.0);
         self.frame_divisor = self.frame_divisor.clamp(1, MAX_DIVISOR);
         self
     }
@@ -125,6 +131,7 @@ impl Settings {
              pile-bottom = {}\n\
              pile-max-depth = {}\n\
              pile-min-depth = {}\n\
+             spindrift = {}\n\
              pile-melt-rate = {}\n\
              pile-growth = {}\n\
              pile-erosion = {}\n\
@@ -144,6 +151,7 @@ impl Settings {
             p.bottom,
             p.params.max_depth,
             p.min_depth,
+            p.spindrift,
             p.params.melt_rate,
             p.params.growth,
             p.params.erosion,
@@ -192,6 +200,7 @@ impl Settings {
                 "pile-bottom" => set(&mut o.pile.bottom, flag(value)),
                 "pile-max-depth" => set(&mut o.pile.params.max_depth, num(value)),
                 "pile-min-depth" => set(&mut o.pile.min_depth, num(value)),
+                "spindrift" => set(&mut o.pile.spindrift, num(value)),
                 "pile-melt-rate" => set(&mut o.pile.params.melt_rate, num(value)),
                 "pile-growth" => set(&mut o.pile.params.growth, num(value)),
                 "pile-erosion" => set(&mut o.pile.params.erosion, num(value)),
@@ -229,6 +238,7 @@ mod tests {
         s.pile.bottom = false;
         s.pile.params.max_depth = 120.0;
         s.pile.min_depth = 30.0;
+        s.pile.spindrift = 2.5;
         s.pile.params.melt_rate = 0.5;
         s.pile.params.growth = 10.0;
         s.pile.params.erosion = 0.0;

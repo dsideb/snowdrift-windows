@@ -14,6 +14,7 @@ use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
 use snowdrift::core::rng::Rng;
 use snowdrift::core::settings::Settings;
 use snowdrift::core::snowfield::{Quality, SnowField, expected_flakes};
+use snowdrift::core::spindrift::Spindrift;
 use snowdrift::core::wind::Wind;
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
@@ -177,6 +178,8 @@ pub struct App {
     /// Each overlay's neighbours (left, right): monitors that continue the
     /// screen there with the same bottom edge, so the pile runs on.
     neighbours: Vec<[Option<usize>; 2]>,
+    /// Snow streaming off the piles in strong wind (shared, like the wind).
+    drift: Spindrift,
     /// Snowfall under the current snow settings, px of pile height per second.
     pile_rate: f64,
     last_pile_step: Instant,
@@ -216,6 +219,7 @@ impl App {
             seed,
             piles: Vec::new(),
             neighbours: Vec::new(),
+            drift: Spindrift::default(),
             pile_rate: 0.0,
             last_pile_step: now,
             pile_steps: 0,
@@ -376,6 +380,9 @@ impl App {
         if dt > 0.0 {
             // A long stall (sleep, paused) resumes smoothly instead of jumping.
             self.field.step(dt.min(0.25), self.wind.speed());
+            let pile = self.settings.pile;
+            let intensity = if pile.bottom { pile.spindrift } else { 0.0 };
+            self.drift.step(dt.min(0.25), self.wind.speed(), intensity);
             self.field_time = now;
         }
 
@@ -403,6 +410,8 @@ impl App {
                 self.pile_uploads += 1;
             }
             constants.pile_geom[1] = pile.top();
+            constants.drift = self.drift.uniform();
+            constants.haze_size = self.drift.haze_size();
             constants.pile_geom[2] = pile.blend_start();
         }
         let result = o.render(&self.gpu, &constants, self.settings.frame_divisor);

@@ -151,7 +151,7 @@ const WIND_SLIDERS: [Slider; 2] = [
     },
 ];
 
-const PILE_SLIDERS: [Slider; 5] = [
+const PILE_SLIDERS: [Slider; 6] = [
     Slider {
         id: 120,
         label: "Deepest snow",
@@ -202,6 +202,15 @@ const PILE_SLIDERS: [Slider; 5] = [
         get: |s| s.pile.params.erosion.round() as i32,
         set: |s, v| s.pile.params.erosion = f64::from(v),
         show: |v| format!("{v}×"),
+    },
+    Slider {
+        id: 125,
+        label: "Spindrift",
+        min: 0,
+        max: 300,
+        get: |s| pct(s.pile.spindrift),
+        set: |s, v| s.pile.spindrift = f64::from(v) / 100.0,
+        show: |v| format!("{v} %"),
     },
 ];
 
