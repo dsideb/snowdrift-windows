@@ -37,6 +37,13 @@ use windows::core::{Interface, Result, w};
 
 use crate::gpu::{Gpu, SnowConstants};
 
+/// Physical px left uncovered at the top of each monitor. The taskbar drops
+/// out of the topmost windows while a topmost window covers its whole monitor
+/// (it takes it for a fullscreen game or video), which put the snow in front
+/// of it. One px short of the full monitor, it stays topmost and the snow can
+/// sit under it (src/stacking.rs).
+const GAP_TOP: i32 = 1;
+
 /// GPU timing queries in flight per overlay; results are read a few frames late.
 const QUERY_RING: usize = 4;
 
@@ -58,6 +65,8 @@ struct Timing {
 pub struct Overlay {
     pub monitor: Monitor,
     pub hwnd: HWND,
+    /// The window's own rectangle: the monitor minus its top row (see GAP_TOP).
+    pub rect: RECT,
     swap_chain: IDXGISwapChain2,
     target_view: ID3D11RenderTargetView,
     waitable: HANDLE,
@@ -91,7 +100,8 @@ impl Overlay {
     pub fn new(gpu: &Gpu, monitor: Monitor, with_timing: bool, render_scale: f32) -> Result<Self> {
         unsafe {
             register_class();
-            let r = monitor.rect;
+            let mut r = monitor.rect;
+            r.top += GAP_TOP;
             let screen_w = (r.right - r.left).max(1);
             let screen_h = (r.bottom - r.top).max(1);
             let width = ((screen_w as f32 * render_scale).ceil() as u32).max(1);
@@ -190,6 +200,7 @@ impl Overlay {
                 timing_next: 0,
                 visible: true,
                 pile_buffer: gpu.create_pile_buffer()?,
+                rect: r,
             })
         }
     }
