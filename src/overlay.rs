@@ -72,6 +72,12 @@ pub struct Monitor {
     pub work: RECT,
     /// Physical px per logical px (DPI / 96).
     pub scale: f32,
+    /// The n of its `\\.\DISPLAYn` device name (0 if it has none).
+    pub number: u32,
+    /// The main monitor.
+    pub primary: bool,
+    /// Refresh rate, Hz (0 if unknown).
+    pub hz: u32,
 }
 
 struct Timing {
