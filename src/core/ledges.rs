@@ -49,7 +49,7 @@ pub struct Ledge {
     /// Off screen (another desktop): hidden, not stepped, snow kept.
     pub parked: bool,
     /// Physical px per logical px of the window's monitor.
-    scale: f32,
+    pub scale: f32,
     /// The snow from before a run of side resizes; None once the pile steps again.
     side: Option<SideSource>,
     /// Fixes the roughness of cut ends.

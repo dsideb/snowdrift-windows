@@ -157,7 +157,10 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
             let class = class_name(hwnd);
-            if is_shell(&class) || class == "SnowdriftOverlay" {
+            if is_shell(&class)
+                || class == "SnowdriftOverlay"
+                || class == crate::ledge_window::CLASS
+            {
                 return;
             }
             // Our own settings window hides snow below it but holds none.

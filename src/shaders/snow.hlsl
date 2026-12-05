@@ -56,18 +56,13 @@ cbuffer Pile : register(b1) {
   float4 u_pile_prev[XS_PILE_VECS]; // the heights shown before the last pile step
 };
 
-// Snow lying on window tops (src/core/ledges.rs), in this overlay's logical px.
-// Port of the lying part of snowdrift-gnome's ledge.frag.glsl. GNOME draws
-// each ledge in its own actor stacked right above its window; here one
-// overlay sits above every window, so a ledge pixel is dropped where a window
-// stacked above the ledge's own covers it (u_occ, top first).
+// The windows that can hide falling snow, in this overlay's logical px. The
+// snow lying on windows is not drawn here but in its own windows, each
+// stacked right above its window (src/ledge_window.rs, ledge.hlsl), as GNOME
+// stacks an actor above each window: so windows above it hide it exactly.
 cbuffer Ledges : register(b2) {
-  float4 u_ledge_rect[XS_MAX_LEDGES]; // left, top edge (the window's), width, tallest sample + 1 px
-  float4 u_ledge_info[XS_MAX_LEDGES]; // blend start (u_time, < 0: none), windows above it in u_occ
-  float4 u_ledge_h[XS_MAX_LEDGES * XS_LEDGE_VECS];    // heights, 4 samples per float4
-  float4 u_ledge_prev[XS_MAX_LEDGES * XS_LEDGE_VECS]; // heights before the last step
   float4 u_occ[XS_MAX_OCCLUDERS];     // window rectangles, top first: x, y, width, height
-  float4 u_ledge_count;               // x: ledges, y: rectangles in u_occ
+  float4 u_ledge_count;               // y: rectangles in u_occ
 };
 
 // Snow crumbling off windows (src/core/falls.rs), in this overlay's logical
@@ -170,37 +165,6 @@ float xs_pile_height(float x) {
   return lerp(xs_pile_sample(i0), xs_pile_sample(i0 + 1.0), s - i0);
 }
 
-float xs_ledge_sample(int k, float i, float t) {
-  float v = floor(i * 0.25);
-  float4 pick = float4(i - v * 4.0 == float4(0.0, 1.0, 2.0, 3.0));
-  int idx = k * XS_LEDGE_VECS + (int)v;
-  return dot(lerp(u_ledge_prev[idx], u_ledge_h[idx], t), pick);
-}
-
-float xs_ledge_height(int k, float x, float width, float t) {
-  float s = saturate(x / width) * (XS_LEDGE_SAMPLES - 1.0);
-  float i0 = min(floor(s), XS_LEDGE_SAMPLES - 2.0);
-  return lerp(xs_ledge_sample(k, i0, t), xs_ledge_sample(k, i0 + 1.0, t), s - i0);
-}
-
-// Height with convex, rounded ends: a window top has no wall to lean on, so
-// within `reach` px of either end the snow rounds off like a quarter ellipse
-// from the height at `reach`. Only where the snow runs on to the end.
-float xs_ledge_shaped(int k, float x, float width, float top, float t) {
-  float h = xs_ledge_height(k, x, width, t);
-  float reach = min(4.0 + 1.2 * top, 0.3 * width);
-  float d = min(x, width - x);
-  if (d < reach) {
-    bool left = x < 0.5 * width;
-    float hr = xs_ledge_height(k, left ? reach : width - reach, width, t);
-    float hn = xs_ledge_height(k, left ? 0.35 * reach : width - 0.35 * reach, width, t);
-    float on = saturate(hn / (0.15 * hr + 0.01));
-    float e = 1.0 - max(d, 0.0) / reach;
-    h = max(h, on * hr * sqrt(max(1.0 - e * e, 0.0)));
-  }
-  return h;
-}
-
 // Colour of lying snow `depth` px under its surface, `up` px above the window:
 // bluish body, lit band under the surface, a slightly darker line where the
 // snow touches the window.
@@ -219,28 +183,6 @@ bool xs_occluded(float2 p, int above) {
     if (d.x >= 0.0 && d.y >= 0.0 && d.x < r.z && d.y < r.w) return true;
   }
   return false;
-}
-
-// Coverage of the snow on window tops at `p` (logical px), and its colour.
-float xs_ledges(float2 p, out float3 colour) {
-  colour = float3(0.0, 0.0, 0.0);
-  float cover = 0.0;
-  int n = (int)u_ledge_count.x;
-  [loop] for (int k = 0; k < XS_MAX_LEDGES; k++) {
-    if (k >= n) break;
-    float4 r = u_ledge_rect[k];
-    float x = p.x - r.x;
-    float up = r.y - p.y; // px above the window's top edge
-    if (x < 0.0 || x > r.z || up < 0.0 || up >= r.w) continue;
-    if (xs_occluded(p, (int)u_ledge_info[k].y)) continue;
-    float depth = xs_ledge_shaped(k, x, r.z, r.w, xs_blend(u_ledge_info[k].x)) - up;
-    float a = smoothstep(-0.5, 0.5, depth);
-    if (a > cover) {
-      cover = a;
-      colour = xs_ledge_body(depth, up);
-    }
-  }
-  return cover;
 }
 
 // Falling snow: port of the crumbling mode of snowdrift-gnome's
@@ -265,7 +207,7 @@ float xs_fall_height(int f, float x, float width) {
   return lerp(xs_fall_sample(f, i0), xs_fall_sample(f, i0 + 1.0), s - i0);
 }
 
-// As xs_ledge_shaped; `shape` 0 turns the rounded ends off (side-resize
+// As xs_shaped in ledge.hlsl; `shape` 0 turns the rounded ends off (side-resize
 // slices: their ends are cuts, not ends).
 float xs_fall_shaped(int f, float x, float width, float top, float shape) {
   float h = xs_fall_height(f, x, width);
@@ -506,9 +448,10 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   // (premultiplied, no alpha of its own), so it has no border against the pile.
   float fa = a * (1.0 - pa);
   float4 under = float4(u_color * fa + pc * pa + u_color * da, fa + pa);
-  // Snow on window tops, over the flakes and the pile.
+  // Snow falling off windows, over the flakes and the pile. (Snow lying on
+  // windows is drawn in its own windows, stacked above theirs.)
   float3 lc = float3(0.0, 0.0, 0.0);
-  float la = u_ledge_count.x > 0.0 ? xs_ledges(local, lc) : 0.0;
+  float la = 0.0;
   // Snow crumbling off windows.
   if (u_fall_count.x > 0.0) {
     float3 fc;

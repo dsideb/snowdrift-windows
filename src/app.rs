@@ -13,7 +13,7 @@ use snowdrift::core::drag::Drag;
 use snowdrift::core::falls::{Fall, FallStart, MAX_FALLS};
 use snowdrift::core::frame_stats::{FrameStats, format_summary};
 use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
-use snowdrift::core::ledges::{Ledges, MAX_LEDGES, WindowInfo};
+use snowdrift::core::ledges::{Ledges, WindowInfo};
 use snowdrift::core::rng::Rng;
 use snowdrift::core::settings::Settings;
 use snowdrift::core::snowfield::{Quality, SnowField, expected_flakes};
@@ -37,7 +37,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Result};
 
-use crate::gpu::{FallConstants, Gpu, LedgeConstants, MAX_OCCLUDERS, SnowConstants};
+use crate::gpu::{
+    FallConstants, Gpu, LedgeConstants, LedgeWindowConstants, MAX_OCCLUDERS, SnowConstants,
+};
+use crate::ledge_window::LedgeWindow;
 use crate::overlay::{Monitor, Overlay};
 
 /// Set by the tray window (UI thread) when monitors change; the snow thread
@@ -194,6 +197,8 @@ pub struct App {
     ledge_version: u64,
     /// The window being dragged, for drawing it where it is about to be.
     drag: Option<Drag>,
+    /// Each ledge's own window, stacked right above the window it lies on.
+    ledge_windows: Vec<(u64, LedgeWindow)>,
     /// Snow crumbling off windows.
     falls: Vec<Fall>,
     /// Falls started since the last stats line.
@@ -247,6 +252,7 @@ impl App {
             windows: Vec::new(),
             ledge_version: 0,
             drag: None,
+            ledge_windows: Vec::new(),
             falls: Vec::new(),
             crumbled: 0,
             pile_rate: 0.0,
@@ -430,6 +436,53 @@ impl App {
         }
     }
 
+    /// Keeps each ledge's own window in place right above its window, and
+    /// redraws the ones whose snow changed or is easing in.
+    fn draw_ledge_windows(&mut self) -> Result<()> {
+        if self.hooks.is_none() {
+            self.ledge_windows.clear();
+            return Ok(());
+        }
+        let time = self.field.uniforms().time;
+        let depth = self.settings.pile.window_max_depth.ceil() as f32 + 2.0;
+        let version = self.ledge_version;
+        let mut keep: Vec<(u64, LedgeWindow)> = Vec::with_capacity(self.ledges.len());
+        let mut old = std::mem::take(&mut self.ledge_windows);
+        for l in self.ledges.iter() {
+            let top = l.pile.top();
+            if l.parked || top <= 0.0 || l.pile.peak() <= snowdrift::core::ledges::EMPTY {
+                continue;
+            }
+            let scale = l.scale.max(0.1);
+            let height = (depth * scale).ceil() as i32;
+            let rect = Rect {
+                x: l.rect.x,
+                y: l.rect.y - height,
+                width: l.rect.width,
+                height,
+            };
+            let mut w = match old.iter().position(|(id, _)| *id == l.id) {
+                Some(k) => old.swap_remove(k).1,
+                None => LedgeWindow::new(&self.gpu, rect)?,
+            };
+            let owner = HWND(l.id as usize as *mut std::ffi::c_void);
+            w.place(&self.gpu, owner, rect)?;
+            let progress = l.pile.blend_progress(time);
+            let blending = progress < 1.0;
+            if blending || w.drawn != Some((version, false)) {
+                let geom = [rect.width as f32 / scale, height as f32 / scale, scale, top];
+                let c = LedgeWindowConstants::new(geom, progress, l.pile.target(), l.pile.prev());
+                w.draw(&self.gpu, &c)?;
+                w.drawn = Some((version, blending));
+            }
+            keep.push((l.id, w));
+        }
+        // The rest (gone, parked, bare) go with `old`.
+        drop(old);
+        self.ledge_windows = keep;
+        Ok(())
+    }
+
     /// Follows the window being dragged with the mouse (see core/drag.rs).
     fn track_drag(&mut self) {
         let now = self.start.elapsed().as_secs_f64();
@@ -595,29 +648,9 @@ impl App {
             c.occ[occ.len()] = [x, y, wr.width as f32 / scale, wr.height as f32 / scale];
             occ.push(w.id);
         }
-        let mut n = 0;
-        for l in self.ledges.iter() {
-            if n >= MAX_LEDGES {
-                break;
-            }
-            let top = l.pile.top();
-            let lr = l.rect;
-            let band = Rect {
-                x: lr.x,
-                y: lr.y - (top * scale).ceil() as i32,
-                width: lr.width,
-                height: (top * scale).ceil() as i32,
-            };
-            if l.parked || top <= 0.0 || !overlaps(band, m) {
-                continue;
-            }
-            let (x, y) = local(lr.x, lr.y);
-            c.rect[n] = [x, y, lr.width as f32 / scale, top];
-            let above = occ.iter().position(|&id| id == l.id).unwrap_or(occ.len());
-            c.info[n] = [l.pile.blend_start(), above as f32, 0.0, 0.0];
-            c.set_heights(n, l.pile.target(), l.pile.prev());
-            n += 1;
-        }
+        // The ledges themselves are drawn in their own windows
+        // (ledge_window.rs); the occluders still hide the falling snow.
+        let n = 0;
         c.count = [n as f32, occ.len() as f32, 0.0, 0.0];
         (c, occ)
     }
@@ -625,6 +658,7 @@ impl App {
     /// Rebuilds everything after a GPU reset or a monitor change.
     fn rebuild(&mut self, new_device: bool) -> Result<()> {
         self.overlays.clear();
+        self.ledge_windows.clear();
         if new_device {
             self.gpu = Gpu::new(self.settings.snow.quality)?;
         }
@@ -670,6 +704,13 @@ impl App {
                 .upload_ledges(&self.overlays[i].ledge_buffer, &data);
             self.overlays[i].ledge_version = self.ledge_version;
             self.overlays[i].occ_ids = occ;
+        }
+        // Once a frame: on the first monitor that draws.
+        if self.overlays.iter().position(|o| o.visible) == Some(i)
+            && let Err(e) = self.draw_ledge_windows()
+        {
+            crate::log(&format!("window snow: {e}"));
+            self.ledge_windows.clear();
         }
         self.advance_falls(now);
         if let Some(data) = self.fall_constants(&self.overlays[i], now) {
@@ -841,6 +882,10 @@ impl App {
                 o.set_visible(!paused);
                 self.last_frame[i] = None;
             }
+        }
+        if global {
+            // Paused: the snow on windows goes too (back on the next frame).
+            self.ledge_windows.clear();
         }
     }
 
