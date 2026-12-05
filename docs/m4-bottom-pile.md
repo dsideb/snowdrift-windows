@@ -51,5 +51,39 @@ and each monitor's pile height.
 
 - `cargo test --lib`: heightmap and blending tests (37 in all).
 - `cargo clippy --target x86_64-pc-windows-msvc --all-targets -D warnings`.
-- Not yet run on the PC: the shader compiles at startup there, so the first run
-  is also the shader check.
+
+## Results on the test PC (2026-12-05)
+
+GTX 1070 Ti, i7-4770K, two 1920x1200 monitors at 59 Hz, release build.
+
+**Pile test** (`--stats --pile-growth 50`, 75 s): the shader compiled, and a
+wavy pile formed along the bottom of both monitors, resting on the taskbar.
+It reached the 48 px cap within 10 s and held there. Each heightmap step took
+at most 92 µs on the CPU. Uploads fell from 10 to 3 per 10 s once the pile
+settled. Both monitors held 30 fps with no dropped frames (one in 75 s on one
+monitor).
+
+**Power** (`scripts/perf.ps1`, 30 s per phase, nvidia-smi):
+
+| Phase | Process CPU % of one core | GPU W | GPU MHz | GPU load % |
+|---|---|---|---|---|
+| idle (no snow) | 0 | 19.0 | 767 | 2 |
+| default (piles on) | 5.68 | 16.8 | 630 | 26 |
+| no pile | 4.95 | 17.3 | 634 | 26 |
+| empty (present only) | 4.53 | 15.8 | 630 | 17 |
+| fast | 4.27 | 16.2 | 634 | 18 |
+| divisor 3 | 3.44 | 16.5 | 630 | 19 |
+| divisor 4 | 2.19 | 15.9 | 630 | 15 |
+| render-scale 0.5 | 4.58 | 15.9 | 630 | 15 |
+| fast + scale 0.5 + /3 | 3.18 | 23.8 | 882 | 6 |
+
+Idle with nothing running, measured at the end: 12.7 W, 607 MHz.
+
+- The pile costs no measurable GPU power: default and no pile are within
+  noise of each other.
+- The GPU now stays at its low clock (630 MHz) while snow runs, about 4 W
+  above idle. The M1 finding (held at 1607 MHz, +25-30 W) did not repeat. It
+  was most likely caused by other GPU work on the PC at the time.
+- The cheaper settings save at most about 1 W, so the defaults stay as they
+  are. The first and last phases (19 W idle, 23.8 W at 882 MHz with 6% load)
+  look like the GPU clocking up for something else, not Snowdrift.
