@@ -49,7 +49,12 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreve
 [Icons]
 ; Straight in the Start menu's app list, not in a folder of its own; uninstall
 ; is in Settings > Apps like any other app.
-Name: "{autoprograms}\Snowdrift"; Filename: "{app}\snowdrift.exe"; IconFilename: "{app}\snowdrift.ico"
+Name: "{autoprograms}\Snowdrift"; Filename: "{app}\snowdrift.exe"; IconFilename: "{app}\snowdrift.ico"; \
+  AppUserModelID: "dsideb.Snowdrift"; Comment: "Falling snow over the desktop"
+
+[InstallDelete]
+; Version 0.1.0 put its shortcuts in a Snowdrift folder.
+Type: filesandordirs; Name: "{autoprograms}\Snowdrift"
 
 [Registry]
 ; The same value the settings window's "Start with Windows" switch writes.

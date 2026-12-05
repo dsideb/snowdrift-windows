@@ -33,7 +33,8 @@ use windows::core::{BOOL, Result};
 use crate::gpu::{Gpu, SnowConstants};
 use crate::overlay::{Monitor, Overlay};
 
-/// Set by the tray window when monitors change; the loop rebuilds the overlays.
+/// Set by the tray window (UI thread) when monitors change; the snow thread
+/// rebuilds the overlays.
 pub static DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
 
 const STATS_PERIOD: Duration = Duration::from_secs(10);
