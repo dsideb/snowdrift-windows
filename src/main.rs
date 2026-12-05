@@ -14,6 +14,8 @@ mod overlay;
 #[cfg(windows)]
 mod settings_window;
 #[cfg(windows)]
+mod stacking;
+#[cfg(windows)]
 mod store;
 #[cfg(windows)]
 mod tray;

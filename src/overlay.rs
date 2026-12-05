@@ -44,8 +44,6 @@ pub struct Monitor {
     pub handle: HMONITOR,
     /// Physical px, virtual-screen coordinates.
     pub rect: RECT,
-    /// The part not covered by taskbars and app bars, same coordinates.
-    pub work: RECT,
     /// Physical px per logical px (DPI / 96).
     pub scale: f32,
 }
@@ -77,13 +75,6 @@ pub struct Overlay {
 }
 
 impl Monitor {
-    /// Logical px between the monitor's bottom edge and its work area's
-    /// (a taskbar at the bottom), at most half the monitor: the pile rests on it.
-    pub fn ground(&self) -> f32 {
-        let gap = (self.rect.bottom - self.work.bottom).max(0) as f32;
-        (gap / self.scale).min(self.logical_size().1 / 2.0)
-    }
-
     /// Width and height, logical px.
     pub fn logical_size(&self) -> (f32, f32) {
         let r = self.rect;
