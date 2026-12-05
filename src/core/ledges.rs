@@ -6,7 +6,8 @@
 //! with open ends (snow falls off the sides) that only collects where the
 //! window's top edge is open to the sky (spans.rs). When a window moves or
 //! changes width its snow falls off (a FallStart for falls.rs) and the ledge
-//! starts bare; minimised or closed, the ledge goes and its snow falls too.
+//! starts bare; minimised, maximised or closed, the ledge goes and its snow
+//! falls too, and the window comes back bare.
 //! Resized from one side only, just the snow over the part that is gone falls
 //! (side_resize.rs). A window that is still there but off screen (another
 //! virtual desktop) keeps its snow, parked, until it is back.

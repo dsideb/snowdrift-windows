@@ -33,7 +33,7 @@ cbuffer Snow : register(b0) {
   float u_time;    // seconds, wrapped at XS_TIME_PERIOD
   float2 u_origin; // this monitor's top-left in logical px (keeps the pattern continuous across monitors)
   float u_scale;   // render px per logical px (monitor DPI / 96 x render scale)
-  float u_pad;
+  float u_pass;    // 0: the overlay (flakes, falls); 1: the pile layer (pile, spindrift)
   float4 u_pile_geom; // x: ground, logical px above the monitor's bottom edge (0: the pile
                       // rests on the screen bottom, behind the taskbar);
                       // y: tallest sample + 1 px, 0 = no pile;
@@ -56,8 +56,9 @@ cbuffer Pile : register(b1) {
   float4 u_pile_prev[XS_PILE_VECS]; // the heights shown before the last pile step
 };
 
-// The windows that can hide falling snow, in this overlay's logical px. The
-// snow lying on windows is not drawn here but in its own windows, each
+// The windows that can hide snow crumbling off windows and the bottom pile,
+// in this overlay's logical px. The snow lying on windows is not drawn here
+// but in its own windows, each
 // stacked right above its window (src/ledge_window.rs, ledge.hlsl), as GNOME
 // stacks an actor above each window: so windows above it hide it exactly.
 cbuffer Ledges : register(b2) {
@@ -412,12 +413,16 @@ float xs_spindrift(float x, float gx, float up, float h) {
 float4 ps_main(float4 pos : SV_Position) : SV_Target {
   float2 local = pos.xy / u_scale; // logical px within the monitor
   float2 px = u_origin + local;
-  float clear = 1.0;
-  clear *= 1.0 - u_alpha.x * xs_layer(px, u_cell.x, u_prob.x, float2(u_offx.x, u_offy.x), 11.0);
-  clear *= 1.0 - u_alpha.y * xs_layer(px, u_cell.y, u_prob.y, float2(u_offx.y, u_offy.y), 37.0);
-  clear *= 1.0 - u_alpha.z * xs_layer(px, u_cell.z, u_prob.z, float2(u_offx.z, u_offy.z), 71.0);
-  clear *= 1.0 - u_alpha.w * xs_layer(px, u_cell.w, u_prob.w, float2(u_offx.w, u_offy.w), 113.0);
-  float a = 1.0 - clear;
+  bool pile_pass = u_pass > 0.5;
+  float a = 0.0;
+  if (!pile_pass) {
+    float clear = 1.0;
+    clear *= 1.0 - u_alpha.x * xs_layer(px, u_cell.x, u_prob.x, float2(u_offx.x, u_offy.x), 11.0);
+    clear *= 1.0 - u_alpha.y * xs_layer(px, u_cell.y, u_prob.y, float2(u_offx.y, u_offy.y), 37.0);
+    clear *= 1.0 - u_alpha.z * xs_layer(px, u_cell.z, u_prob.z, float2(u_offx.z, u_offy.z), 71.0);
+    clear *= 1.0 - u_alpha.w * xs_layer(px, u_cell.w, u_prob.w, float2(u_offx.w, u_offy.w), 113.0);
+    a = 1.0 - clear;
+  }
 
   // Pile: only near the bottom, so most pixels skip the lookups.
   float pa = 0.0;
@@ -428,7 +433,10 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   if (top > 0.0 && u_drift.x != 0.0) {
     top += max(lerp(u_stream.y, u_stream.z, abs(u_drift.x)), lerp(u_haze.y, u_haze.z, u_haze_size)) * u_drift.w;
   }
-  if (up >= 0.0 && up < top) {
+  // The pile and its spindrift are drawn in the pile layer, under all
+  // windows. The overlay only needs the pile to end the flakes that reach
+  // it, and not over windows, where the flakes fall on in front.
+  if (up >= 0.0 && up < top && (pile_pass || !xs_occluded(local, (int)u_ledge_count.y))) {
     float h = xs_pile_height(local.x);
     // px below the surface, measured across the slope (not straight down) so
     // steep faces get the same 1 px soft edge as flat ones
@@ -440,14 +448,16 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
     pc = lerp(float3(0.87, 0.91, 0.97), float3(1.0, 1.0, 1.0), 0.85 * lit);
     // Over the first px of the pile too, fading out with depth, so the
     // spindrift meets the surface without an edge of its own.
-    if (u_drift.x != 0.0 && depth < 3.0)
+    if (pile_pass && u_drift.x != 0.0 && depth < 3.0)
       da = (1.0 - smoothstep(0.0, 3.0, depth)) * xs_spindrift(local.x, px.x, up, h);
   }
 
-  // Flakes end where they reach the pile. The spindrift is added light
-  // (premultiplied, no alpha of its own), so it has no border against the pile.
+  // The spindrift is added light (premultiplied, no alpha of its own), so it
+  // has no border against the pile.
+  if (pile_pass) return float4(pc * pa + u_color * da, pa);
+  // Flakes end where they reach the pile.
   float fa = a * (1.0 - pa);
-  float4 under = float4(u_color * fa + pc * pa + u_color * da, fa + pa);
+  float4 under = float4(u_color * fa, fa);
   // Snow falling off windows, over the flakes and the pile. (Snow lying on
   // windows is drawn in its own windows, stacked above theirs.)
   float3 lc = float3(0.0, 0.0, 0.0);

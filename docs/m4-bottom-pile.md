@@ -28,11 +28,25 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
 - **Stacking** (`src/stacking.rs`): the overlays and the taskbar are both
   topmost windows. Every 0.5 s the app checks the topmost z-order and, if an
   overlay is above a taskbar or the hidden-icons pop-up, moves the overlays
-  right under the lowest of them. Ordinary windows stay under the snow.
-  The overlays leave the monitor's top pixel row uncovered: Explorer drops
-  the taskbar out of the topmost windows while a topmost window covers a
-  whole monitor (it takes it for a fullscreen app), and then nothing can go
-  under it (found on the test PC, 2026-12-05).
+  right under the lowest of them. Ordinary windows stay under the falling
+  snow.
+- **Behind windows** (0.7.0, Nicolas 2026-12-05): windows and desktop icons
+  go over the pile. The pile and its spindrift are drawn in their own window
+  per monitor, the pile layer (`src/overlay.rs`): a click-through strip
+  along the bottom edge, as tall as the deepest pile plus the highest haze.
+  It is a child of the desktop's wallpaper window (`src/desktop.rs`: Progman
+  is sent 0x052C to split the wallpaper from the icons, as wallpaper apps
+  do), so it sits over the wallpaper, under the icons and every window, and
+  stays with the desktop on Show desktop. If Explorer restarts the layers are
+  rebuilt; where the desktop cannot be split they fall back to top-level
+  windows kept right above the desktop (`stacking::keep_above_desktop`).
+  Tried first and dropped: masking the pile with the scanned window
+  rectangles (they lag a moving window and left a gap), then a top-level
+  window above the desktop (over the icons, and hidden by Show desktop).
+  The same shader draws both, picked by `u_pass`. The pile layer is redrawn
+  only while the pile changes or eases in, or the spindrift blows. Flakes in
+  the overlay still end where they reach the pile, except over windows,
+  where they fall on in front.
 - **Seams**: where two monitors meet with the same bottom edge, the piles
   run on: snow the wind blows past the edge lands on the next monitor's pile
   instead of drifting up against the edge (the GNOME wall ramp looked like an
@@ -40,7 +54,14 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
 - **Floor** (`pile-min-depth`, Windows only): snow that is always there under
   the pile, so it can show above the taskbar from the start. The heightmap
   grows on top of it, up to the deepest-snow setting in all.
-- A paused monitor (fullscreen window, tray pause, battery) keeps its pile as
+- **Maximised windows** (0.7.0, Nicolas 2026-12-05): a monitor whose front
+  application window (always-on-top ones aside) is maximised or covers the
+  whole monitor is paused like under a fullscreen window: its overlay is
+  hidden and its frame loop stops. Checked on every window change, so it
+  follows maximise and restore at once; the pause waits for snow crumbling
+  off windows to finish falling. Maximised or minimised, a window's snow
+  crumbles off (or, with crumbling off, just goes) and it comes back bare.
+- A paused monitor (maximised or fullscreen window, tray pause, battery) keeps its pile as
   it is: no growth, no melting. Piles carry over a monitor change when the
   monitor keeps its width; they start empty at each launch.
 
