@@ -32,9 +32,9 @@ const SHADER_SOURCE: &str = include_str!("shaders/snow.hlsl");
 const LEDGE_SOURCE: &str = include_str!("shaders/ledge.hlsl");
 
 /// Snow on a window overhangs its left and right ends by up to this, logical px.
-pub const SIDE_OVERHANG: f32 = 6.0;
+pub const SIDE_OVERHANG: f32 = 4.0;
 /// ... and hangs over its top edge by up to this, logical px.
-pub const LIP: f32 = 5.0;
+pub const LIP: f32 = 4.0;
 
 /// Constant buffer layout, matching `cbuffer Snow` in snow.hlsl (16-byte rows).
 #[repr(C)]

@@ -217,29 +217,69 @@ pub fn split(
         raw(s, keep.min(z + ln * eased))
     };
 
-    // What falls now, as a range of u.
-    let (mut fall_lo, mut fall_hi) = (0.0, 0.0);
-    if to.width < from.width {
+    let noise = |x: f64, salt: i64| {
+        let v = x / NOISE_PX;
+        let i = v.floor();
+        let f = v - i;
+        let t = f * f * (3.0 - 2.0 * f);
+        let i = i as i64;
+        rough(i + salt) * (1.0 - t) + rough(i + 1 + salt) * t
+    };
+    // The snow as drawn: `lying`, with a convex, lumpy end where it was cut.
+    let shaped = |s: &SideSource, u: f64| {
+        let end = s.keep + s.slump;
+        if u < 0.0 || u > end + 1e-6 {
+            return 0.0;
+        }
+        let mut h = lying(s, u);
+        if (s.cut || s.slump > 0.0) && s.keep > 0.0 && reaches(s) {
+            // The rounded end: its lumps are fixed relative to it as it slumps.
+            let nx = to_x(u - s.slump);
+            let d = end - u;
+            let reach = (ROUND_BASE + ROUND_PER_PX * h)
+                * (1.0 + ROUND_VARY * (2.0 * noise(nx, 7919) - 1.0));
+            if d < reach {
+                let e = 1.0 - d / reach;
+                h *=
+                    (1.0 - e * e).max(0.0).sqrt() * (1.0 + LUMP * (2.0 * noise(nx, 104_729) - 1.0));
+            }
+        }
+        h
+    };
+
+    // What falls now, as a range of u: the cut runs from fall_lo to fall_hi;
+    // a shrink also takes the snow its new rounded end gives up, from draw_lo.
+    let (mut fall_lo, mut fall_hi, mut draw_lo) = (0.0, 0.0, 0.0);
+    let shrink = to.width < from.width;
+    if shrink {
         let end = source.keep + source.slump;
         if end > to.width {
             fall_lo = to.width;
             fall_hi = end;
+            let top = source.heights.iter().fold(0f32, |a, &b| a.max(b));
+            let inward = (ROUND_BASE + ROUND_PER_PX * f64::from(top)) * (1.0 + ROUND_VARY);
+            draw_lo = (to.width - inward).max(0.0);
         }
     } else if source.slump <= 0.0 && source.keep >= from.width - 1.0 && reaches(source) {
         fall_lo = (source.keep - band).max(0.0);
         fall_hi = source.keep;
+        draw_lo = fall_lo;
     }
     let falling_edge = Edge {
         x: if dir > 0.0 {
-            to_x(fall_lo)
+            to_x(draw_lo)
         } else {
             to_x(fall_hi)
         },
-        width: fall_hi - fall_lo,
+        width: fall_hi - draw_lo,
     };
     let fall_step = falling_edge.width / (count.max(2) - 1) as f64;
-    let falling: Vec<f32> = (0..count)
-        .map(|i| lying(source, to_u(falling_edge.x + i as f64 * fall_step)) as f32)
+    let fall_u: Vec<f64> = (0..count)
+        .map(|i| to_u(falling_edge.x + i as f64 * fall_step))
+        .collect();
+    let mut falling: Vec<f32> = fall_u
+        .iter()
+        .map(|&u| if shrink { shaped(source, u) } else { lying(source, u) } as f32)
         .collect();
     if fall_hi > fall_lo {
         if source.slump > 0.0 {
@@ -276,38 +316,16 @@ pub fn split(
         }
     }
 
-    let end = source.keep + source.slump;
-    let cut = source.cut || source.slump > 0.0;
-    let noise = |x: f64, salt: i64| {
-        let v = x / NOISE_PX;
-        let i = v.floor();
-        let f = v - i;
-        let t = f * f * (3.0 - 2.0 * f);
-        let i = i as i64;
-        rough(i + salt) * (1.0 - t) + rough(i + 1 + salt) * t
-    };
+    if shrink {
+        // Inside the window only what the new end lost falls: the snow drops
+        // from under the rounded end, not from the border.
+        for (f, &u) in falling.iter_mut().zip(&fall_u) {
+            *f = (f64::from(*f) - shaped(source, u)).max(0.0) as f32;
+        }
+    }
     let new_step = to.width / (count.max(2) - 1) as f64;
     let kept = (0..count)
-        .map(|i| {
-            let u = to_u(to.x + i as f64 * new_step);
-            if u < 0.0 || u > end + 1e-6 {
-                return 0.0;
-            }
-            let mut h = lying(source, u);
-            if attached && cut {
-                // The rounded end: its lumps are fixed relative to it as it slumps.
-                let nx = to_x(u - source.slump);
-                let d = end - u;
-                let reach = (ROUND_BASE + ROUND_PER_PX * h)
-                    * (1.0 + ROUND_VARY * (2.0 * noise(nx, 7919) - 1.0));
-                if d < reach {
-                    let e = 1.0 - d / reach;
-                    h *= (1.0 - e * e).max(0.0).sqrt()
-                        * (1.0 + LUMP * (2.0 * noise(nx, 104_729) - 1.0));
-                }
-            }
-            h as f32
-        })
+        .map(|i| shaped(source, to_u(to.x + i as f64 * new_step)) as f32)
         .collect();
     SideSplit {
         kept,
@@ -358,10 +376,24 @@ mod tests {
         let from = edge(100.0, 600.0);
         let mut src = SideSource::new(&h, from);
         let s = split(&mut src, from, edge(100.0, 300.0), 31, 12.0, &half);
-        assert_eq!(s.falling_edge, edge(400.0, 300.0));
-        for i in 0..=30 {
-            close(s.falling[i], 30.0 + i as f64, "falling");
+        let fe = s.falling_edge;
+        assert!(fe.x < 390.0, "starts inside the window: {fe:?}");
+        assert!((fe.x + fe.width - 700.0).abs() < 1e-6, "ends at the old border");
+        let step = fe.width / 30.0;
+        for (i, &v) in s.falling.iter().enumerate() {
+            let x = fe.x + i as f64 * step;
+            if x >= 400.0 {
+                close(v, (x - 100.0) / 10.0, "the cut part falls whole");
+            } else if x < 300.0 {
+                assert_eq!(v, 0.0, "deep inside nothing falls");
+            }
         }
+        let inside = |i: usize| fe.x + i as f64 * step < 400.0;
+        assert!(
+            (0..31).any(|i| inside(i) && s.falling[i] > 5.0),
+            "the rounded end gives up snow: {:?}",
+            s.falling
+        );
         for i in 8..=20 {
             close(s.kept[i], i as f64, "kept");
         }
@@ -374,8 +406,16 @@ mod tests {
         let from = edge(100.0, 600.0);
         let mut src = SideSource::new(&[5.0; 61], from);
         let s = split(&mut src, from, edge(400.0, 300.0), 31, 12.0, &half);
-        assert_eq!(s.falling_edge, edge(100.0, 300.0));
-        assert!(s.falling.iter().all(|&v| v == 5.0));
+        let fe = s.falling_edge;
+        assert_eq!(fe.x, 100.0);
+        assert!(fe.width > 310.0, "reaches in past the cut: {fe:?}");
+        let step = fe.width / 30.0;
+        for (i, &v) in s.falling.iter().enumerate() {
+            if fe.x + i as f64 * step <= 400.0 {
+                close(v, 5.0, "the cut part falls whole");
+            }
+        }
+        assert!(s.falling[30] < 5.0, "inside, only what the end lost");
         assert_eq!(s.kept[30], 5.0);
         assert!(s.kept[0] < 3.0);
     }
@@ -463,9 +503,10 @@ mod tests {
             assert!((g.kept[i + 1] - g.kept[i]).abs() < 3.5, "smooth at {i}");
         }
         let back = split(&mut src, e, edge(0.0, 600.0), 64, 12.0, &half);
-        assert_eq!(back.falling_edge.x, 600.0);
-        let w = back.falling_edge.width;
-        assert!(w > 25.0 && w < 45.0, "falls {w}");
+        let fe = back.falling_edge;
+        assert!(fe.x < 590.0 && fe.x > 540.0, "starts inside: {fe:?}");
+        let w = fe.x + fe.width - 600.0;
+        assert!(w > 25.0 && w < 45.0, "falls {w} past the border");
         assert!(back.falling.iter().any(|&v| v > 1.0), "with snow in it");
         let bs = 600.0 / 63.0;
         let mut i = 0;
