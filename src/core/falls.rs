@@ -131,7 +131,60 @@ impl Fall {
 }
 
 /// Clumps from many falls at once on one monitor, the most the shader takes.
-pub const MAX_FALLS: usize = 24;
+pub const MAX_FALLS: usize = 32;
+/// A side fall this soon after the last one of the same window, s, joins it.
+pub const MERGE_SECONDS: f64 = 0.05;
+
+impl Fall {
+    /// Takes in `next`, a side-resize fall of the same window that touches
+    /// this one (a live resize sends one every frame: joined, there are fewer
+    /// for the shader to look at). Its clumps start up to MERGE_SECONDS early,
+    /// a few px of difference. False, changing nothing, if it does not fit.
+    pub fn merge(&mut self, next: &FallStart, now: f64) -> bool {
+        let a = &self.start;
+        let fits = a.id == next.id
+            && a.hold == 0.0
+            && next.hold == 0.0
+            && a.rect.y == next.rect.y
+            && a.scale == next.scale
+            && now - self.time < MERGE_SECONDS
+            && next.rect.x <= a.rect.right()
+            && a.rect.x <= next.rect.right();
+        if !fits {
+            return false;
+        }
+        let x = a.rect.x.min(next.rect.x);
+        let right = a.rect.right().max(next.rect.right());
+        let n = a.heights.len().max(2);
+        let sample = |f: &FallStart, px: f64| -> Option<f32> {
+            let (l, w) = (f64::from(f.rect.x), f64::from(f.rect.width.max(1)));
+            if px < l || px > l + w {
+                return None;
+            }
+            let m = f.heights.len();
+            if m < 2 {
+                return None;
+            }
+            let s = (px - l) / w * (m - 1) as f64;
+            let i0 = (s.floor() as usize).min(m - 2);
+            let t = (s - i0 as f64) as f32;
+            Some(f.heights[i0] * (1.0 - t) + f.heights[i0 + 1] * t)
+        };
+        let heights: Vec<f32> = (0..n)
+            .map(|i| {
+                let px = f64::from(x) + i as f64 / (n - 1) as f64 * f64::from(right - x);
+                let (p, q) = (sample(a, px), sample(next, px));
+                p.unwrap_or(0.0).max(q.unwrap_or(0.0))
+            })
+            .collect();
+        let start = &mut self.start;
+        start.top = start.top.max(next.top);
+        start.rect.x = x;
+        start.rect.width = right - x;
+        start.heights = heights;
+        true
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -195,6 +248,36 @@ mod tests {
         assert!(b[1] <= -6.0 - 32.0, "{b:?}");
         f.push = [0.0, 100.0];
         assert_eq!(f.bounds()[3], 250.0);
+    }
+
+    #[test]
+    fn side_falls_of_a_live_resize_join() {
+        let side = |x: i32, h: f32| FallStart {
+            id: 1,
+            rect: Rect {
+                x,
+                y: 300,
+                width: 10,
+                height: 0,
+            },
+            heights: vec![h; 64],
+            top: h + 1.0,
+            hold: 0.0,
+            scale: 1.0,
+            moved_to: None,
+        };
+        let mut f = fall(None);
+        f.start = side(490, 5.0);
+        assert!(f.merge(&side(480, 7.0), 10.02));
+        assert_eq!((f.start.rect.x, f.start.rect.width), (480, 20));
+        assert_eq!(f.start.top, 8.0);
+        assert_eq!(f.start.heights[0], 7.0);
+        assert_eq!(f.start.heights[63], 5.0);
+        // Too late, not touching, or a whole-ledge fall: no.
+        assert!(!f.merge(&side(470, 7.0), 10.2));
+        assert!(!f.merge(&side(400, 7.0), 10.02));
+        let mut g = fall(None);
+        assert!(!g.merge(&side(500, 7.0), 10.02));
     }
 
     #[test]
