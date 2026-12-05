@@ -409,7 +409,11 @@ mod tests {
         let falls = l.take_falls();
         assert_eq!(falls.len(), 1);
         let f = &falls[0];
-        assert!(f.rect.x < 395, "starts inside, under the rounded end: {}", f.rect.x);
+        assert!(
+            f.rect.x < 395,
+            "starts inside, under the rounded end: {}",
+            f.rect.x
+        );
         assert_eq!(f.rect.x + f.rect.width, 700);
         assert_eq!(f.hold, 0.0);
         assert_eq!(f.moved_to, None);

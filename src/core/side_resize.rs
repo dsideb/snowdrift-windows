@@ -378,7 +378,10 @@ mod tests {
         let s = split(&mut src, from, edge(100.0, 300.0), 31, 12.0, &half);
         let fe = s.falling_edge;
         assert!(fe.x < 390.0, "starts inside the window: {fe:?}");
-        assert!((fe.x + fe.width - 700.0).abs() < 1e-6, "ends at the old border");
+        assert!(
+            (fe.x + fe.width - 700.0).abs() < 1e-6,
+            "ends at the old border"
+        );
         let step = fe.width / 30.0;
         for (i, &v) in s.falling.iter().enumerate() {
             let x = fe.x + i as f64 * step;
