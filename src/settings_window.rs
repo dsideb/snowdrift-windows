@@ -67,6 +67,7 @@ const ID_WIND: i32 = 200;
 const ID_BATTERY: i32 = 201;
 const ID_AUTOSTART: i32 = 202;
 const ID_PILE: i32 = 203;
+const ID_WINDOW_PILE: i32 = 204;
 const ID_RATE: i32 = 300;
 const ID_QUALITY: i32 = 301;
 const ID_RESET: i32 = 400;
@@ -214,6 +215,16 @@ const PILE_SLIDERS: [Slider; 6] = [
     },
 ];
 
+const WINDOW_SLIDERS: [Slider; 1] = [Slider {
+    id: 130,
+    label: "Deepest on windows",
+    min: range::WINDOW_DEPTH.0 as i32,
+    max: range::WINDOW_DEPTH.1 as i32,
+    get: |s| s.pile.window_max_depth.round() as i32,
+    set: |s, v| s.pile.window_max_depth = f64::from(v),
+    show: |v| format!("{v} px"),
+}];
+
 const RATES: [&str; MAX_DIVISOR as usize] = [
     "Every screen refresh",
     "Half the refresh rate (default)",
@@ -237,6 +248,7 @@ fn all_sliders() -> impl Iterator<Item = &'static Slider> {
         .iter()
         .chain(WIND_SLIDERS.iter())
         .chain(PILE_SLIDERS.iter())
+        .chain(WINDOW_SLIDERS.iter())
 }
 
 /// Opens the window, or brings it to the front if it is open.
@@ -353,13 +365,22 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 b.slider(sl, &s);
             }
         });
-        b.group("Snow piles", ROW + PILE_SLIDERS.len() as i32 * ROW, |b| {
+        let pile_rows = 2 + PILE_SLIDERS.len() + WINDOW_SLIDERS.len();
+        b.group("Snow piles", pile_rows as i32 * ROW, |b| {
             b.check(
                 ID_PILE,
                 "Snow piles up at the bottom of the screen",
                 s.pile.bottom,
             );
             for sl in &PILE_SLIDERS {
+                b.slider(sl, &s);
+            }
+            b.check(
+                ID_WINDOW_PILE,
+                "Snow piles up on top of windows",
+                s.pile.windows,
+            );
+            for sl in &WINDOW_SLIDERS {
                 b.slider(sl, &s);
             }
         });
@@ -639,6 +660,12 @@ fn refresh(hwnd: HWND) {
             None,
         );
         SendMessageW(
+            item(hwnd, ID_WINDOW_PILE),
+            BM_SETCHECK,
+            Some(WPARAM(s.pile.windows as usize)),
+            None,
+        );
+        SendMessageW(
             item(hwnd, ID_BATTERY),
             BM_SETCHECK,
             Some(WPARAM(s.pause_on_battery as usize)),
@@ -658,7 +685,8 @@ fn sync_enabled(hwnd: HWND, s: &Settings) {
     let rows = WIND_SLIDERS
         .iter()
         .map(|sl| (sl, s.wind.enabled))
-        .chain(PILE_SLIDERS.iter().map(|sl| (sl, s.pile.bottom)));
+        .chain(PILE_SLIDERS.iter().map(|sl| (sl, s.pile.bottom)))
+        .chain(WINDOW_SLIDERS.iter().map(|sl| (sl, s.pile.windows)));
     for (sl, on) in rows {
         unsafe {
             let _ = EnableWindow(item(hwnd, sl.id), on);
@@ -700,6 +728,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     (ID_WIND, BN_CLICKED) => {
                         let on = checked(hwnd, ID_WIND);
                         store::update(|s| s.wind.enabled = on);
+                        sync_enabled(hwnd, &store::current());
+                    }
+                    (ID_WINDOW_PILE, BN_CLICKED) => {
+                        let on = checked(hwnd, ID_WINDOW_PILE);
+                        store::update(|s| s.pile.windows = on);
                         sync_enabled(hwnd, &store::current());
                     }
                     (ID_PILE, BN_CLICKED) => {

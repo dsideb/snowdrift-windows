@@ -56,6 +56,20 @@ cbuffer Pile : register(b1) {
   float4 u_pile_prev[XS_PILE_VECS]; // the heights shown before the last pile step
 };
 
+// Snow lying on window tops (src/core/ledges.rs), in this overlay's logical px.
+// Port of the lying part of snowdrift-gnome's ledge.frag.glsl. GNOME draws
+// each ledge in its own actor stacked right above its window; here one
+// overlay sits above every window, so a ledge pixel is dropped where a window
+// stacked above the ledge's own covers it (u_occ, top first).
+cbuffer Ledges : register(b2) {
+  float4 u_ledge_rect[XS_MAX_LEDGES]; // left, top edge (the window's), width, tallest sample + 1 px
+  float4 u_ledge_info[XS_MAX_LEDGES]; // blend start (u_time, < 0: none), windows above it in u_occ
+  float4 u_ledge_h[XS_MAX_LEDGES * XS_LEDGE_VECS];    // heights, 4 samples per float4
+  float4 u_ledge_prev[XS_MAX_LEDGES * XS_LEDGE_VECS]; // heights before the last step
+  float4 u_occ[XS_MAX_OCCLUDERS];     // window rectangles, top first: x, y, width, height
+  float4 u_ledge_count;               // x: ledges, y: rectangles in u_occ
+};
+
 #define XS_TAU 6.28318530718
 
 #if XS_REACH == 0
@@ -122,14 +136,19 @@ float xs_layer(float2 px, float cell, float prob, float2 off, float seed) {
   return cover;
 }
 
+// 0..1 through a pile step that started at u_time `start` (< 0: done).
+float xs_blend(float start) {
+  float elapsed = u_time - start;
+  elapsed += elapsed < 0.0 ? XS_TIME_PERIOD : 0.0; // u_time wrapped since
+  return start < 0.0 ? 1.0 : saturate(elapsed / XS_PILE_STEP_SECONDS);
+}
+
 // Pile height sample i (0 .. XS_PILE_SAMPLES - 1), blended from the previous step.
 float xs_pile_sample(float i) {
   float v = floor(i * 0.25);
   float4 pick = float4(i - v * 4.0 == float4(0.0, 1.0, 2.0, 3.0));
   int k = (int)v;
-  float elapsed = u_time - u_pile_geom.z;
-  elapsed += elapsed < 0.0 ? XS_TIME_PERIOD : 0.0; // u_time wrapped since
-  float t = u_pile_geom.z < 0.0 ? 1.0 : saturate(elapsed / XS_PILE_STEP_SECONDS);
+  float t = xs_blend(u_pile_geom.z);
   return dot(lerp(u_pile_prev[k], u_pile[k], t), pick);
 }
 
@@ -138,6 +157,79 @@ float xs_pile_height(float x) {
   float s = saturate(x / u_res.x) * (XS_PILE_SAMPLES - 1.0);
   float i0 = min(floor(s), XS_PILE_SAMPLES - 2.0);
   return lerp(xs_pile_sample(i0), xs_pile_sample(i0 + 1.0), s - i0);
+}
+
+float xs_ledge_sample(int k, float i, float t) {
+  float v = floor(i * 0.25);
+  float4 pick = float4(i - v * 4.0 == float4(0.0, 1.0, 2.0, 3.0));
+  int idx = k * XS_LEDGE_VECS + (int)v;
+  return dot(lerp(u_ledge_prev[idx], u_ledge_h[idx], t), pick);
+}
+
+float xs_ledge_height(int k, float x, float width, float t) {
+  float s = saturate(x / width) * (XS_LEDGE_SAMPLES - 1.0);
+  float i0 = min(floor(s), XS_LEDGE_SAMPLES - 2.0);
+  return lerp(xs_ledge_sample(k, i0, t), xs_ledge_sample(k, i0 + 1.0, t), s - i0);
+}
+
+// Height with convex, rounded ends: a window top has no wall to lean on, so
+// within `reach` px of either end the snow rounds off like a quarter ellipse
+// from the height at `reach`. Only where the snow runs on to the end.
+float xs_ledge_shaped(int k, float x, float width, float top, float t) {
+  float h = xs_ledge_height(k, x, width, t);
+  float reach = min(4.0 + 1.2 * top, 0.3 * width);
+  float d = min(x, width - x);
+  if (d < reach) {
+    bool left = x < 0.5 * width;
+    float hr = xs_ledge_height(k, left ? reach : width - reach, width, t);
+    float hn = xs_ledge_height(k, left ? 0.35 * reach : width - 0.35 * reach, width, t);
+    float on = saturate(hn / (0.15 * hr + 0.01));
+    float e = 1.0 - max(d, 0.0) / reach;
+    h = max(h, on * hr * sqrt(max(1.0 - e * e, 0.0)));
+  }
+  return h;
+}
+
+// Colour of lying snow `depth` px under its surface, `up` px above the window:
+// bluish body, lit band under the surface, a slightly darker line where the
+// snow touches the window.
+float3 xs_ledge_body(float depth, float up) {
+  float lit = 1.0 - smoothstep(1.0, 5.0, depth);
+  float3 c = lerp(float3(0.85, 0.89, 0.96), float3(1.0, 1.0, 1.0), 0.85 * lit);
+  return c * lerp(0.9, 1.0, smoothstep(0.0, 1.5, up));
+}
+
+// True when one of the first `above` rectangles in u_occ covers `p`.
+bool xs_occluded(float2 p, int above) {
+  [loop] for (int j = 0; j < XS_MAX_OCCLUDERS; j++) {
+    if (j >= above) break;
+    float4 r = u_occ[j];
+    float2 d = p - r.xy;
+    if (d.x >= 0.0 && d.y >= 0.0 && d.x < r.z && d.y < r.w) return true;
+  }
+  return false;
+}
+
+// Coverage of the snow on window tops at `p` (logical px), and its colour.
+float xs_ledges(float2 p, out float3 colour) {
+  colour = float3(0.0, 0.0, 0.0);
+  float cover = 0.0;
+  int n = (int)u_ledge_count.x;
+  [loop] for (int k = 0; k < XS_MAX_LEDGES; k++) {
+    if (k >= n) break;
+    float4 r = u_ledge_rect[k];
+    float x = p.x - r.x;
+    float up = r.y - p.y; // px above the window's top edge
+    if (x < 0.0 || x > r.z || up < 0.0 || up >= r.w) continue;
+    if (xs_occluded(p, (int)u_ledge_info[k].y)) continue;
+    float depth = xs_ledge_shaped(k, x, r.z, r.w, xs_blend(u_ledge_info[k].x)) - up;
+    float a = smoothstep(-0.5, 0.5, depth);
+    if (a > cover) {
+      cover = a;
+      colour = xs_ledge_body(depth, up);
+    }
+  }
+  return cover;
 }
 
 // Smooth value noise, 0..1, repeating every XS_DRIFT_PERIOD cells along x.
@@ -247,5 +339,9 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   // Flakes end where they reach the pile. The spindrift is added light
   // (premultiplied, no alpha of its own), so it has no border against the pile.
   float fa = a * (1.0 - pa);
-  return float4(u_color * fa + pc * pa + u_color * da, fa + pa);
+  float4 under = float4(u_color * fa + pc * pa + u_color * da, fa + pa);
+  // Snow on window tops, over the flakes and the pile.
+  float3 lc = float3(0.0, 0.0, 0.0);
+  float la = u_ledge_count.x > 0.0 ? xs_ledges(local, lc) : 0.0;
+  return float4(lc * la, la) + under * (1.0 - la);
 }

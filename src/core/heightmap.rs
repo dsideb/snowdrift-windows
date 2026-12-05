@@ -55,6 +55,8 @@ pub enum Edges {
 
 /// Height samples for a monitor's bottom pile.
 pub const PILE_SAMPLES: usize = 256;
+/// Height samples on one window top.
+pub const LEDGE_SAMPLES: usize = 64;
 /// Seconds between heightmap steps.
 pub const PILE_STEP_SECONDS: f64 = 2.0;
 /// Spacing at which WIND_TRANSPORT is defined, px.
@@ -123,6 +125,8 @@ pub struct Heightmap {
     params: PileParams,
     rng: Rng,
     edges: Edges,
+    /// Columns snow can land on (true = open to the sky); empty = all open.
+    mask: Vec<bool>,
     /// Slope limit between sample i and i + 1, as a share of MAX_SLOPE.
     slope: Vec<f32>,
     /// Windows port: ends (left, right) where the screen continues on another
@@ -170,6 +174,7 @@ impl Heightmap {
             capacity: vec![0.0; count],
             params: sanitize_pile(params),
             slope: Vec::new(),
+            mask: Vec::new(),
             rng,
             edges,
             seams: [false; 2],
@@ -237,6 +242,20 @@ impl Heightmap {
         self.heights.fill(0.0);
     }
 
+    /// Columns snow can land on, one per sample (true = open to the sky,
+    /// false = under another window: nothing lands, nothing is lifted).
+    /// A slice of another length clears the mask (all open).
+    pub fn set_mask(&mut self, open: &[bool]) {
+        self.mask.clear();
+        if open.len() == self.count() {
+            self.mask.extend_from_slice(open);
+        }
+    }
+
+    fn covered(&self, i: usize) -> bool {
+        self.mask.get(i).is_some_and(|open| !open)
+    }
+
     /// Marks the ends (left, right) that continue on another monitor.
     pub fn set_seams(&mut self, left: bool, right: bool) {
         self.seams = [left, right];
@@ -290,6 +309,9 @@ impl Heightmap {
         let amount = rate.max(0.0) * growth * dt;
         if amount > 0.0 {
             for i in 0..n {
+                if self.covered(i) {
+                    continue;
+                }
                 let jitter = JITTER * (self.rng.next_f64() * 2.0 - 1.0);
                 let weight = (1.0 + DUNE_AMPLITUDE * f64::from(self.dune[i]) + jitter).max(0.0);
                 let fill = f64::from(self.heights[i]) / f64::from(self.capacity[i]);
@@ -377,6 +399,7 @@ impl Heightmap {
         let spacing = self.spacing;
         let drop = SHADOW_SLOPE * spacing;
         let upwind_wall = self.edges == Edges::Walls && !self.seams[usize::from(!right)];
+        let mask = &self.mask;
         let h = &mut self.heights;
         let mut carry = 0.0f64;
         let mut shadow = f64::NEG_INFINITY;
@@ -389,7 +412,9 @@ impl Heightmap {
             }
             let shelter = shadow - here;
             let mut v = here;
-            if shelter > 0.0 {
+            if mask.get(i).is_some_and(|open| !open) {
+                // Under another window: out of the wind, nothing lands or lifts.
+            } else if shelter > 0.0 {
                 let catch_share = LEE_CATCH * (shelter / SHELTER_DEPTH).min(1.0);
                 let d = (carry * catch_share).min(shelter);
                 v += d;

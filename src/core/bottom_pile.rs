@@ -2,8 +2,11 @@
 //! the two rows of heights the GPU blends between, so a pile step eases in
 //! over PILE_STEP_SECONDS instead of jumping. Port of the upload part of
 //! snowdrift-gnome's src/shell/monitor.ts (uploadPile, pileBlendProgress).
+//! Window tops use the same, with fewer samples and open ends (ledges.rs).
 
-use super::heightmap::{Edges, Heightmap, PILE_SAMPLES, PILE_STEP_SECONDS, PileParams};
+use super::heightmap::{
+    Edges, Heightmap, LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS, PileParams,
+};
 use super::rng::Rng;
 use super::snowfield::{TIME_PERIOD, wrap};
 
@@ -34,12 +37,23 @@ impl BottomPile {
     pub fn new(width: f64, params: PileParams, floor: f64, rng: Rng) -> Self {
         let (params, floor) = split(params, floor);
         let map = Heightmap::new(width, params, rng, PILE_SAMPLES, Edges::Walls);
+        Self::with_map(map, width, floor)
+    }
+
+    /// Snow on a window top `width` logical px wide: open ends, no floor.
+    pub fn ledge(width: f64, params: PileParams, rng: Rng) -> Self {
+        let map = Heightmap::new(width, params, rng, LEDGE_SAMPLES, Edges::Open);
+        Self::with_map(map, width, 0.0)
+    }
+
+    fn with_map(map: Heightmap, width: f64, floor: f32) -> Self {
+        let n = map.count();
         let mut p = Self {
             map,
             width,
             floor,
-            target: vec![0.0; PILE_SAMPLES],
-            prev: vec![0.0; PILE_SAMPLES],
+            target: vec![0.0; n],
+            prev: vec![0.0; n],
             blend_start: None,
             top: 0.0,
             dirty: true,
@@ -82,6 +96,16 @@ impl BottomPile {
     /// Snow blown in at the left (0) or right (1) end, px².
     pub fn receive(&mut self, side: usize, volume: f64) {
         self.map.receive(side, volume);
+    }
+
+    /// Columns snow can land on (see Heightmap::set_mask).
+    pub fn set_mask(&mut self, open: &[bool]) {
+        self.map.set_mask(open);
+    }
+
+    /// Tallest sample of the heightmap itself, px (floor not included).
+    pub fn peak(&self) -> f32 {
+        self.map.peak()
     }
 
     pub fn clear(&mut self) {
