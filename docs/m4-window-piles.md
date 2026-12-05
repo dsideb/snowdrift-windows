@@ -35,6 +35,13 @@ Port of the lying part of snowdrift-gnome's window piles
   with gravity, the wind and the window's own speed (measured 20 ms after the
   snow let go). Up to 24 falls per monitor at once; windows above the one it
   fell from hide it.
+- **Dragging** (`src/core/drag.rs`): Windows moves a dragged window on
+  screen at once, while the overlay draws from the last window scan and its
+  frame reaches the screen a frame or two later. So while a window is
+  dragged the overlay draws at full rate, measures the window's speed from
+  the scans and draws it 35 ms ahead: it hides snow both where it was scanned
+  and where it is about to be, and snow riding on it (crumbling off) keeps
+  up with it. Side resizes get no lead.
 - **Drawing**: in the same pass as the flakes and the bottom pile. Each
   overlay gets the ledges over its monitor and up to 32 window rectangles,
   top first; a ledge pixel is dropped where a window stacked above the
@@ -48,7 +55,7 @@ Port of the lying part of snowdrift-gnome's window piles
 | `pile-windows` | on | "Snow piles up on top of windows" |
 | `pile-window-max-depth` | 18 px | "Deepest on windows", 4–100 |
 | `pile-window-erosion` | 2× | file only, 0–10 |
-| `pile-window-crumble` | on | "Crumble when windows move" (off: the snow just goes) |
+| `pile-window-crumble` | on | "Crumble when windows move" (off: the snow rides along with a moved window; Windows-only, GNOME's just drops it) |
 
 Growth and melting are shared with the bottom pile, as in GNOME.
 

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use snowdrift::core::bottom_pile::BottomPile;
+use snowdrift::core::drag::Drag;
 use snowdrift::core::falls::{Fall, FallStart, MAX_FALLS};
 use snowdrift::core::frame_stats::{FrameStats, format_summary};
 use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
@@ -191,6 +192,8 @@ pub struct App {
     windows: Vec<WindowInfo>,
     /// Bumped whenever what the overlays draw of the ledges changes.
     ledge_version: u64,
+    /// The window being dragged, for drawing it where it is about to be.
+    drag: Option<Drag>,
     /// Snow crumbling off windows.
     falls: Vec<Fall>,
     /// Falls started since the last stats line.
@@ -236,9 +239,14 @@ impl App {
             neighbours: Vec::new(),
             drift: Spindrift::default(),
             hooks: settings.pile.windows.then(crate::wintrack::Hooks::install),
-            ledges: Ledges::new(settings.pile.window_params(), seed),
+            ledges: {
+                let mut l = Ledges::new(settings.pile.window_params(), seed);
+                l.set_follow(!settings.pile.window_crumble);
+                l
+            },
             windows: Vec::new(),
             ledge_version: 0,
+            drag: None,
             falls: Vec::new(),
             crumbled: 0,
             pile_rate: 0.0,
@@ -407,6 +415,11 @@ impl App {
                 self.windows = snap.windows;
                 self.ledge_version += 1;
             }
+            self.track_drag();
+        }
+        if self.drag.is_some() {
+            // Drawn ahead of the last scan: new data every frame while it lasts.
+            self.ledge_version += 1;
         }
         let mut changed = false;
         for l in self.ledges.iter_mut() {
@@ -414,6 +427,40 @@ impl App {
         }
         if changed {
             self.ledge_version += 1;
+        }
+    }
+
+    /// Follows the window being dragged with the mouse (see core/drag.rs).
+    fn track_drag(&mut self) {
+        let now = self.start.elapsed().as_secs_f64();
+        let found = crate::wintrack::grabbed()
+            .and_then(|id| self.windows.iter().find(|w| w.id == id))
+            .map(|w| (w.id, (w.rect.x, w.rect.y), (w.rect.width, w.rect.height)));
+        match (found, &mut self.drag) {
+            (None, None) => {}
+            (None, Some(_)) => {
+                // Let go: draw it where it is.
+                self.drag = None;
+                self.ledge_version += 1;
+            }
+            (Some((id, pos, size)), Some(d)) if d.id == id => d.seen(pos, size, now),
+            (Some((id, pos, size)), _) => self.drag = Some(Drag::new(id, pos, size, now)),
+        }
+    }
+
+    /// Where window `id`'s frame is drawn at `now`: ahead of the last scan
+    /// while it is dragged.
+    fn drawn_rect(&self, id: u64, r: Rect, now: f64) -> Rect {
+        match &self.drag {
+            Some(d) if d.id == id => {
+                let (dx, dy) = d.lead(now);
+                Rect {
+                    x: r.x + dx,
+                    y: r.y + dy,
+                    ..r
+                }
+            }
+            _ => r,
         }
     }
 
@@ -526,7 +573,7 @@ impl App {
 
     /// What overlay `o` draws of the snow on window tops, in its logical px,
     /// and the windows that can hide it there, top first.
-    fn ledge_constants(&self, o: &Overlay) -> (Box<LedgeConstants>, Vec<u64>) {
+    fn ledge_constants(&self, o: &Overlay, now: f64) -> (Box<LedgeConstants>, Vec<u64>) {
         let mut c = LedgeConstants::empty();
         if self.hooks.is_none() {
             return (c, Vec::new());
@@ -540,16 +587,15 @@ impl App {
             if occ.len() >= MAX_OCCLUDERS {
                 break;
             }
-            if !overlaps(w.rect, m) {
+            // A dragged window hides both where it was scanned and where it
+            // is about to be: snow never shows over it, whichever is late.
+            let ahead = self.drawn_rect(w.id, w.rect, now);
+            let wr = union(w.rect, ahead);
+            if !overlaps(wr, m) {
                 continue;
             }
-            let (x, y) = local(w.rect.x, w.rect.y);
-            c.occ[occ.len()] = [
-                x,
-                y,
-                w.rect.width as f32 / scale,
-                w.rect.height as f32 / scale,
-            ];
+            let (x, y) = local(wr.x, wr.y);
+            c.occ[occ.len()] = [x, y, wr.width as f32 / scale, wr.height as f32 / scale];
             occ.push(w.id);
         }
         let mut n = 0;
@@ -558,17 +604,18 @@ impl App {
                 break;
             }
             let top = l.pile.top();
+            let lr = self.drawn_rect(l.id, l.rect, now);
             let band = Rect {
-                x: l.rect.x,
-                y: l.rect.y - (top * scale).ceil() as i32,
-                width: l.rect.width,
+                x: lr.x,
+                y: lr.y - (top * scale).ceil() as i32,
+                width: lr.width,
                 height: (top * scale).ceil() as i32,
             };
             if l.parked || top <= 0.0 || !overlaps(band, m) {
                 continue;
             }
-            let (x, y) = local(l.rect.x, l.rect.y);
-            c.rect[n] = [x, y, l.rect.width as f32 / scale, top];
+            let (x, y) = local(lr.x, lr.y);
+            c.rect[n] = [x, y, lr.width as f32 / scale, top];
             let above = occ.iter().position(|&id| id == l.id).unwrap_or(occ.len());
             c.info[n] = [l.pile.blend_start(), above as f32, 0.0, 0.0];
             c.set_heights(n, l.pile.target(), l.pile.prev());
@@ -621,7 +668,7 @@ impl App {
 
         self.refresh_ledges();
         if self.overlays[i].ledge_version != self.ledge_version {
-            let (data, occ) = self.ledge_constants(&self.overlays[i]);
+            let (data, occ) = self.ledge_constants(&self.overlays[i], now);
             self.gpu
                 .upload_ledges(&self.overlays[i].ledge_buffer, &data);
             self.overlays[i].ledge_version = self.ledge_version;
@@ -661,7 +708,13 @@ impl App {
             constants.haze_size = self.drift.haze_size();
             constants.pile_geom[2] = pile.blend_start();
         }
-        let result = o.render(&self.gpu, &constants, self.settings.frame_divisor);
+        // Full rate while a window is dragged: the snow on and under it keeps up.
+        let divisor = if self.drag.is_some() {
+            1
+        } else {
+            self.settings.frame_divisor
+        };
+        let result = o.render(&self.gpu, &constants, divisor);
 
         if self.stats_on {
             let work = t0.elapsed().as_secs_f64() * 1e6;
@@ -738,6 +791,7 @@ impl App {
                 self.falls.clear();
             }
             self.ledges.set_params(s.pile.window_params());
+            self.ledges.set_follow(!s.pile.window_crumble);
             self.ledge_version += 1;
         }
         if s.wind != old.wind {
@@ -848,6 +902,16 @@ fn rect(r: RECT) -> Rect {
         y: r.top,
         width: r.right - r.left,
         height: r.bottom - r.top,
+    }
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect {
+        x,
+        y,
+        width: a.right().max(b.right()) - x,
+        height: a.bottom().max(b.bottom()) - y,
     }
 }
 
