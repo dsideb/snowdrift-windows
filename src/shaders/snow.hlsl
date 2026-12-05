@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Falling snow, drawn procedurally: no textures, no per-flake data.
-// Port of the flake part of snowdrift-gnome's src/shaders/snow.frag.glsl;
-// keep the two in step. Shader model 4.0 (feature level 10_0 and up).
+// Port of the flake and bottom-pile parts of snowdrift-gnome's
+// src/shaders/snow.frag.glsl; keep the two in step. Shader model 4.0
+// (feature level 10_0 and up).
 //
 // The app prepends #defines from src/core/snowfield.rs (XS_CELL_PERIOD,
-// XS_TIME_PERIOD, XS_RADIUS, XS_WOBBLE, XS_WOBBLE_TURNS_MIN/MAX) and XS_REACH
-// (0 = own cell only, 1 = the 2x2 cells nearest the pixel).
+// XS_TIME_PERIOD, XS_RADIUS, XS_WOBBLE, XS_WOBBLE_TURNS_MIN/MAX), XS_REACH
+// (0 = own cell only, 1 = the 2x2 cells nearest the pixel) and, from
+// src/core/heightmap.rs, XS_PILE_SAMPLES, XS_PILE_VECS (samples / 4) and
+// XS_PILE_STEP_SECONDS.
+//
+// The same pass draws the snow pile at the bottom of the monitor (heights
+// from src/core/heightmap.rs in a second constant buffer, uploaded only when
+// the pile changed): flakes disappear where they reach the pile, and the pile
+// costs no extra draw.
 //
 // Up to four depth layers. Each layer is a grid of square cells with at most
 // one flake per cell; a pixel only looks at nearby cells, so the cost does not
@@ -22,8 +30,20 @@ cbuffer Snow : register(b0) {
   float3 u_color;  // flake colour, not premultiplied
   float u_time;    // seconds, wrapped at XS_TIME_PERIOD
   float2 u_origin; // this monitor's top-left in logical px (keeps the pattern continuous across monitors)
-  float u_scale;   // physical px per logical px (monitor DPI / 96)
+  float u_scale;   // render px per logical px (monitor DPI / 96 x render scale)
   float u_pad;
+  float4 u_pile_geom; // x: ground, logical px above the monitor's bottom edge (taskbar);
+                      // y: tallest sample + 1 px, 0 = no pile;
+                      // z: u_time when the last pile step arrived (< 0: no blend). The shader
+                      // blends u_pile_prev to u_pile over XS_PILE_STEP_SECONDS from then, so
+                      // steps do not jump, with no upload per frame
+  float2 u_res;    // monitor size, logical px
+  float2 u_pad2;
+};
+
+cbuffer Pile : register(b1) {
+  float4 u_pile[XS_PILE_VECS];      // pile heights, logical px, 4 samples per float4, left to right
+  float4 u_pile_prev[XS_PILE_VECS]; // the heights shown before the last pile step
 };
 
 #define XS_TAU 6.28318530718
@@ -92,14 +112,52 @@ float xs_layer(float2 px, float cell, float prob, float2 off, float seed) {
   return cover;
 }
 
+// Pile height sample i (0 .. XS_PILE_SAMPLES - 1), blended from the previous step.
+float xs_pile_sample(float i) {
+  float v = floor(i * 0.25);
+  float4 pick = float4(i - v * 4.0 == float4(0.0, 1.0, 2.0, 3.0));
+  int k = (int)v;
+  float elapsed = u_time - u_pile_geom.z;
+  elapsed += elapsed < 0.0 ? XS_TIME_PERIOD : 0.0; // u_time wrapped since
+  float t = u_pile_geom.z < 0.0 ? 1.0 : saturate(elapsed / XS_PILE_STEP_SECONDS);
+  return dot(lerp(u_pile_prev[k], u_pile[k], t), pick);
+}
+
+// Pile height at x logical px from the monitor's left edge, linearly interpolated.
+float xs_pile_height(float x) {
+  float s = saturate(x / u_res.x) * (XS_PILE_SAMPLES - 1.0);
+  float i0 = min(floor(s), XS_PILE_SAMPLES - 2.0);
+  return lerp(xs_pile_sample(i0), xs_pile_sample(i0 + 1.0), s - i0);
+}
+
 // Premultiplied output; the swap chain is composed with premultiplied alpha.
 float4 ps_main(float4 pos : SV_Position) : SV_Target {
-  float2 px = u_origin + pos.xy / u_scale;
+  float2 local = pos.xy / u_scale; // logical px within the monitor
+  float2 px = u_origin + local;
   float clear = 1.0;
   clear *= 1.0 - u_alpha.x * xs_layer(px, u_cell.x, u_prob.x, float2(u_offx.x, u_offy.x), 11.0);
   clear *= 1.0 - u_alpha.y * xs_layer(px, u_cell.y, u_prob.y, float2(u_offx.y, u_offy.y), 37.0);
   clear *= 1.0 - u_alpha.z * xs_layer(px, u_cell.z, u_prob.z, float2(u_offx.z, u_offy.z), 71.0);
   clear *= 1.0 - u_alpha.w * xs_layer(px, u_cell.w, u_prob.w, float2(u_offx.w, u_offy.w), 113.0);
   float a = 1.0 - clear;
-  return float4(u_color * a, a);
+
+  // Pile: only near the bottom, so most pixels skip the lookups.
+  float pa = 0.0;
+  float3 pc = float3(0.0, 0.0, 0.0);
+  float up = u_res.y - u_pile_geom.x - local.y; // px above the ground
+  if (up >= 0.0 && up < u_pile_geom.y) {
+    float h = xs_pile_height(local.x);
+    // px below the surface, measured across the slope (not straight down) so
+    // steep faces get the same 1 px soft edge as flat ones
+    float slope = xs_pile_height(local.x + 1.0) - h;
+    float depth = (h - up) * rsqrt(1.0 + slope * slope);
+    pa = smoothstep(-0.5, 0.5, depth);
+    // Bluish white in the body, a lit band just under the surface.
+    float lit = 1.0 - smoothstep(1.0, 7.0, depth);
+    pc = lerp(float3(0.87, 0.91, 0.97), float3(1.0, 1.0, 1.0), 0.85 * lit);
+  }
+
+  // Flakes end where they reach the pile.
+  float fa = a * (1.0 - pa);
+  return float4(u_color * fa + pc * pa, fa + pa);
 }

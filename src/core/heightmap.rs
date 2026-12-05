@@ -36,7 +36,12 @@ pub struct PileParams {
 
 impl Default for PileParams {
     fn default() -> Self {
-        Self { max_depth: 48.0, melt_rate: 1.0, growth: 1.0, erosion: 1.0 }
+        Self {
+            max_depth: 48.0,
+            melt_rate: 1.0,
+            growth: 1.0,
+            erosion: 1.0,
+        }
     }
 }
 
@@ -94,7 +99,10 @@ pub fn sanitize_pile(p: PileParams) -> PileParams {
 /// flake area. The flake radius scales with the cell, so the cell cancels out.
 pub fn snowfall_rate(layers: &[Layer]) -> f64 {
     let r = 0.8 * RADIUS;
-    let flux: f64 = layers.iter().map(|l| l.probability * l.fall * std::f64::consts::PI * r * r).sum();
+    let flux: f64 = layers
+        .iter()
+        .map(|l| l.probability * l.fall * std::f64::consts::PI * r * r)
+        .sum();
     flux * PACKING
 }
 
@@ -115,7 +123,10 @@ impl Heightmap {
     pub fn new(width: f64, params: PileParams, mut rng: Rng, samples: usize, edges: Edges) -> Self {
         let count = samples.max(2);
         let spacing = width.max(1.0) / (count - 1) as f64;
-        let phases: Vec<f64> = DUNE_WAVELENGTHS.iter().map(|_| rng.next_f64() * std::f64::consts::TAU).collect();
+        let phases: Vec<f64> = DUNE_WAVELENGTHS
+            .iter()
+            .map(|_| rng.next_f64() * std::f64::consts::TAU)
+            .collect();
         let mut dune = vec![0f32; count];
         let mut peak = 0f64;
         for (i, d) in dune.iter_mut().enumerate() {
@@ -184,7 +195,11 @@ impl Heightmap {
         }
         let max = self.params.max_depth as f32;
         for (h, v) in self.heights.iter_mut().zip(values) {
-            *h = if v.is_finite() { v.clamp(0.0, max) } else { 0.0 };
+            *h = if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                0.0
+            };
         }
         true
     }
@@ -199,7 +214,12 @@ impl Heightmap {
             return;
         }
         let n = self.count();
-        let PileParams { max_depth, melt_rate, growth, .. } = self.params;
+        let PileParams {
+            max_depth,
+            melt_rate,
+            growth,
+            ..
+        } = self.params;
 
         // 1. Deposit, tapering to zero at the capacity.
         let amount = rate.max(0.0) * growth * dt;
@@ -252,7 +272,11 @@ impl Heightmap {
 
     /// Largest change of any sample since `mark_drawn()`, px.
     pub fn max_change(&self) -> f32 {
-        self.heights.iter().zip(&self.drawn).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+        self.heights
+            .iter()
+            .zip(&self.drawn)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
     }
 
     pub fn mark_drawn(&mut self) {
@@ -298,7 +322,11 @@ impl Heightmap {
                 v += d;
                 carry -= d;
             } else {
-                let rise = if k > 0 { (here - upwind) / spacing } else { 0.0 };
+                let rise = if k > 0 {
+                    (here - upwind) / spacing
+                } else {
+                    0.0
+                };
                 let exposure = (1.0 + 2.0 * rise).clamp(0.3, 2.5);
                 let edge = if self.edges == Edges::Walls && k < UPWIND_RAMP {
                     (k + 1) as f64 / (UPWIND_RAMP + 1) as f64
@@ -402,7 +430,10 @@ mod tests {
     }
 
     fn steepest(m: &Heightmap) -> f64 {
-        m.heights().windows(2).map(|w| f64::from((w[0] - w[1]).abs()) / m.spacing).fold(0.0, f64::max)
+        m.heights()
+            .windows(2)
+            .map(|w| f64::from((w[0] - w[1]).abs()) / m.spacing)
+            .fold(0.0, f64::max)
     }
 
     fn map(width: f64, p: PileParams, seed: u32) -> Heightmap {
@@ -420,7 +451,10 @@ mod tests {
     fn default_snow_grows_a_few_px_a_minute() {
         let rate = snowfall_rate(&build_layers(SnowParams::default()));
         assert!(rate * 60.0 > 4.0 && rate * 60.0 < 8.0, "{}", rate * 60.0);
-        let heavy = snowfall_rate(&build_layers(SnowParams { density: 1.0, ..Default::default() }));
+        let heavy = snowfall_rate(&build_layers(SnowParams {
+            density: 1.0,
+            ..Default::default()
+        }));
         assert!((heavy - 2.0 * rate).abs() < 1e-9);
     }
 
@@ -450,7 +484,11 @@ mod tests {
 
     #[test]
     fn wind_piles_snow_downwind_without_creating_snow() {
-        let p = PileParams { max_depth: 400.0, melt_rate: 0.0, ..Default::default() };
+        let p = PileParams {
+            max_depth: 400.0,
+            melt_rate: 0.0,
+            ..Default::default()
+        };
         let mut still = map(900.0, p, 3);
         let mut windy = map(900.0, p, 3);
         run(&mut still, 300.0, 0.1, 0.0);
@@ -468,7 +506,14 @@ mod tests {
 
     #[test]
     fn melts_when_snow_stops() {
-        let mut m = map(600.0, PileParams { melt_rate: 6.0, ..Default::default() }, 4);
+        let mut m = map(
+            600.0,
+            PileParams {
+                melt_rate: 6.0,
+                ..Default::default()
+            },
+            4,
+        );
         run(&mut m, 120.0, 0.2, 0.0);
         assert!(m.peak() > 5.0);
         run(&mut m, 1200.0, 0.0, 0.0);
@@ -477,7 +522,10 @@ mod tests {
 
     #[test]
     fn open_ends_lose_snow_in_wind() {
-        let p = PileParams { melt_rate: 0.0, ..Default::default() };
+        let p = PileParams {
+            melt_rate: 0.0,
+            ..Default::default()
+        };
         let mut m = Heightmap::new(400.0, p, Rng::new(6), 64, Edges::Open);
         run(&mut m, 120.0, 0.2, 0.0);
         let before = m.total();

@@ -11,8 +11,8 @@ use std::sync::Once;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, S_OK, WPARAM};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT, D3D11_QUERY_DESC,
-    D3D11_QUERY_TIMESTAMP, D3D11_QUERY_TIMESTAMP_DISJOINT, ID3D11Query, ID3D11RenderTargetView,
-    ID3D11Texture2D,
+    D3D11_QUERY_TIMESTAMP, D3D11_QUERY_TIMESTAMP_DISJOINT, ID3D11Buffer, ID3D11Query,
+    ID3D11RenderTargetView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::DirectComposition::{
     DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR, IDCompositionTarget, IDCompositionVisual,
@@ -44,6 +44,8 @@ pub struct Monitor {
     pub handle: HMONITOR,
     /// Physical px, virtual-screen coordinates.
     pub rect: RECT,
+    /// The part not covered by taskbars and app bars, same coordinates.
+    pub work: RECT,
     /// Physical px per logical px (DPI / 96).
     pub scale: f32,
 }
@@ -70,6 +72,26 @@ pub struct Overlay {
     timing: Vec<Timing>,
     timing_next: usize,
     pub visible: bool,
+    /// This monitor's pile heights (cbuffer Pile).
+    pub pile_buffer: ID3D11Buffer,
+}
+
+impl Monitor {
+    /// Logical px between the monitor's bottom edge and its work area's
+    /// (a taskbar at the bottom), at most half the monitor: the pile rests on it.
+    pub fn ground(&self) -> f32 {
+        let gap = (self.rect.bottom - self.work.bottom).max(0) as f32;
+        (gap / self.scale).min(self.logical_size().1 / 2.0)
+    }
+
+    /// Width and height, logical px.
+    pub fn logical_size(&self) -> (f32, f32) {
+        let r = self.rect;
+        (
+            (r.right - r.left) as f32 / self.scale,
+            (r.bottom - r.top) as f32 / self.scale,
+        )
+    }
 }
 
 impl Overlay {
@@ -176,6 +198,7 @@ impl Overlay {
                 timing,
                 timing_next: 0,
                 visible: true,
+                pile_buffer: gpu.create_pile_buffer()?,
             })
         }
     }
@@ -208,7 +231,13 @@ impl Overlay {
                 gpu.context.Begin(&t.disjoint);
                 gpu.context.End(&t.start);
             }
-            gpu.draw(&self.target_view, self.width, self.height, constants)?;
+            gpu.draw(
+                &self.target_view,
+                self.width,
+                self.height,
+                constants,
+                &self.pile_buffer,
+            )?;
             if let Some(t) = self.timing.get_mut(slot) {
                 gpu.context.End(&t.end);
                 gpu.context.End(&t.disjoint);
