@@ -1,5 +1,5 @@
-//! The settings window: plain Win32 controls in three groups (Snow, Wind,
-//! Behaviour). Every change applies at once and is saved; there is no OK or
+//! The settings window: plain Win32 controls in four groups (Snow, Wind,
+//! Snow piles, Behaviour). Every change applies at once and is saved; there is no OK or
 //! Apply. One window at a time; opening it again brings it to the front.
 //!
 //! Layout is in 96-DPI units, scaled to the window's monitor, and rebuilt when
@@ -66,6 +66,7 @@ struct Slider {
 const ID_WIND: i32 = 200;
 const ID_BATTERY: i32 = 201;
 const ID_AUTOSTART: i32 = 202;
+const ID_PILE: i32 = 203;
 const ID_RATE: i32 = 300;
 const ID_QUALITY: i32 = 301;
 const ID_RESET: i32 = 400;
@@ -150,6 +151,45 @@ const WIND_SLIDERS: [Slider; 2] = [
     },
 ];
 
+const PILE_SLIDERS: [Slider; 4] = [
+    Slider {
+        id: 120,
+        label: "Deepest snow",
+        min: 4,
+        max: 200,
+        get: |s| s.pile.params.max_depth.round() as i32,
+        set: |s, v| s.pile.params.max_depth = f64::from(v),
+        show: |v| format!("{v} px"),
+    },
+    Slider {
+        id: 121,
+        label: "Pile growth",
+        min: 0,
+        max: 20,
+        get: |s| s.pile.params.growth.round() as i32,
+        set: |s, v| s.pile.params.growth = f64::from(v),
+        show: |v| format!("{v}×"),
+    },
+    Slider {
+        id: 122,
+        label: "Melting",
+        min: 0,
+        max: 20,
+        get: |s| s.pile.params.melt_rate.round() as i32,
+        set: |s, v| s.pile.params.melt_rate = f64::from(v),
+        show: |v| format!("{v} px/min"),
+    },
+    Slider {
+        id: 123,
+        label: "Wind erosion",
+        min: 0,
+        max: 10,
+        get: |s| s.pile.params.erosion.round() as i32,
+        set: |s, v| s.pile.params.erosion = f64::from(v),
+        show: |v| format!("{v}×"),
+    },
+];
+
 const RATES: [&str; MAX_DIVISOR as usize] = [
     "Every screen refresh",
     "Half the refresh rate (default)",
@@ -169,7 +209,10 @@ thread_local! {
 }
 
 fn all_sliders() -> impl Iterator<Item = &'static Slider> {
-    SNOW_SLIDERS.iter().chain(WIND_SLIDERS.iter())
+    SNOW_SLIDERS
+        .iter()
+        .chain(WIND_SLIDERS.iter())
+        .chain(PILE_SLIDERS.iter())
 }
 
 /// Opens the window, or brings it to the front if it is open.
@@ -283,6 +326,16 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
         b.group("Wind", ROW + WIND_SLIDERS.len() as i32 * ROW, |b| {
             b.check(ID_WIND, "Wind", s.wind.enabled);
             for sl in &WIND_SLIDERS {
+                b.slider(sl, &s);
+            }
+        });
+        b.group("Snow piles", ROW + PILE_SLIDERS.len() as i32 * ROW, |b| {
+            b.check(
+                ID_PILE,
+                "Snow piles up at the bottom of the screen",
+                s.pile.bottom,
+            );
+            for sl in &PILE_SLIDERS {
                 b.slider(sl, &s);
             }
         });
@@ -556,6 +609,12 @@ fn refresh(hwnd: HWND) {
             None,
         );
         SendMessageW(
+            item(hwnd, ID_PILE),
+            BM_SETCHECK,
+            Some(WPARAM(s.pile.bottom as usize)),
+            None,
+        );
+        SendMessageW(
             item(hwnd, ID_BATTERY),
             BM_SETCHECK,
             Some(WPARAM(s.pause_on_battery as usize)),
@@ -570,11 +629,15 @@ fn refresh(hwnd: HWND) {
     sync_enabled(hwnd, &s);
 }
 
-/// Wind rows grey out while the wind is off.
+/// Wind and pile rows grey out while the wind or the piles are off.
 fn sync_enabled(hwnd: HWND, s: &Settings) {
-    for sl in &WIND_SLIDERS {
+    let rows = WIND_SLIDERS
+        .iter()
+        .map(|sl| (sl, s.wind.enabled))
+        .chain(PILE_SLIDERS.iter().map(|sl| (sl, s.pile.bottom)));
+    for (sl, on) in rows {
         unsafe {
-            let _ = EnableWindow(item(hwnd, sl.id), s.wind.enabled);
+            let _ = EnableWindow(item(hwnd, sl.id), on);
         }
     }
 }
@@ -611,6 +674,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     (ID_WIND, BN_CLICKED) => {
                         let on = checked(hwnd, ID_WIND);
                         store::update(|s| s.wind.enabled = on);
+                        sync_enabled(hwnd, &store::current());
+                    }
+                    (ID_PILE, BN_CLICKED) => {
+                        let on = checked(hwnd, ID_PILE);
+                        store::update(|s| s.pile.bottom = on);
                         sync_enabled(hwnd, &store::current());
                     }
                     (ID_BATTERY, BN_CLICKED) => {

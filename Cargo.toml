@@ -32,6 +32,9 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+[target.'cfg(windows)'.dependencies]
+windows-numerics = "0.101"
+
 [profile.release]
 lto = true
 codegen-units = 1

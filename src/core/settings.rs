@@ -5,6 +5,7 @@
 //! keep their defaults, and everything is clamped to its range. So a file from
 //! an older or newer version, or one edited by hand, always loads.
 
+use super::heightmap::{PileParams, sanitize_pile};
 use super::snowfield::{MAX_LAYERS, Quality, SnowParams, sanitize};
 use super::wind::{MAX_RANDOMNESS, WindParams};
 
@@ -12,6 +13,7 @@ use super::wind::{MAX_RANDOMNESS, WindParams};
 pub struct Settings {
     pub snow: SnowParams,
     pub wind: WindParams,
+    pub pile: PileSettings,
     /// Draw every Nth refresh: 1 = refresh rate, 2 = half (default), up to MAX_DIVISOR.
     pub frame_divisor: u32,
     /// Hide the snow while running on battery.
@@ -22,11 +24,34 @@ pub struct Settings {
 
 pub const MAX_DIVISOR: u32 = 4;
 
+/// Snow piling up along the bottom of each monitor (on top of the taskbar).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PileSettings {
+    pub bottom: bool,
+    pub params: PileParams,
+}
+
+impl Default for PileSettings {
+    /// The GNOME extension's defaults (its schema, not heightmap.ts).
+    fn default() -> Self {
+        Self {
+            bottom: true,
+            params: PileParams {
+                max_depth: 48.0,
+                melt_rate: 1.0,
+                growth: 4.0,
+                erosion: 2.0,
+            },
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             snow: SnowParams::default(),
             wind: WindParams::default(),
+            pile: PileSettings::default(),
             frame_divisor: 2,
             pause_on_battery: true,
             paused: false,
@@ -61,6 +86,7 @@ impl Settings {
         w.gusts_per_minute = clamp(w.gusts_per_minute, range::GUSTS, d.wind.gusts_per_minute);
         w.gust_seconds = clamp(w.gust_seconds, (0.5, 20.0), d.wind.gust_seconds);
         w.randomness = clamp(w.randomness, (0.0, MAX_RANDOMNESS), d.wind.randomness);
+        self.pile.params = sanitize_pile(self.pile.params);
         self.frame_divisor = self.frame_divisor.clamp(1, MAX_DIVISOR);
         self
     }
@@ -68,6 +94,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let s = &self.snow;
         let w = &self.wind;
+        let p = &self.pile;
         let quality = match s.quality {
             Quality::Smooth => "smooth",
             Quality::Fast => "fast",
@@ -85,6 +112,11 @@ impl Settings {
              gusts-per-minute = {}\n\
              gust-seconds = {}\n\
              wind-randomness = {}\n\
+             pile-bottom = {}\n\
+             pile-max-depth = {}\n\
+             pile-melt-rate = {}\n\
+             pile-growth = {}\n\
+             pile-erosion = {}\n\
              frame-divisor = {}\n\
              pause-on-battery = {}\n\
              paused = {}\n",
@@ -98,6 +130,11 @@ impl Settings {
             w.gusts_per_minute,
             w.gust_seconds,
             w.randomness,
+            p.bottom,
+            p.params.max_depth,
+            p.params.melt_rate,
+            p.params.growth,
+            p.params.erosion,
             self.frame_divisor,
             self.pause_on_battery,
             self.paused,
@@ -140,6 +177,11 @@ impl Settings {
                 "gusts-per-minute" => set(&mut o.wind.gusts_per_minute, num(value)),
                 "gust-seconds" => set(&mut o.wind.gust_seconds, num(value)),
                 "wind-randomness" => set(&mut o.wind.randomness, num(value)),
+                "pile-bottom" => set(&mut o.pile.bottom, flag(value)),
+                "pile-max-depth" => set(&mut o.pile.params.max_depth, num(value)),
+                "pile-melt-rate" => set(&mut o.pile.params.melt_rate, num(value)),
+                "pile-growth" => set(&mut o.pile.params.growth, num(value)),
+                "pile-erosion" => set(&mut o.pile.params.erosion, num(value)),
                 "frame-divisor" => set(&mut o.frame_divisor, value.parse::<u32>().ok()),
                 "pause-on-battery" => set(&mut o.pause_on_battery, flag(value)),
                 "paused" => set(&mut o.paused, flag(value)),
@@ -171,6 +213,11 @@ mod tests {
         s.wind.enabled = false;
         s.wind.strength = 120.0;
         s.frame_divisor = 1;
+        s.pile.bottom = false;
+        s.pile.params.max_depth = 120.0;
+        s.pile.params.melt_rate = 0.5;
+        s.pile.params.growth = 10.0;
+        s.pile.params.erosion = 0.0;
         s.pause_on_battery = false;
         s.paused = true;
         assert_eq!(Settings::from_text(&s.to_text()), s);
@@ -201,6 +248,13 @@ mod tests {
         assert_eq!(s.snow.layers, 4);
         assert_eq!(s.frame_divisor, 1);
         assert_eq!(s.wind.strength, 0.0);
+        let p =
+            Settings::from_text("pile-max-depth = 1000\npile-growth = -1\npile-melt-rate = nan\n")
+                .pile
+                .params;
+        assert_eq!(p.max_depth, 400.0);
+        assert_eq!(p.growth, 0.0);
+        assert_eq!(p.melt_rate, PileSettings::default().params.melt_rate);
     }
 
     #[test]

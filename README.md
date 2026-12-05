@@ -10,8 +10,10 @@ Status: MVP. Snow with wind on every monitor, drawn on the GPU in a
 click-through overlay. A tray icon (click it for the settings, right-click for
 Pause snow and Quit), a settings window whose changes apply at once, start with
 Windows, and an installer. The snow pauses on a monitor where a fullscreen
-window is in front, and everywhere on battery (can be switched off). See
-[docs/PLAN.md](docs/PLAN.md) and [docs/m1-snow.md](docs/m1-snow.md).
+window is in front, and everywhere on battery (can be switched off). Snow
+piles up along the bottom of each monitor, on top of the taskbar, and the wind
+reshapes it. See [docs/PLAN.md](docs/PLAN.md), [docs/m1-snow.md](docs/m1-snow.md)
+and [docs/m4-bottom-pile.md](docs/m4-bottom-pile.md).
 
 ## Install
 
@@ -31,6 +33,7 @@ snowdrift.exe --stats                 # frame, CPU and GPU stats every 10 s in t
 snowdrift.exe --divisor 1             # draw every refresh (default 2: half the refresh rate)
 snowdrift.exe --quality fast          # 1 cell per pixel per layer instead of 2x2
 snowdrift.exe --layers 2 --density 0.8 --wind 120 --gusts 6
+snowdrift.exe --pile-growth 50        # piles grow fast (to see them); --no-pile: none
 ```
 
 ## Develop

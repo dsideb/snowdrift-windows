@@ -4,6 +4,7 @@
 
 use std::ffi::c_void;
 
+use snowdrift::core::heightmap::{PILE_SAMPLES, PILE_STEP_SECONDS};
 use snowdrift::core::snowfield::{
     CELL_PERIOD, Quality, RADIUS, TIME_PERIOD, Uniforms, WOBBLE, WOBBLE_TURNS_MAX, WOBBLE_TURNS_MIN,
 };
@@ -17,9 +18,9 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_SDK_VERSION, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11Buffer,
-    ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
-    ID3D11VertexShader,
+    D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
+    D3D11_VIEWPORT, D3D11CreateDevice, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIFactory2};
@@ -41,6 +42,12 @@ pub struct SnowConstants {
     pub origin: [f32; 2],
     pub scale: f32,
     pub _pad: f32,
+    /// Ground (logical px above the bottom edge), pile top + 1 px (0 = none),
+    /// blend start (shader time, < 0 = none), unused.
+    pub pile_geom: [f32; 4],
+    /// Monitor size, logical px.
+    pub res: [f32; 2],
+    pub _pad2: [f32; 2],
 }
 
 impl SnowConstants {
@@ -56,11 +63,23 @@ impl SnowConstants {
             origin,
             scale,
             _pad: 0.0,
+            pile_geom: [0.0, 0.0, -1.0, 0.0],
+            res: [1.0, 1.0],
+            _pad2: [0.0; 2],
         }
     }
 }
 
-const _: () = assert!(size_of::<SnowConstants>() == 7 * 16);
+const _: () = assert!(size_of::<SnowConstants>() == 9 * 16);
+
+/// `cbuffer Pile` in snow.hlsl: the heights the shader blends to, then from.
+#[repr(C)]
+pub struct PileConstants {
+    pub target: [f32; PILE_SAMPLES],
+    pub prev: [f32; PILE_SAMPLES],
+}
+
+const _: () = assert!(PILE_SAMPLES % 4 == 0 && size_of::<PileConstants>() <= 65536);
 
 pub struct Gpu {
     pub device: ID3D11Device,
@@ -144,13 +163,57 @@ impl Gpu {
         Ok(())
     }
 
-    /// Draws the snow into `target` (width × height physical px).
+    /// A constant buffer for one monitor's pile heights (zero: no snow).
+    pub fn create_pile_buffer(&self) -> Result<ID3D11Buffer> {
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: size_of::<PileConstants>() as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
+        let zeros = vec![0u8; size_of::<PileConstants>()];
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: zeros.as_ptr() as *const c_void,
+            ..Default::default()
+        };
+        let mut buffer = None;
+        unsafe {
+            self.device
+                .CreateBuffer(&desc, Some(&init), Some(&mut buffer))?;
+        }
+        Ok(buffer.expect("no pile buffer"))
+    }
+
+    /// Replaces a pile buffer's heights (only when the pile changed: a few
+    /// times a minute at most).
+    pub fn upload_pile(&self, buffer: &ID3D11Buffer, target: &[f32], prev: &[f32]) {
+        let mut data = PileConstants {
+            target: [0.0; PILE_SAMPLES],
+            prev: [0.0; PILE_SAMPLES],
+        };
+        let n = PILE_SAMPLES.min(target.len()).min(prev.len());
+        data.target[..n].copy_from_slice(&target[..n]);
+        data.prev[..n].copy_from_slice(&prev[..n]);
+        unsafe {
+            self.context.UpdateSubresource(
+                buffer,
+                0,
+                None,
+                &data as *const PileConstants as *const c_void,
+                0,
+                0,
+            );
+        }
+    }
+
+    /// Draws the snow and the pile into `target` (width × height render px).
     pub fn draw(
         &self,
         target: &ID3D11RenderTargetView,
         width: u32,
         height: u32,
         constants: &SnowConstants,
+        pile: &ID3D11Buffer,
     ) -> Result<()> {
         unsafe {
             let ctx = &self.context;
@@ -182,7 +245,7 @@ impl Gpu {
             ctx.IASetInputLayout(None);
             ctx.VSSetShader(&self.vs, None);
             ctx.PSSetShader(&self.ps, None);
-            ctx.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone()), Some(pile.clone())]));
             // The shader writes every pixel (premultiplied, transparent where
             // there is no flake), so no clear and no blending are needed.
             ctx.Draw(3, 0);
@@ -197,6 +260,8 @@ fn shader_source(quality: Quality) -> String {
         Quality::Smooth => 1,
         Quality::Fast => 0,
     };
+    let pile_samples = PILE_SAMPLES as f64;
+    let pile_vecs = PILE_SAMPLES / 4;
     format!(
         "#define XS_CELL_PERIOD {CELL_PERIOD:.1}\n\
          #define XS_TIME_PERIOD {TIME_PERIOD:.1}\n\
@@ -205,6 +270,9 @@ fn shader_source(quality: Quality) -> String {
          #define XS_WOBBLE_TURNS_MIN {WOBBLE_TURNS_MIN:.1}\n\
          #define XS_WOBBLE_TURNS_MAX {WOBBLE_TURNS_MAX:.1}\n\
          #define XS_REACH {reach}\n\
+         #define XS_PILE_SAMPLES {pile_samples:.1}\n\
+         #define XS_PILE_VECS {pile_vecs}\n\
+         #define XS_PILE_STEP_SECONDS {PILE_STEP_SECONDS:.1}\n\
          #line 1 \"snow.hlsl\"\n{SHADER_SOURCE}"
     )
 }

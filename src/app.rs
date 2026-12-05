@@ -8,7 +8,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use snowdrift::core::bottom_pile::BottomPile;
 use snowdrift::core::frame_stats::{FrameStats, format_summary};
+use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
 use snowdrift::core::rng::Rng;
 use snowdrift::core::settings::Settings;
 use snowdrift::core::snowfield::{Quality, SnowField, expected_flakes};
@@ -56,11 +58,15 @@ pub struct Options {
     pub write_icon: Option<std::path::PathBuf>,
     /// `--settings`: open the settings window at start.
     pub open_settings: bool,
+    /// `--render-scale X` (0.25..1): draw at X times the monitor resolution.
+    pub render_scale: f32,
+    /// `--empty`: draw no flakes (measures the cost of presenting alone).
+    pub empty: bool,
 }
 
 impl Options {
     /// `--stats --divisor N --quality smooth|fast --layers N --density X
-    ///  --wind X --gusts X --settings --write-icon PATH`
+    ///  --wind X --gusts X --pile-growth X --no-pile --settings --write-icon PATH`
     pub fn from_args(saved: Settings) -> Self {
         let mut o = Self {
             settings: saved,
@@ -68,6 +74,8 @@ impl Options {
             save: true,
             write_icon: None,
             open_settings: false,
+            render_scale: 1.0,
+            empty: false,
         };
         let s = &mut o.settings;
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -77,6 +85,16 @@ impl Options {
             match a.as_str() {
                 "--stats" => o.stats = true,
                 "--settings" => o.open_settings = true,
+                "--empty" => {
+                    o.empty = true;
+                    o.save = false;
+                }
+                "--render-scale" => {
+                    if let Some(v) = num() {
+                        o.render_scale = (v as f32).clamp(0.25, 1.0);
+                        o.save = false;
+                    }
+                }
                 "--write-icon" => o.write_icon = it.next().map(Into::into),
                 "--divisor" => {
                     if let Some(v) = num() {
@@ -109,6 +127,16 @@ impl Options {
                         o.save = false;
                     }
                 }
+                "--pile-growth" => {
+                    if let Some(v) = num() {
+                        s.pile.params.growth = v;
+                        o.save = false;
+                    }
+                }
+                "--no-pile" => {
+                    s.pile.bottom = false;
+                    o.save = false;
+                }
                 "--gusts" => {
                     if let Some(v) = num() {
                         s.wind.gusts_per_minute = v;
@@ -125,6 +153,8 @@ impl Options {
 
 pub struct App {
     settings: Settings,
+    render_scale: f32,
+    empty: bool,
     stats_on: bool,
     save: bool,
     /// When settings last changed and are not saved yet.
@@ -141,6 +171,15 @@ pub struct App {
     last_pause_check: Instant,
     last_stats: Instant,
     cpu_at_last_stats: u64,
+    seed: u32,
+    /// Each overlay's bottom pile (None: piles off).
+    piles: Vec<Option<BottomPile>>,
+    /// Snowfall under the current snow settings, px of pile height per second.
+    pile_rate: f64,
+    last_pile_step: Instant,
+    pile_steps: u32,
+    pile_uploads: u32,
+    pile_work_max_us: f64,
 }
 
 impl App {
@@ -154,6 +193,8 @@ impl App {
         let now = Instant::now();
         let mut app = Self {
             settings,
+            render_scale: options.render_scale,
+            empty: options.empty,
             stats_on: options.stats,
             save: options.save,
             unsaved_since: None,
@@ -169,13 +210,24 @@ impl App {
             last_pause_check: now,
             last_stats: now,
             cpu_at_last_stats: process_cpu_100ns(),
+            seed,
+            piles: Vec::new(),
+            pile_rate: 0.0,
+            last_pile_step: now,
+            pile_steps: 0,
+            pile_uploads: 0,
+            pile_work_max_us: 0.0,
         };
+        app.pile_rate = snowfall_rate(app.field.layers());
         app.build_overlays()?;
         Ok(app)
     }
 
     fn build_overlays(&mut self) -> Result<()> {
         self.overlays.clear();
+        // Piles carry over to a monitor of the same width at the same place
+        // in the list (a monitor change elsewhere, a GPU reset).
+        let mut old_piles = std::mem::take(&mut self.piles);
         for m in monitors() {
             let r = m.rect;
             crate::log(&format!(
@@ -192,8 +244,22 @@ impl App {
                     f64::from(r.bottom - r.top) / f64::from(m.scale),
                 )
             ));
-            self.overlays
-                .push(Overlay::new(&self.gpu, m, self.stats_on)?);
+            let i = self.overlays.len();
+            let width = f64::from(m.logical_size().0);
+            let pile = match old_piles.get_mut(i).and_then(Option::take) {
+                Some(mut p) if (p.width() - width).abs() < 0.5 => {
+                    p.mark_dirty();
+                    Some(p)
+                }
+                _ => self.new_pile(i, width),
+            };
+            self.piles.push(pile);
+            self.overlays.push(Overlay::new(
+                &self.gpu,
+                m,
+                self.stats_on,
+                self.render_scale,
+            )?);
         }
         self.stats = self
             .overlays
@@ -202,6 +268,49 @@ impl App {
             .collect();
         self.last_frame = vec![None; self.overlays.len()];
         Ok(())
+    }
+
+    fn new_pile(&self, index: usize, width: f64) -> Option<BottomPile> {
+        let p = self.settings.pile;
+        p.bottom.then(|| {
+            let seed = self
+                .seed
+                .wrapping_add(index as u32)
+                .wrapping_mul(0x9e37_79b9);
+            BottomPile::new(width, p.params, Rng::new(seed))
+        })
+    }
+
+    /// Applies the pile settings to every monitor.
+    fn apply_pile(&mut self) {
+        let p = self.settings.pile;
+        for i in 0..self.overlays.len() {
+            if !p.bottom {
+                self.piles[i] = None;
+            } else if let Some(pile) = &mut self.piles[i] {
+                pile.set_params(p.params);
+            } else {
+                let width = f64::from(self.overlays[i].monitor.logical_size().0);
+                self.piles[i] = self.new_pile(i, width);
+            }
+        }
+    }
+
+    /// Steps every visible monitor's pile (every PILE_STEP_SECONDS). Paused
+    /// monitors keep their pile as it is: no growth, no melting.
+    fn step_piles(&mut self) {
+        let t0 = Instant::now();
+        let time = self.field.uniforms().time;
+        let wind = self.wind.speed();
+        for (o, pile) in self.overlays.iter().zip(&mut self.piles) {
+            if let Some(pile) = pile
+                && o.visible
+            {
+                pile.step(PILE_STEP_SECONDS, self.pile_rate, wind, time);
+                self.pile_steps += 1;
+            }
+        }
+        self.pile_work_max_us = self.pile_work_max_us.max(t0.elapsed().as_secs_f64() * 1e6);
     }
 
     /// Rebuilds everything after a GPU reset or a monitor change.
@@ -245,12 +354,27 @@ impl App {
         let o = &mut self.overlays[i];
         let r = o.monitor.rect;
         let scale = o.monitor.scale;
-        let constants = SnowConstants::new(
+        let mut constants = SnowConstants::new(
             self.field.uniforms(),
             [1.0, 1.0, 1.0],
             [r.left as f32 / scale, r.top as f32 / scale],
-            scale,
+            scale * o.render_scale,
         );
+        if self.empty {
+            constants.cell = [0.0; 4];
+        }
+        let (w, h) = o.monitor.logical_size();
+        constants.res = [w, h];
+        constants.pile_geom[0] = o.monitor.ground();
+        if let Some(pile) = &mut self.piles[i] {
+            if pile.take_dirty() {
+                self.gpu
+                    .upload_pile(&o.pile_buffer, pile.target(), pile.prev());
+                self.pile_uploads += 1;
+            }
+            constants.pile_geom[1] = pile.top();
+            constants.pile_geom[2] = pile.blend_start();
+        }
         let result = o.render(&self.gpu, &constants, self.settings.frame_divisor);
 
         if self.stats_on {
@@ -293,6 +417,11 @@ impl App {
         if now.duration_since(self.last_pause_check) >= PAUSE_CHECK_PERIOD {
             self.last_pause_check = now;
             self.update_pause();
+            self.update_work_areas();
+        }
+        if now.duration_since(self.last_pile_step).as_secs_f64() >= PILE_STEP_SECONDS {
+            self.last_pile_step = now;
+            self.step_piles();
         }
         if self.stats_on && now.duration_since(self.last_stats) >= STATS_PERIOD {
             self.print_stats(now);
@@ -309,6 +438,10 @@ impl App {
         }
         if s.snow != old.snow {
             self.field.set_params(s.snow);
+            self.pile_rate = snowfall_rate(self.field.layers());
+        }
+        if s.pile != old.pile {
+            self.apply_pile();
         }
         if s.wind != old.wind {
             self.wind.set_params(s.wind);
@@ -369,6 +502,26 @@ impl App {
         }
     }
 
+    /// Follows the taskbar: the pile rests on top of it (moved, resized,
+    /// auto-hide switched on or off).
+    fn update_work_areas(&mut self) {
+        for o in &mut self.overlays {
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetMonitorInfoW(o.monitor.handle, &mut info).as_bool() }
+                && info.rcWork != o.monitor.work
+            {
+                o.monitor.work = info.rcWork;
+                crate::log(&format!(
+                    "work area changed, ground {:.0} px",
+                    o.monitor.ground()
+                ));
+            }
+        }
+    }
+
     fn print_stats(&mut self, now: Instant) {
         let wall = now.duration_since(self.last_stats).as_secs_f64();
         let cpu = process_cpu_100ns();
@@ -383,6 +536,26 @@ impl App {
         for (i, s) in self.stats.iter_mut().enumerate() {
             crate::log(&format_summary(&format!("  monitor {i}"), &s.summary()));
             s.reset();
+        }
+        if self.piles.iter().any(Option::is_some) {
+            let peaks: Vec<String> = self
+                .piles
+                .iter()
+                .map(|p| {
+                    p.as_ref()
+                        .map_or("off".into(), |p| format!("{:.1}", p.top()))
+                })
+                .collect();
+            crate::log(&format!(
+                "  piles: {} steps, {} uploads, step max {:.0} µs, top px [{}]",
+                self.pile_steps,
+                self.pile_uploads,
+                self.pile_work_max_us,
+                peaks.join(", ")
+            ));
+            self.pile_steps = 0;
+            self.pile_uploads = 0;
+            self.pile_work_max_us = 0.0;
         }
     }
 }
@@ -401,6 +574,7 @@ fn monitors() -> Vec<Monitor> {
                 list.push(Monitor {
                     handle: h,
                     rect: info.rcMonitor,
+                    work: info.rcWork,
                     scale: dx as f32 / 96.0,
                 });
             }

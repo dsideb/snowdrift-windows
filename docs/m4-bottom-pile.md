@@ -1,0 +1,91 @@
+# Step 4a: snow piles at the screen bottom
+
+Port of snowdrift-gnome's bottom pile (`src/core/heightmap.ts` and the pile
+part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
+
+## How it works
+
+- **Heightmap** (`src/core/heightmap.rs`): 256 height samples per monitor,
+  stepped every 2 s on the snow thread. Each step deposits snow (rate from the
+  current snow settings × growth, tapering at the depth limit, with a dune
+  pattern and jitter), lets the wind move loose surface snow downwind, erodes
+  crests and windward slopes above 45 px/s of wind into the lee, limits slopes
+  to about 35°, and melts. Unit-tested on Linux, same numbers as GNOME.
+- **Blending** (`src/core/bottom_pile.rs`): the GPU gets two rows of heights,
+  before and after the last step, and eases between them over the 2 s, so the
+  pile never jumps. It is uploaded only when some sample moved 0.5 px or more:
+  a few small uploads a minute, nothing per frame.
+- **Drawing** (`src/shaders/snow.hlsl`): the same full-screen pass that draws
+  the flakes draws the pile. Pixels above the tallest sample skip the pile
+  code, so it costs nothing outside a thin band at the bottom. Flakes end where
+  they reach the pile. Bluish-white body, a lit band under the surface, a 1 px
+  soft edge measured across the slope.
+- **Ground**: the pile rests on the taskbar (the monitor's work area), re-read
+  every 0.5 s, so moving the taskbar or switching auto-hide moves it. No
+  flakes are drawn over the taskbar either: they end at the ground (Nicolas,
+  2026-12-05: snow showed in the taskbar).
+- A paused monitor (fullscreen window, tray pause, battery) keeps its pile as
+  it is: no growth, no melting. Piles carry over a monitor change when the
+  monitor keeps its width; they start empty at each launch.
+
+## Settings
+
+New "Snow piles" group, saved under the GNOME key names:
+
+| Key | Default | Settings window range |
+|---|---|---|
+| `pile-bottom` | on | checkbox |
+| `pile-max-depth` | 48 px | 4–200 (file: 4–400) |
+| `pile-growth` | 4× | 0–20 (file: 0–50) |
+| `pile-melt-rate` | 1 px/min | 0–20 (file: 0–60) |
+| `pile-erosion` | 2× | 0–10 |
+
+`--stats` adds a line every 10 s: pile steps, uploads, the slowest step in µs
+and each monitor's pile height.
+
+## Not ported yet
+
+- Spindrift (the snow streaming off crests in strong wind), drawn on the GPU in
+  GNOME: next, as its own change.
+- Saving piles across restarts.
+
+## Checks
+
+- `cargo test --lib`: heightmap and blending tests (37 in all).
+- `cargo clippy --target x86_64-pc-windows-msvc --all-targets -D warnings`.
+
+## Results on the test PC (2026-12-05)
+
+GTX 1070 Ti, i7-4770K, two 1920x1200 monitors at 59 Hz, release build.
+
+**Pile test** (`--stats --pile-growth 50`, 75 s): the shader compiled, and a
+wavy pile formed along the bottom of both monitors, resting on the taskbar.
+It reached the 48 px cap within 10 s and held there. Each heightmap step took
+at most 92 µs on the CPU. Uploads fell from 10 to 3 per 10 s once the pile
+settled. Both monitors held 30 fps with no dropped frames (one in 75 s on one
+monitor).
+
+**Power** (`scripts/perf.ps1`, 30 s per phase, nvidia-smi):
+
+| Phase | Process CPU % of one core | GPU W | GPU MHz | GPU load % |
+|---|---|---|---|---|
+| idle (no snow) | 0 | 19.0 | 767 | 2 |
+| default (piles on) | 5.68 | 16.8 | 630 | 26 |
+| no pile | 4.95 | 17.3 | 634 | 26 |
+| empty (present only) | 4.53 | 15.8 | 630 | 17 |
+| fast | 4.27 | 16.2 | 634 | 18 |
+| divisor 3 | 3.44 | 16.5 | 630 | 19 |
+| divisor 4 | 2.19 | 15.9 | 630 | 15 |
+| render-scale 0.5 | 4.58 | 15.9 | 630 | 15 |
+| fast + scale 0.5 + /3 | 3.18 | 23.8 | 882 | 6 |
+
+Idle with nothing running, measured at the end: 12.7 W, 607 MHz.
+
+- The pile costs no measurable GPU power: default and no pile are within
+  noise of each other.
+- The GPU now stays at its low clock (630 MHz) while snow runs, about 4 W
+  above idle. The M1 finding (held at 1607 MHz, +25-30 W) did not repeat. It
+  was most likely caused by other GPU work on the PC at the time.
+- The cheaper settings save at most about 1 W, so the defaults stay as they
+  are. The first and last phases (19 W idle, 23.8 W at 882 MHz with 6% load)
+  look like the GPU clocking up for something else, not Snowdrift.
