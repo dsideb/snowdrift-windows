@@ -101,6 +101,11 @@ unsafe extern "system" fn on_event(
     if event == EVENT_OBJECT_LOCATIONCHANGE && unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
         return;
     }
+    if event == EVENT_OBJECT_LOCATIONCHANGE
+        && let Some(f) = frame(hwnd)
+    {
+        crate::ledge_window::owner_moved(hwnd, f);
+    }
     if event == EVENT_SYSTEM_MOVESIZESTART {
         GRABBED.store(hwnd.0 as usize as u64, Ordering::Relaxed);
     } else if event == EVENT_SYSTEM_MOVESIZEEND {
@@ -228,7 +233,7 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
 }
 
 /// The visible frame (without the invisible resize borders of Windows 10).
-fn frame(hwnd: HWND) -> Option<Rect> {
+pub fn frame(hwnd: HWND) -> Option<Rect> {
     let mut r = RECT::default();
     let dwm = unsafe {
         DwmGetWindowAttribute(

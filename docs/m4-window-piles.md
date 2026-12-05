@@ -46,7 +46,14 @@ Port of the lying part of snowdrift-gnome's window piles
   each window. Windows above it then hide it exactly, in the same
   composition, with no lag when another window is dragged over it. It is
   re-stacked each frame if something came between, and redrawn only when its
-  snow changes or eases in after a pile step. (Up to 0.5.5 the topmost
+  snow changes or eases in after a pile step. When its window moves, the
+  window event hook moves it (snow riding along) or hides it (snow crumbling
+  off) at once, not at the next frame.
+- **Overhang** (Windows only): the snow hangs over the window's top edge by
+  up to 5 px (at most a third of the snow above) and past its left and right
+  ends by up to 6 px (at most half the snow's height there), shaded
+  underneath, both varying slowly (value noise over x and time, redrawn ten
+  times a second). (Up to 0.5.5 the topmost
   overlay drew all ledges and hid them under rectangles from the last window
   scan; a dragged window is shown 40–70 ms ahead of such a scan, so snow
   showed over its edges.)

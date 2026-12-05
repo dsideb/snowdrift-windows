@@ -8,6 +8,7 @@
 //! holding a small composition swap chain (window width × deepest snow). It
 //! redraws only when its snow changes or eases in after a pile step.
 
+use std::cell::RefCell;
 use std::sync::Once;
 
 use snowdrift::core::spans::Rect;
@@ -25,10 +26,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetWindow,
     GetWindowLongW, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, LWA_ALPHA,
-    MA_NOACTIVATE, RegisterClassW, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetWindowPos, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    MA_NOACTIVATE, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Result, w};
 
@@ -47,8 +48,62 @@ pub struct LedgeWindow {
     rect: Rect,
     /// It sits right above its window and is shown.
     placed: bool,
-    /// The ledge data version it last drew, and whether it was mid-blend.
-    pub drawn: Option<(u64, bool)>,
+    /// The ledge data version it last drew, whether it was mid-blend, and when (s).
+    pub drawn: Option<(u64, bool, f64)>,
+    owner: HWND,
+}
+
+/// A ledge window and its owner, for moving it the moment the owner moves
+/// (owner_moved), between frames.
+struct Owned {
+    owner: HWND,
+    ledge: HWND,
+    /// The ledge window's offset from the owner's frame, px.
+    dx: i32,
+    dy: i32,
+    /// The owner's frame when last seen.
+    frame: Rect,
+    /// Snow rides along (crumbling off); else it goes when the owner moves.
+    follow: bool,
+}
+
+thread_local! {
+    static OWNED: RefCell<Vec<Owned>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Window event hook (wintrack.rs): `owner` moved or resized to `frame`. Its
+/// snow window follows at once instead of at the next frame (no visible lag
+/// behind a dragged window), or, when the snow crumbles off, hides at once
+/// (the falling snow takes over at the next frame). A resize waits for the
+/// next frame, which works the snow out (side_resize.rs).
+pub fn owner_moved(owner: HWND, frame: Rect) {
+    OWNED.with(|o| {
+        let mut o = o.borrow_mut();
+        let Some(e) = o.iter_mut().find(|e| e.owner == owner) else {
+            return;
+        };
+        let moved = frame.x != e.frame.x || frame.y != e.frame.y;
+        let same_size = frame.width == e.frame.width;
+        if !moved || !same_size {
+            return;
+        }
+        e.frame = frame;
+        unsafe {
+            if e.follow {
+                let _ = SetWindowPos(
+                    e.ledge,
+                    None,
+                    frame.x + e.dx,
+                    frame.y + e.dy,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+            } else {
+                let _ = ShowWindow(e.ledge, SW_HIDE);
+            }
+        }
+    });
 }
 
 impl LedgeWindow {
@@ -108,6 +163,7 @@ impl LedgeWindow {
                 rect,
                 placed: false,
                 drawn: None,
+                owner: HWND::default(),
             };
             w.make_view(gpu)?;
             Ok(w)
@@ -126,8 +182,32 @@ impl LedgeWindow {
     }
 
     /// Moves and sizes it to `rect` (physical px) and stacks it right above
-    /// `owner`. Cheap when nothing changed.
-    pub fn place(&mut self, gpu: &Gpu, owner: HWND, rect: Rect) -> Result<()> {
+    /// `owner`, whose frame is `frame`. Cheap when nothing changed.
+    pub fn place(
+        &mut self,
+        gpu: &Gpu,
+        owner: HWND,
+        frame: Rect,
+        rect: Rect,
+        follow: bool,
+    ) -> Result<()> {
+        self.owner = owner;
+        let ledge = self.hwnd;
+        OWNED.with(|o| {
+            let mut o = o.borrow_mut();
+            let e = Owned {
+                owner,
+                ledge,
+                dx: rect.x - frame.x,
+                dy: rect.y - frame.y,
+                frame,
+                follow,
+            };
+            match o.iter_mut().find(|e| e.ledge == ledge) {
+                Some(old) => *old = e,
+                None => o.push(e),
+            }
+        });
         let resized = rect.width != self.rect.width || rect.height != self.rect.height;
         if resized {
             self.view = None;
@@ -216,6 +296,8 @@ impl LedgeWindow {
 impl Drop for LedgeWindow {
     fn drop(&mut self) {
         self.view = None;
+        let ledge = self.hwnd;
+        OWNED.with(|o| o.borrow_mut().retain(|e| e.ledge != ledge));
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }

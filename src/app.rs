@@ -38,8 +38,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Result};
 
 use crate::gpu::{
-    FallConstants, Gpu, LedgeConstants, LedgeWindowConstants, MAX_OCCLUDERS, SnowConstants,
+    FallConstants, Gpu, LIP, LedgeConstants, LedgeWindowConstants, MAX_OCCLUDERS, SIDE_OVERHANG,
+    SnowConstants,
 };
+
+/// The overhang of the snow on windows changes slowly: redrawn this often, s.
+const OVERHANG_REDRAW: f64 = 0.1;
 use crate::ledge_window::LedgeWindow;
 use crate::overlay::{Monitor, Overlay};
 
@@ -444,6 +448,8 @@ impl App {
             return Ok(());
         }
         let time = self.field.uniforms().time;
+        let now = self.start.elapsed().as_secs_f64();
+        let follow = !self.settings.pile.window_crumble;
         let depth = self.settings.pile.window_max_depth.ceil() as f32 + 2.0;
         let version = self.ledge_version;
         let mut keep: Vec<(u64, LedgeWindow)> = Vec::with_capacity(self.ledges.len());
@@ -455,25 +461,46 @@ impl App {
             }
             let scale = l.scale.max(0.1);
             let height = (depth * scale).ceil() as i32;
+            // Room for the snow overhanging the ends and the top edge.
+            let pad_x = (SIDE_OVERHANG * scale).ceil() as i32 + 1;
+            let pad_y = (LIP * scale).ceil() as i32 + 1;
             let rect = Rect {
-                x: l.rect.x,
+                x: l.rect.x - pad_x,
                 y: l.rect.y - height,
-                width: l.rect.width,
-                height,
+                width: l.rect.width + 2 * pad_x,
+                height: height + pad_y,
             };
             let mut w = match old.iter().position(|(id, _)| *id == l.id) {
                 Some(k) => old.swap_remove(k).1,
                 None => LedgeWindow::new(&self.gpu, rect)?,
             };
             let owner = HWND(l.id as usize as *mut std::ffi::c_void);
-            w.place(&self.gpu, owner, rect)?;
+            w.place(&self.gpu, owner, l.rect, rect, follow)?;
             let progress = l.pile.blend_progress(time);
             let blending = progress < 1.0;
-            if blending || w.drawn != Some((version, false)) {
-                let geom = [rect.width as f32 / scale, height as f32 / scale, scale, top];
-                let c = LedgeWindowConstants::new(geom, progress, l.pile.target(), l.pile.prev());
+            // Redrawn when the snow changed, while it eases in, and a few
+            // times a second for the slowly changing overhang.
+            let stale = match w.drawn {
+                Some((v, b, at)) => v != version || b || now - at >= OVERHANG_REDRAW,
+                None => true,
+            };
+            if blending || stale {
+                let geom = [
+                    l.rect.width as f32 / scale,
+                    height as f32 / scale,
+                    scale,
+                    top,
+                ];
+                let pad = [
+                    pad_x as f32 / scale,
+                    pad_y as f32 / scale,
+                    (now % 4096.0) as f32,
+                    (l.id % 997) as f32,
+                ];
+                let c =
+                    LedgeWindowConstants::new(geom, progress, pad, l.pile.target(), l.pile.prev());
                 w.draw(&self.gpu, &c)?;
-                w.drawn = Some((version, blending));
+                w.drawn = Some((version, blending, now));
             }
             keep.push((l.id, w));
         }

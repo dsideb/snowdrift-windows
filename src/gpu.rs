@@ -31,6 +31,11 @@ use windows::core::{Interface, PCSTR, Result, s};
 const SHADER_SOURCE: &str = include_str!("shaders/snow.hlsl");
 const LEDGE_SOURCE: &str = include_str!("shaders/ledge.hlsl");
 
+/// Snow on a window overhangs its left and right ends by up to this, logical px.
+pub const SIDE_OVERHANG: f32 = 6.0;
+/// ... and hangs over its top edge by up to this, logical px.
+pub const LIP: f32 = 5.0;
+
 /// Constant buffer layout, matching `cbuffer Snow` in snow.hlsl (16-byte rows).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -166,15 +171,18 @@ pub struct LedgeWindowConstants {
     pub geom: [f32; 4],
     /// x: 0..1 from `prev` to `heights`.
     pub blend: [f32; 4],
+    /// Room left and right of the window, below its top edge (logical px), time (s), seed.
+    pub pad: [f32; 4],
     pub heights: [[f32; 4]; LEDGE_VECS],
     pub prev: [[f32; 4]; LEDGE_VECS],
 }
 
 impl LedgeWindowConstants {
-    pub fn new(geom: [f32; 4], blend: f32, target: &[f32], prev: &[f32]) -> Self {
+    pub fn new(geom: [f32; 4], blend: f32, pad: [f32; 4], target: &[f32], prev: &[f32]) -> Self {
         let mut c = Self {
             geom,
             blend: [blend, 0.0, 0.0, 0.0],
+            pad,
             heights: [[0.0; 4]; LEDGE_VECS],
             prev: [[0.0; 4]; LEDGE_VECS],
         };
@@ -507,6 +515,8 @@ fn ledge_source() -> String {
     format!(
         "#define XS_LEDGE_SAMPLES {ledge_samples:.1}\n\
          #define XS_LEDGE_VECS {LEDGE_VECS}\n\
+         #define XS_SIDE_OVERHANG {SIDE_OVERHANG:.1}\n\
+         #define XS_LIP {LIP:.1}\n\
          #line 1 \"ledge.hlsl\"\n{LEDGE_SOURCE}"
     )
 }
