@@ -764,12 +764,10 @@ impl App {
             self.field_time = now;
         }
 
-        if self.refresh_windows() {
-            self.update_pause();
-            if !self.overlays[i].visible {
-                return Ok(());
-            }
-        }
+        // A window was maximised or restored: (un)pause after this frame. It
+        // has to be drawn and presented now that its swap chain signalled,
+        // or that swap chain never signals again and the overlay freezes.
+        let filled_changed = self.refresh_windows();
         if self.overlays[i].ledge_version != self.ledge_version {
             let (data, occ) = self.ledge_constants(&self.overlays[i], now);
             self.gpu
@@ -852,6 +850,9 @@ impl App {
         }
         self.last_frame[i] = Some(t0);
 
+        if filled_changed {
+            self.update_pause();
+        }
         if let Err(e) = result {
             if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
                 crate::log(&format!("GPU device lost ({e}), recreating"));
@@ -983,10 +984,13 @@ impl App {
                 )
             };
         let fullscreen_on = if global { None } else { fullscreen_monitor() };
+        // Snow crumbling off a window that was just maximised shows first:
+        // the pause waits until it has fallen (checked every 0.5 s).
+        let crumbling = !self.falls.is_empty();
         for (i, o) in self.overlays.iter_mut().enumerate() {
             let paused = global
                 || fullscreen_on == Some(o.monitor.handle)
-                || self.filled.contains(&o.monitor.handle);
+                || (!crumbling && self.filled.contains(&o.monitor.handle));
             if paused == o.visible {
                 crate::log(&format!(
                     "monitor {i}: {}",

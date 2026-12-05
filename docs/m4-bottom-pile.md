@@ -47,8 +47,6 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
   only while the pile changes or eases in, or the spindrift blows. Flakes in
   the overlay still end where they reach the pile, except over windows,
   where they fall on in front.
-- **Minimised windows** keep their snow, parked like windows on another
-  virtual desktop, instead of crumbling (Show desktop minimises them all).
 - **Seams**: where two monitors meet with the same bottom edge, the piles
   run on: snow the wind blows past the edge lands on the next monitor's pile
   instead of drifting up against the edge (the GNOME wall ramp looked like an
@@ -60,7 +58,9 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
   application window (always-on-top ones aside) is maximised or covers the
   whole monitor is paused like under a fullscreen window: its overlay is
   hidden and its frame loop stops. Checked on every window change, so it
-  follows maximise and restore at once.
+  follows maximise and restore at once; the pause waits for snow crumbling
+  off windows to finish falling. Maximised or minimised, a window's snow
+  crumbles off (or, with crumbling off, just goes) and it comes back bare.
 - A paused monitor (maximised or fullscreen window, tray pause, battery) keeps its pile as
   it is: no growth, no melting. Piles carry over a monitor change when the
   monitor keeps its width; they start empty at each launch.
