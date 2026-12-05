@@ -42,11 +42,11 @@ function Sample-Gpu([int]$secs) {
 
 $results = @()
 foreach ($name in $phases.Keys) {
-    $args = $phases[$name]
+    $extra = $phases[$name]
     $log = Join-Path $Out (($name -replace '[^a-z0-9]+', '-') + '.txt')
     $proc = $null
-    if ($null -ne $args) {
-        $proc = Start-Process -FilePath $Exe -ArgumentList (@('--stats') + $args) -RedirectStandardError $log -PassThru -WindowStyle Hidden
+    if ($null -ne $extra) {
+        $proc = Start-Process -FilePath $Exe -ArgumentList (@('--stats') + $extra) -RedirectStandardError $log -PassThru -WindowStyle Hidden
     }
     Start-Sleep -Seconds 5   # settle
     $cpu0 = if ($proc) { $proc.Refresh(); $proc.TotalProcessorTime.TotalSeconds } else { 0 }
