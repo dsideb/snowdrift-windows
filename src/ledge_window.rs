@@ -7,12 +7,23 @@
 //! Each is a click-through, never-activated popup with no redirection bitmap,
 //! holding a small composition swap chain (window width × deepest snow). It
 //! redraws only when its snow changes or eases in after a pile step.
+//!
+//! It is owned by the window it lies on: Windows keeps an owned window above
+//! its owner and raises both together when the owner comes to the front, in
+//! the same frame (restacking it ourselves came a couple of frames late, so a
+//! window brought forward showed bare first). A cross-thread owner shares its
+//! input queue with the owned window's thread, so each snow window lives on
+//! a small thread of its own that only pumps messages: a hung app can then
+//! only hold up its own snow window, never the snow thread or another app.
+//! The snow thread draws into it and moves it with asynchronous calls only.
+//! When Windows refuses the owner (an elevated app), the window is made
+//! without one and restacked every frame as before.
 
 use std::cell::RefCell;
 use std::sync::Once;
 
 use snowdrift::core::spans::Rect;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Buffer, ID3D11RenderTargetView, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionTarget, IDCompositionVisual};
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -24,14 +35,15 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetWindow,
-    GetWindowLongW, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, LWA_ALPHA,
-    MA_NOACTIVATE, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE, GetMessageW,
+    GetWindow, GetWindowLongW, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, LWA_ALPHA,
+    MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetLayeredWindowAttributes, SetWindowPos, ShowWindowAsync, WM_CLOSE, WM_DESTROY,
     WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{Result, w};
+use windows::core::{Error, HRESULT, Result, w};
 
 use crate::gpu::{Gpu, LedgeWindowConstants};
 
@@ -97,39 +109,24 @@ pub fn owner_moved(owner: HWND, frame: Rect) {
                     frame.y + e.dy,
                     0,
                     0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    SWP_NOSIZE
+                        | SWP_NOZORDER
+                        | SWP_NOACTIVATE
+                        | SWP_NOOWNERZORDER
+                        | SWP_ASYNCWINDOWPOS,
                 );
             } else {
-                let _ = ShowWindow(e.ledge, SW_HIDE);
+                let _ = ShowWindowAsync(e.ledge, SW_HIDE);
             }
         }
     });
 }
 
 impl LedgeWindow {
-    pub fn new(gpu: &Gpu, rect: Rect) -> Result<Self> {
+    /// A snow window for the window `owner`, at `rect` (physical px), hidden.
+    pub fn new(gpu: &Gpu, rect: Rect, owner: HWND) -> Result<Self> {
         unsafe {
-            register_class();
-            let instance = GetModuleHandleW(None)?;
-            let hwnd = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT
-                    | WS_EX_NOACTIVATE,
-                w!("SnowdriftLedge"),
-                w!("Snowdrift"),
-                WS_POPUP,
-                rect.x,
-                rect.y,
-                rect.width.max(1),
-                rect.height.max(1),
-                None,
-                None,
-                Some(instance.into()),
-                None,
-            )?;
-            SetLayeredWindowAttributes(hwnd, Default::default(), 255, LWA_ALPHA)?;
+            let hwnd = spawn_window(rect, owner)?;
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: rect.width.max(1) as u32,
                 Height: rect.height.max(1) as u32,
@@ -163,7 +160,7 @@ impl LedgeWindow {
                 rect,
                 placed: false,
                 drawn: None,
-                owner: HWND::default(),
+                owner,
             };
             w.make_view(gpu)?;
             Ok(w)
@@ -239,14 +236,14 @@ impl LedgeWindow {
                     0,
                     0,
                     0,
-                    SWP_NOACTIVATE
-                        | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
-                        | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
                 );
             }
             // Right above the owner: below the window that is above it. When
             // that one is in the topmost band and the owner is not, the owner
-            // is the top of its band: so is the snow.
+            // is the top of its band: so is the snow. Owned, it then stays
+            // there (below the owner's own pop-ups and dialogs) as Windows
+            // raises the owner; this only puts it back after a change.
             let (after, flags) = if above {
                 (None, SWP_NOZORDER)
             } else if prev.is_invalid() {
@@ -270,7 +267,7 @@ impl LedgeWindow {
                 rect.y,
                 rect.width.max(1),
                 rect.height.max(1),
-                flags | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                flags | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
             )?;
         }
         self.rect = rect;
@@ -298,9 +295,70 @@ impl Drop for LedgeWindow {
         self.view = None;
         let ledge = self.hwnd;
         OWNED.with(|o| o.borrow_mut().retain(|e| e.ledge != ledge));
+        // Destroyed on its own thread, which then ends. Gone already when
+        // its owner closed (Windows destroys owned windows with their owner).
         unsafe {
-            let _ = DestroyWindow(self.hwnd);
+            let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+/// Makes a snow window owned by `owner` (or by nobody, when Windows refuses
+/// that owner) on a new thread that pumps its messages until it is destroyed.
+fn spawn_window(rect: Rect, owner: HWND) -> Result<HWND> {
+    let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<usize, HRESULT>>();
+    let owner_id = owner.0 as usize;
+    std::thread::Builder::new()
+        .name("snow-window".into())
+        .stack_size(64 * 1024)
+        .spawn(move || unsafe {
+            let owner = HWND(owner_id as *mut std::ffi::c_void);
+            let made = create_window(rect, Some(owner)).or_else(|_| create_window(rect, None));
+            let hwnd = match made {
+                Ok(h) => h,
+                Err(e) => {
+                    let _ = tx.send(Err(e.code()));
+                    return;
+                }
+            };
+            let _ = tx.send(Ok(hwnd.0 as usize));
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                DispatchMessageW(&msg);
+            }
+        })
+        .map_err(|_| Error::from(E_FAIL))?;
+    match rx.recv() {
+        Ok(Ok(h)) => Ok(HWND(h as *mut std::ffi::c_void)),
+        Ok(Err(code)) => Err(code.into()),
+        Err(_) => Err(E_FAIL.into()),
+    }
+}
+
+unsafe fn create_window(rect: Rect, owner: Option<HWND>) -> Result<HWND> {
+    unsafe {
+        register_class();
+        let instance = GetModuleHandleW(None)?;
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP
+                | WS_EX_TOOLWINDOW
+                | WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_NOACTIVATE,
+            w!("SnowdriftLedge"),
+            w!("Snowdrift"),
+            WS_POPUP,
+            rect.x,
+            rect.y,
+            rect.width.max(1),
+            rect.height.max(1),
+            owner,
+            None,
+            Some(instance.into()),
+            None,
+        )?;
+        SetLayeredWindowAttributes(hwnd, Default::default(), 255, LWA_ALPHA)?;
+        Ok(hwnd)
     }
 }
 
@@ -325,6 +383,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         match msg {
             WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }

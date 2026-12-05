@@ -618,11 +618,11 @@ impl App {
                 width: l.rect.width + 2 * pad_x,
                 height: height + pad_y,
             };
+            let owner = HWND(l.id as usize as *mut std::ffi::c_void);
             let mut w = match old.iter().position(|(id, _)| *id == l.id) {
                 Some(k) => old.swap_remove(k).1,
-                None => LedgeWindow::new(&self.gpu, rect)?,
+                None => LedgeWindow::new(&self.gpu, rect, owner)?,
             };
-            let owner = HWND(l.id as usize as *mut std::ffi::c_void);
             w.place(&self.gpu, owner, l.rect, rect, follow)?;
             let progress = l.pile.blend_progress(time);
             let blending = progress < 1.0;
