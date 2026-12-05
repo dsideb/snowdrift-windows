@@ -9,7 +9,7 @@ same behaviour, written natively in Rust on Win32 and Direct3D 11.
 Status: milestone 1. Snow with wind on every monitor, drawn on the GPU in a
 click-through overlay; it pauses on a monitor where a fullscreen window is in
 front. A tray icon with Quit. No settings window yet. See
-[docs/PLAN.md](docs/PLAN.md).
+[docs/PLAN.md](docs/PLAN.md) and [docs/m1-snow.md](docs/m1-snow.md).
 
 ## Options (until the settings window exists)
 
