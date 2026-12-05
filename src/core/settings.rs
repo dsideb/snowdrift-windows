@@ -29,6 +29,10 @@ pub const MAX_DIVISOR: u32 = 4;
 pub struct PileSettings {
     pub bottom: bool,
     pub params: PileParams,
+    /// Snow always there under the pile, px (Windows port only: the taskbar
+    /// covers the bottom of the pile). The heightmap runs on top of it, up to
+    /// `params.max_depth` in all.
+    pub min_depth: f64,
 }
 
 impl Default for PileSettings {
@@ -36,12 +40,15 @@ impl Default for PileSettings {
     fn default() -> Self {
         Self {
             bottom: true,
+            // Deeper than GNOME's 48 px: the pile rests on the screen bottom,
+            // and a Windows 10 taskbar covers its first 40 px.
             params: PileParams {
-                max_depth: 48.0,
+                max_depth: 96.0,
                 melt_rate: 1.0,
                 growth: 4.0,
                 erosion: 2.0,
             },
+            min_depth: 0.0,
         }
     }
 }
@@ -66,6 +73,7 @@ pub mod range {
     pub const FALL_SPEED: (f64, f64) = (0.2, 3.0);
     pub const WIND_STRENGTH: (f64, f64) = (0.0, 200.0);
     pub const GUSTS: (f64, f64) = (0.0, 10.0);
+    pub const PILE_MIN_DEPTH: (f64, f64) = (0.0, 400.0);
 }
 
 impl Settings {
@@ -87,6 +95,8 @@ impl Settings {
         w.gust_seconds = clamp(w.gust_seconds, (0.5, 20.0), d.wind.gust_seconds);
         w.randomness = clamp(w.randomness, (0.0, MAX_RANDOMNESS), d.wind.randomness);
         self.pile.params = sanitize_pile(self.pile.params);
+        self.pile.min_depth =
+            clamp(self.pile.min_depth, range::PILE_MIN_DEPTH, 0.0).min(self.pile.params.max_depth);
         self.frame_divisor = self.frame_divisor.clamp(1, MAX_DIVISOR);
         self
     }
@@ -114,6 +124,7 @@ impl Settings {
              wind-randomness = {}\n\
              pile-bottom = {}\n\
              pile-max-depth = {}\n\
+             pile-min-depth = {}\n\
              pile-melt-rate = {}\n\
              pile-growth = {}\n\
              pile-erosion = {}\n\
@@ -132,6 +143,7 @@ impl Settings {
             w.randomness,
             p.bottom,
             p.params.max_depth,
+            p.min_depth,
             p.params.melt_rate,
             p.params.growth,
             p.params.erosion,
@@ -179,6 +191,7 @@ impl Settings {
                 "wind-randomness" => set(&mut o.wind.randomness, num(value)),
                 "pile-bottom" => set(&mut o.pile.bottom, flag(value)),
                 "pile-max-depth" => set(&mut o.pile.params.max_depth, num(value)),
+                "pile-min-depth" => set(&mut o.pile.min_depth, num(value)),
                 "pile-melt-rate" => set(&mut o.pile.params.melt_rate, num(value)),
                 "pile-growth" => set(&mut o.pile.params.growth, num(value)),
                 "pile-erosion" => set(&mut o.pile.params.erosion, num(value)),
@@ -215,6 +228,7 @@ mod tests {
         s.frame_divisor = 1;
         s.pile.bottom = false;
         s.pile.params.max_depth = 120.0;
+        s.pile.min_depth = 30.0;
         s.pile.params.melt_rate = 0.5;
         s.pile.params.growth = 10.0;
         s.pile.params.erosion = 0.0;

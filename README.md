@@ -11,7 +11,7 @@ click-through overlay. A tray icon (click it for the settings, right-click for
 Pause snow and Quit), a settings window whose changes apply at once, start with
 Windows, and an installer. The snow pauses on a monitor where a fullscreen
 window is in front, and everywhere on battery (can be switched off). Snow
-piles up along the bottom of each monitor, on top of the taskbar, and the wind
+piles up along the bottom of each monitor, behind the taskbar, and the wind
 reshapes it. See [docs/PLAN.md](docs/PLAN.md), [docs/m1-snow.md](docs/m1-snow.md)
 and [docs/m4-bottom-pile.md](docs/m4-bottom-pile.md).
 

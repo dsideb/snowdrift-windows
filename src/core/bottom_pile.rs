@@ -19,6 +19,8 @@ pub struct BottomPile {
     target: Vec<f32>,
     /// Heights it blends from, px.
     prev: Vec<f32>,
+    /// Snow always there under the heightmap's, px (see PileSettings::min_depth).
+    floor: f32,
     /// Shader time (wrapped like SnowField's) when the blend started; None: no blend.
     blend_start: Option<f32>,
     /// Tallest sample of `target` and `prev` + 1 px for the soft edge; 0 = no snow.
@@ -28,11 +30,14 @@ pub struct BottomPile {
 }
 
 impl BottomPile {
-    pub fn new(width: f64, params: PileParams, rng: Rng) -> Self {
+    /// `params.max_depth` is the whole depth, `floor` included.
+    pub fn new(width: f64, params: PileParams, floor: f64, rng: Rng) -> Self {
+        let (params, floor) = split(params, floor);
         let map = Heightmap::new(width, params, rng, PILE_SAMPLES, Edges::Walls);
         let mut p = Self {
             map,
             width,
+            floor,
             target: vec![0.0; PILE_SAMPLES],
             prev: vec![0.0; PILE_SAMPLES],
             blend_start: None,
@@ -48,8 +53,10 @@ impl BottomPile {
     }
 
     /// New limits apply at once (a lower maximum cuts the pile down).
-    pub fn set_params(&mut self, params: PileParams) {
+    pub fn set_params(&mut self, params: PileParams, floor: f64) {
+        let (params, floor) = split(params, floor);
         self.map.set_params(params);
+        self.floor = floor;
         self.show_now();
     }
 
@@ -75,10 +82,6 @@ impl BottomPile {
             self.show_now();
         }
         ok
-    }
-
-    pub fn heights(&self) -> &[f32] {
-        self.map.heights()
     }
 
     pub fn target(&self) -> &[f32] {
@@ -121,11 +124,18 @@ impl BottomPile {
 
     /// The new heights show at once (new pile, new settings).
     fn show_now(&mut self) {
-        let h = self.map.heights();
-        self.target.copy_from_slice(h);
-        self.prev.copy_from_slice(h);
+        let floor = self.floor;
+        for ((t, p), h) in self
+            .target
+            .iter_mut()
+            .zip(self.prev.iter_mut())
+            .zip(self.map.heights())
+        {
+            *t = h + floor;
+            *p = h + floor;
+        }
         self.blend_start = None;
-        self.finish(self.map.peak());
+        self.finish(self.map.peak() + floor);
     }
 
     /// Eases from what is on screen now (mid-blend included) to the new heights.
@@ -141,10 +151,10 @@ impl BottomPile {
             let shown = *p + (*u - *p) * t;
             *p = shown;
             prev_peak = prev_peak.max(shown);
-            *u = *h;
+            *u = *h + self.floor;
         }
         self.blend_start = Some(time);
-        self.finish(self.map.peak().max(prev_peak));
+        self.finish((self.map.peak() + self.floor).max(prev_peak));
     }
 
     fn finish(&mut self, peak: f32) {
@@ -152,6 +162,21 @@ impl BottomPile {
         self.map.mark_drawn();
         self.dirty = true;
     }
+}
+
+/// The heightmap's parameters and the floor: the heightmap grows on top of
+/// the floor, so it gets what is left of the maximum.
+fn split(params: PileParams, floor: f64) -> (PileParams, f32) {
+    let floor = if floor.is_finite() {
+        floor.clamp(0.0, params.max_depth)
+    } else {
+        0.0
+    };
+    let rest = PileParams {
+        max_depth: params.max_depth - floor,
+        ..params
+    };
+    (rest, floor as f32)
 }
 
 #[cfg(test)]
@@ -165,7 +190,7 @@ mod tests {
             growth: 1.0,
             erosion: 0.0,
         };
-        BottomPile::new(1920.0, params, Rng::new(7))
+        BottomPile::new(1920.0, params, 0.0, Rng::new(7))
     }
 
     #[test]
@@ -220,15 +245,39 @@ mod tests {
         for _ in 0..20 {
             p.step(2.0, 2.0, 0.0, 1.0);
         }
-        p.set_params(PileParams {
-            max_depth: 4.0,
-            melt_rate: 0.0,
-            growth: 1.0,
-            erosion: 0.0,
-        });
+        p.set_params(
+            PileParams {
+                max_depth: 4.0,
+                melt_rate: 0.0,
+                growth: 1.0,
+                erosion: 0.0,
+            },
+            0.0,
+        );
         assert_eq!(p.blend_start(), -1.0);
         assert!(p.target().iter().all(|&h| h <= 4.0));
         assert_eq!(p.target(), p.prev());
         assert!(p.top() <= 5.0);
+    }
+
+    #[test]
+    fn the_floor_lifts_everything() {
+        let params = PileParams {
+            max_depth: 60.0,
+            melt_rate: 60.0,
+            growth: 1.0,
+            erosion: 0.0,
+        };
+        let mut p = BottomPile::new(1920.0, params, 40.0, Rng::new(3));
+        assert!(p.target().iter().all(|&h| h == 40.0));
+        assert_eq!(p.top(), 41.0);
+        // Melting never goes below it; heavy snow stops at the maximum.
+        p.step(2.0, 0.0, 0.0, 1.0);
+        assert!(p.target().iter().all(|&h| h == 40.0));
+        for i in 0..200 {
+            p.step(2.0, 5.0, 0.0, i as f32 % 60.0);
+        }
+        assert!(p.target().iter().all(|&h| (40.0..=64.0).contains(&h)));
+        assert!(p.target().iter().any(|&h| h > 50.0));
     }
 }

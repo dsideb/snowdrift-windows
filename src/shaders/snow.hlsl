@@ -32,7 +32,8 @@ cbuffer Snow : register(b0) {
   float2 u_origin; // this monitor's top-left in logical px (keeps the pattern continuous across monitors)
   float u_scale;   // render px per logical px (monitor DPI / 96 x render scale)
   float u_pad;
-  float4 u_pile_geom; // x: ground, logical px above the monitor's bottom edge (taskbar);
+  float4 u_pile_geom; // x: ground, logical px above the monitor's bottom edge (0: the pile
+                      // rests on the screen bottom, behind the taskbar);
                       // y: tallest sample + 1 px, 0 = no pile;
                       // z: u_time when the last pile step arrived (< 0: no blend). The shader
                       // blends u_pile_prev to u_pile over XS_PILE_STEP_SECONDS from then, so
@@ -145,8 +146,6 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   float pa = 0.0;
   float3 pc = float3(0.0, 0.0, 0.0);
   float up = u_res.y - u_pile_geom.x - local.y; // px above the ground
-  // No snow over the taskbar: flakes end at the ground (soft over 1 px), pile or not.
-  a *= saturate(up + 0.5);
   if (up >= 0.0 && up < u_pile_geom.y) {
     float h = xs_pile_height(local.x);
     // px below the surface, measured across the slope (not straight down) so

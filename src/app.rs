@@ -277,7 +277,7 @@ impl App {
                 .seed
                 .wrapping_add(index as u32)
                 .wrapping_mul(0x9e37_79b9);
-            BottomPile::new(width, p.params, Rng::new(seed))
+            BottomPile::new(width, p.params, p.min_depth, Rng::new(seed))
         })
     }
 
@@ -288,7 +288,7 @@ impl App {
             if !p.bottom {
                 self.piles[i] = None;
             } else if let Some(pile) = &mut self.piles[i] {
-                pile.set_params(p.params);
+                pile.set_params(p.params, p.min_depth);
             } else {
                 let width = f64::from(self.overlays[i].monitor.logical_size().0);
                 self.piles[i] = self.new_pile(i, width);
@@ -365,7 +365,6 @@ impl App {
         }
         let (w, h) = o.monitor.logical_size();
         constants.res = [w, h];
-        constants.pile_geom[0] = o.monitor.ground();
         if let Some(pile) = &mut self.piles[i] {
             if pile.take_dirty() {
                 self.gpu
@@ -417,7 +416,7 @@ impl App {
         if now.duration_since(self.last_pause_check) >= PAUSE_CHECK_PERIOD {
             self.last_pause_check = now;
             self.update_pause();
-            self.update_work_areas();
+            crate::stacking::keep_below_taskbar(self.overlays.iter().map(|o| o.hwnd));
         }
         if now.duration_since(self.last_pile_step).as_secs_f64() >= PILE_STEP_SECONDS {
             self.last_pile_step = now;
@@ -502,26 +501,6 @@ impl App {
         }
     }
 
-    /// Follows the taskbar: the pile rests on top of it (moved, resized,
-    /// auto-hide switched on or off).
-    fn update_work_areas(&mut self) {
-        for o in &mut self.overlays {
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if unsafe { GetMonitorInfoW(o.monitor.handle, &mut info).as_bool() }
-                && info.rcWork != o.monitor.work
-            {
-                o.monitor.work = info.rcWork;
-                crate::log(&format!(
-                    "work area changed, ground {:.0} px",
-                    o.monitor.ground()
-                ));
-            }
-        }
-    }
-
     fn print_stats(&mut self, now: Instant) {
         let wall = now.duration_since(self.last_stats).as_secs_f64();
         let cpu = process_cpu_100ns();
@@ -574,7 +553,6 @@ fn monitors() -> Vec<Monitor> {
                 list.push(Monitor {
                     handle: h,
                     rect: info.rcMonitor,
-                    work: info.rcWork,
                     scale: dx as f32 / 96.0,
                 });
             }

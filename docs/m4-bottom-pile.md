@@ -20,10 +20,18 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
   code, so it costs nothing outside a thin band at the bottom. Flakes end where
   they reach the pile. Bluish-white body, a lit band under the surface, a 1 px
   soft edge measured across the slope.
-- **Ground**: the pile rests on the taskbar (the monitor's work area), re-read
-  every 0.5 s, so moving the taskbar or switching auto-hide moves it. No
-  flakes are drawn over the taskbar either: they end at the ground (Nicolas,
-  2026-12-05: snow showed in the taskbar).
+- **Ground**: the pile rests on the bottom edge of the screen, behind the
+  taskbar, which shows over it (Nicolas, 2026-12-05). A first version rested
+  the pile on top of the taskbar (the work area): the taskbar's translucency
+  then showed windows instead of snow, and with auto-hide the pile jumped
+  instead of following the taskbar.
+- **Stacking** (`src/stacking.rs`): the overlays and the taskbar are both
+  topmost windows. Every 0.5 s the app checks the topmost z-order and, if an
+  overlay is above a taskbar or the hidden-icons pop-up, moves the overlays
+  right under the lowest of them. Ordinary windows stay under the snow.
+- **Floor** (`pile-min-depth`, Windows only): snow that is always there under
+  the pile, so it can show above the taskbar from the start. The heightmap
+  grows on top of it, up to the deepest-snow setting in all.
 - A paused monitor (fullscreen window, tray pause, battery) keeps its pile as
   it is: no growth, no melting. Piles carry over a monitor change when the
   monitor keeps its width; they start empty at each launch.
@@ -35,7 +43,8 @@ New "Snow piles" group, saved under the GNOME key names:
 | Key | Default | Settings window range |
 |---|---|---|
 | `pile-bottom` | on | checkbox |
-| `pile-max-depth` | 48 px | 4–200 (file: 4–400) |
+| `pile-max-depth` | 96 px (GNOME: 48; a Windows 10 taskbar covers 40) | 4–200 (file: 4–400) |
+| `pile-min-depth` | 0 px | 0–200 (file: 0–400), never above the maximum |
 | `pile-growth` | 4× | 0–20 (file: 0–50) |
 | `pile-melt-rate` | 1 px/min | 0–20 (file: 0–60) |
 | `pile-erosion` | 2× | 0–10 |

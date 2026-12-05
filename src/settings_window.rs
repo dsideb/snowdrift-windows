@@ -151,14 +151,29 @@ const WIND_SLIDERS: [Slider; 2] = [
     },
 ];
 
-const PILE_SLIDERS: [Slider; 4] = [
+const PILE_SLIDERS: [Slider; 5] = [
     Slider {
         id: 120,
         label: "Deepest snow",
         min: 4,
         max: 200,
         get: |s| s.pile.params.max_depth.round() as i32,
-        set: |s, v| s.pile.params.max_depth = f64::from(v),
+        set: |s, v| {
+            s.pile.params.max_depth = f64::from(v);
+            s.pile.min_depth = s.pile.min_depth.min(s.pile.params.max_depth);
+        },
+        show: |v| format!("{v} px"),
+    },
+    Slider {
+        id: 124,
+        label: "Shallowest snow",
+        min: 0,
+        max: 200,
+        get: |s| s.pile.min_depth.round() as i32,
+        set: |s, v| {
+            s.pile.min_depth = f64::from(v);
+            s.pile.params.max_depth = s.pile.params.max_depth.max(s.pile.min_depth);
+        },
         show: |v| format!("{v} px"),
     },
     Slider {
@@ -661,6 +676,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let after = store::current();
                     if before.snow.size_min != after.snow.size_min
                         || before.snow.size_max != after.snow.size_max
+                        || before.pile.min_depth != after.pile.min_depth
+                        || before.pile.params.max_depth != after.pile.params.max_depth
                     {
                         refresh(hwnd);
                     }
