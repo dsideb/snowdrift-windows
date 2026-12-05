@@ -80,6 +80,12 @@ const WALL_RAMP_SLOPE: f64 = 0.5;
 const DUNE_AMPLITUDE: f64 = 0.35;
 const JITTER: f64 = 0.6;
 const CAP_VARIATION: f64 = 0.3;
+/// Windows port (Nicolas, 2026-12-05: eroded slopes came out as perfectly
+/// straight 35° lines): the slope limit varies along the pile, smoothly with
+/// the dune pattern and a little from sample to sample, between
+/// (1 - SLOPE_VARIATION) × MAX_SLOPE and MAX_SLOPE.
+const SLOPE_VARIATION: f64 = 0.35;
+const SLOPE_JITTER: f64 = 0.25;
 const DUNE_WAVELENGTHS: [f64; 3] = [640.0, 230.0, 97.0];
 
 /// Clamps user-supplied parameters. Never panics.
@@ -117,6 +123,8 @@ pub struct Heightmap {
     params: PileParams,
     rng: Rng,
     edges: Edges,
+    /// Slope limit between sample i and i + 1, as a share of MAX_SLOPE.
+    slope: Vec<f32>,
     /// Windows port: ends (left, right) where the screen continues on another
     /// monitor. Snow blown past them is handed to that monitor's pile
     /// (`take_spill`, `receive`) instead of drifting against a wall.
@@ -161,6 +169,7 @@ impl Heightmap {
             moved: vec![0.0; count],
             capacity: vec![0.0; count],
             params: sanitize_pile(params),
+            slope: Vec::new(),
             rng,
             edges,
             seams: [false; 2],
@@ -168,6 +177,15 @@ impl Heightmap {
             inbound: [0.0; 2],
         };
         m.fill_capacity();
+        m.slope = (0..count - 1)
+            .map(|i| {
+                let dune = f64::from(m.dune[i] + m.dune[i + 1]) / 2.0; // -1..1
+                let jitter = m.rng.next_f64();
+                let low = SLOPE_VARIATION
+                    * ((1.0 - dune) / 2.0 * (1.0 - SLOPE_JITTER) + SLOPE_JITTER * jitter);
+                (1.0 - low) as f32
+            })
+            .collect();
         m
     }
 
@@ -446,7 +464,9 @@ impl Heightmap {
         let limit = (MAX_SLOPE * self.spacing) as f32;
         let n = self.count();
         let h = &mut self.heights;
+        let shares = &self.slope;
         let slide = |h: &mut [f32], a: usize, b: usize| {
+            let limit = limit * shares[a.min(b)];
             let d = h[a] - h[b];
             if d > limit {
                 let m = (d - limit) / 2.0;
@@ -652,5 +672,29 @@ mod tests {
         next.step(STEP, 0.0, 0.0);
         assert!((next.total() - handed).abs() < 1e-3 * handed);
         assert!(next.heights()[0] > next.heights()[PILE_SAMPLES / 2]);
+    }
+
+    #[test]
+    fn eroded_slopes_are_not_ruler_straight() {
+        let p = PileParams {
+            melt_rate: 0.0,
+            erosion: 10.0,
+            ..Default::default()
+        };
+        let mut m = map(1920.0, p, 12);
+        run(&mut m, 600.0, 0.1, 0.0);
+        run(&mut m, 120.0, 0.0, 150.0);
+        // Pairs at (or near) their slope limit: the limits differ along the pile.
+        let steep: Vec<f64> = m
+            .heights()
+            .windows(2)
+            .map(|w| f64::from((w[0] - w[1]).abs()) / m.spacing)
+            .filter(|&s| s > 0.4 * MAX_SLOPE)
+            .collect();
+        assert!(steep.len() > 5, "{}", steep.len());
+        let lo = steep.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = steep.iter().copied().fold(0.0, f64::max);
+        assert!(hi <= MAX_SLOPE + 1e-6);
+        assert!(hi - lo > 0.1 * MAX_SLOPE, "{lo} {hi}");
     }
 }

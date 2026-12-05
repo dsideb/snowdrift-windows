@@ -56,14 +56,32 @@ New "Snow piles" group, saved under the GNOME key names:
 | `pile-growth` | 4× | 0–20 (file: 0–50) |
 | `pile-melt-rate` | 1 px/min | 0–20 (file: 0–60) |
 | `pile-erosion` | 2× | 0–10 |
+| `spindrift` | 1 (100 %) | 0–300 % |
 
 `--stats` adds a line every 10 s: pile steps, uploads, the slowest step in µs
 and each monitor's pile height.
 
+## Spindrift
+
+Port of GNOME's spindrift (`src/core/spindrift.rs`, `xs_spindrift` in the
+shader): above 45 px/s of wind, bright streams of snow blow off the crests and
+windward slopes, with a soft haze around them. The CPU only turns the wind
+into four floats per frame (strength with inertia, two scrolling noise
+offsets, height gain); the rest is drawn in the same pass, only in a band at
+the bottom while it blows. It is added light, so it brightens and never hides
+what is under it. One setting, `spindrift` (0–300 %, default 100 %); the
+streams' and haze's look uses the GNOME schema defaults. The noise is in
+desktop coordinates, so streams run on across monitors.
+
+## Slopes
+
+Windows port only (Nicolas, 2026-12-05: wind erosion left perfectly straight
+slopes). The slope limit varies along the pile, between 65 % and 100 % of the
+35° maximum: smoothly with the dune pattern, plus a little per sample. Slopes
+still form but bend and step instead of ruling a straight line.
+
 ## Not ported yet
 
-- Spindrift (the snow streaming off crests in strong wind), drawn on the GPU in
-  GNOME: next, as its own change.
 - Saving piles across restarts.
 
 ## Checks

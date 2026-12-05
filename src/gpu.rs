@@ -8,6 +8,7 @@ use snowdrift::core::heightmap::{PILE_SAMPLES, PILE_STEP_SECONDS};
 use snowdrift::core::snowfield::{
     CELL_PERIOD, Quality, RADIUS, TIME_PERIOD, Uniforms, WOBBLE, WOBBLE_TURNS_MAX, WOBBLE_TURNS_MIN,
 };
+use snowdrift::core::spindrift::{DRIFT_CELL, DRIFT_PERIOD, HAZE, STREAMS};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
@@ -48,6 +49,12 @@ pub struct SnowConstants {
     /// Monitor size, logical px.
     pub res: [f32; 2],
     pub _pad2: [f32; 2],
+    /// Spindrift: strength, slow and fast offsets, height gain (see core::spindrift).
+    pub drift: [f32; 4],
+    pub stream: [f32; 4],
+    pub haze: [f32; 4],
+    pub haze_size: f32,
+    pub _pad3: [f32; 3],
 }
 
 impl SnowConstants {
@@ -66,11 +73,16 @@ impl SnowConstants {
             pile_geom: [0.0, 0.0, -1.0, 0.0],
             res: [1.0, 1.0],
             _pad2: [0.0; 2],
+            drift: [0.0, 0.0, 0.0, 1.0],
+            stream: STREAMS.uniform(),
+            haze: HAZE.uniform(),
+            haze_size: 0.0,
+            _pad3: [0.0; 3],
         }
     }
 }
 
-const _: () = assert!(size_of::<SnowConstants>() == 9 * 16);
+const _: () = assert!(size_of::<SnowConstants>() == 13 * 16);
 
 /// `cbuffer Pile` in snow.hlsl: the heights the shader blends to, then from.
 #[repr(C)]
@@ -273,6 +285,8 @@ fn shader_source(quality: Quality) -> String {
          #define XS_PILE_SAMPLES {pile_samples:.1}\n\
          #define XS_PILE_VECS {pile_vecs}\n\
          #define XS_PILE_STEP_SECONDS {PILE_STEP_SECONDS:.1}\n\
+         #define XS_DRIFT_CELL {DRIFT_CELL:.1}\n\
+         #define XS_DRIFT_PERIOD {DRIFT_PERIOD:.1}\n\
          #line 1 \"snow.hlsl\"\n{SHADER_SOURCE}"
     )
 }

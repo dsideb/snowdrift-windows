@@ -14,7 +14,9 @@
 // The same pass draws the snow pile at the bottom of the monitor (heights
 // from src/core/heightmap.rs in a second constant buffer, uploaded only when
 // the pile changed): flakes disappear where they reach the pile, and the pile
-// costs no extra draw.
+// costs no extra draw. In strong wind it also draws spindrift: streaks of
+// snow blown off the pile's crests (the pile's erosion itself is CPU work in
+// the heightmap; this is only its visible part, src/core/spindrift.rs).
 //
 // Up to four depth layers. Each layer is a grid of square cells with at most
 // one flake per cell; a pixel only looks at nearby cells, so the cost does not
@@ -40,6 +42,13 @@ cbuffer Snow : register(b0) {
                       // steps do not jump, with no upload per frame
   float2 u_res;    // monitor size, logical px
   float2 u_pad2;
+  float4 u_drift;  // spindrift: x = signed strength -1..1 (0 = none), y/z = stream offsets near the
+                   // surface / higher up, in XS_DRIFT_CELL units, wrapped at XS_DRIFT_PERIOD,
+                   // w = height gain (1 = default; opacity gain is w*w)
+  float4 u_stream; // bright streams: opacity, height at the threshold, height at full gale (px), noise row height (px)
+  float4 u_haze;   // diffuse haze: same layout
+  float u_haze_size; // haze height, 0..1 like |u_drift.x| but shrinking more slowly than it fades
+  float3 u_pad3;
 };
 
 cbuffer Pile : register(b1) {
@@ -131,6 +140,74 @@ float xs_pile_height(float x) {
   return lerp(xs_pile_sample(i0), xs_pile_sample(i0 + 1.0), s - i0);
 }
 
+// Smooth value noise, 0..1, repeating every XS_DRIFT_PERIOD cells along x.
+float xs_noise(float2 p) {
+  float2 c = floor(p);
+  float2 f = p - c;
+  f = f * f * (3.0 - 2.0 * f);
+  float x0 = xs_mod(float2(c.x, 0.0), XS_DRIFT_PERIOD).x;
+  float x1 = xs_mod(float2(c.x + 1.0, 0.0), XS_DRIFT_PERIOD).x;
+  float a = xs_hash12(float2(x0, c.y) + 5.3);
+  float b = xs_hash12(float2(x1, c.y) + 5.3);
+  float d = xs_hash12(float2(x0, c.y + 1.0) + 5.3);
+  float e = xs_hash12(float2(x1, c.y + 1.0) + 5.3);
+  return lerp(lerp(a, b, f.x), lerp(d, e, f.x), f.y);
+}
+
+// How much snow the wind lifts off the surface at xu px: more on crests and
+// windward slopes (dir = wind direction), smooth in the slope so the sheared
+// streams do not show its knees as straight lines.
+float xs_drift_source(float xu, float dir) {
+  float hu = xs_pile_height(xu);
+  float rise = (hu - xs_pile_height(xu - dir * 12.0)) / 12.0; // > 0 on windward slopes
+  return saturate(hu * 0.33) * (0.2 + 1.4 * smoothstep(-0.16, 0.4, rise));
+}
+
+// Spindrift coverage (0..1) at x px (monitor) / gx px (desktop, for the noise),
+// `up` px above the ground, over a pile `h` px high there. Snow leaves from
+// upwind of here, more from crests and windward slopes, and rises the further
+// it travels. Port of xs_spindrift in snowdrift-gnome's snow.frag.glsl.
+float xs_spindrift(float x, float gx, float up, float h) {
+  float s = abs(u_drift.x);
+  float dir = u_drift.x > 0.0 ? 1.0 : -1.0;
+  float z0 = max(up - h, 0.0);
+  float xu = x - dir * (6.0 + 1.0 * z0);       // where this snow left the surface
+  float hu = xs_pile_height(xu);
+  // The source spreads out as the snow rises (3 taps, wider higher up), so the
+  // pile's slope pattern is not sheared into sharp oblique lines.
+  float sw = 3.0 + 0.6 * z0;
+  float source = 0.25 * xs_drift_source(xu - dir * sw, dir) + 0.5 * xs_drift_source(xu, dir)
+               + 0.25 * xs_drift_source(xu + dir * sw, dir);
+  // Past a crest the stream keeps the crest's height for a while: a plume over the lee.
+  float z = up - max(h, hu - 2.0);
+  float g = u_drift.w;
+  float ztop = lerp(u_stream.y, u_stream.z, s) * g; // where the streams have faded out
+  float lift = ztop * 0.5;                           // e-folding height of the streams
+  float zr = saturate(z / ztop);
+  float fade = exp(-max(z, 0.0) / lift) * smoothstep(-lift, 0.0, up - h) * (1.0 - smoothstep(0.3, 1.0, zr));
+  float row = max(z, 0.0) / u_stream.w;
+  float cx = gx / XS_DRIFT_CELL;
+  float low = xs_noise(float2(cx - u_drift.y, row));
+  float high = xs_noise(float2(cx - u_drift.z, row + 17.0));
+  float n = lerp(low, high, saturate(z / lift));
+  // No holes (Nicolas, 2026-12-01): a gradient from grey (20 %) to white.
+  float dense = lerp(0.2, 1.0, smoothstep(0.1, 0.9, n));
+  float streams = min(1.0, sqrt(s) * g * g * source * fade * dense * u_stream.x);
+
+  // Haze: the fine snow under and around the streams, rising from the surface
+  // right here, higher than the streams and soft.
+  float zh = max(up - h, 0.0);
+  float top = lerp(u_haze.y, u_haze.z, u_haze_size) * g;
+  float hlift = top * 0.55;
+  float hfade = exp(-zh / hlift) * (1.0 - smoothstep(0.55, 1.0, zh / top));
+  float hrow = zh / u_haze.w;
+  float hn = 0.5 * (xs_noise(float2(cx * 0.5 - u_drift.y, hrow + 41.0)) +
+                    xs_noise(float2(cx - u_drift.z + 0.5, hrow + 73.0)));
+  float hsource = saturate(0.25 + hu * 0.05);
+  float haze = min(1.0, sqrt(s) * g * hsource * hfade * (0.35 + 0.65 * hn) * u_haze.x);
+  return 1.0 - (1.0 - streams) * (1.0 - haze);
+}
+
 // Premultiplied output; the swap chain is composed with premultiplied alpha.
 float4 ps_main(float4 pos : SV_Position) : SV_Target {
   float2 local = pos.xy / u_scale; // logical px within the monitor
@@ -145,8 +222,13 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   // Pile: only near the bottom, so most pixels skip the lookups.
   float pa = 0.0;
   float3 pc = float3(0.0, 0.0, 0.0);
+  float da = 0.0;
   float up = u_res.y - u_pile_geom.x - local.y; // px above the ground
-  if (up >= 0.0 && up < u_pile_geom.y) {
+  float top = u_pile_geom.y;
+  if (top > 0.0 && u_drift.x != 0.0) {
+    top += max(lerp(u_stream.y, u_stream.z, abs(u_drift.x)), lerp(u_haze.y, u_haze.z, u_haze_size)) * u_drift.w;
+  }
+  if (up >= 0.0 && up < top) {
     float h = xs_pile_height(local.x);
     // px below the surface, measured across the slope (not straight down) so
     // steep faces get the same 1 px soft edge as flat ones
@@ -156,9 +238,14 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
     // Bluish white in the body, a lit band just under the surface.
     float lit = 1.0 - smoothstep(1.0, 7.0, depth);
     pc = lerp(float3(0.87, 0.91, 0.97), float3(1.0, 1.0, 1.0), 0.85 * lit);
+    // Over the first px of the pile too, fading out with depth, so the
+    // spindrift meets the surface without an edge of its own.
+    if (u_drift.x != 0.0 && depth < 3.0)
+      da = (1.0 - smoothstep(0.0, 3.0, depth)) * xs_spindrift(local.x, px.x, up, h);
   }
 
-  // Flakes end where they reach the pile.
+  // Flakes end where they reach the pile. The spindrift is added light
+  // (premultiplied, no alpha of its own), so it has no border against the pile.
   float fa = a * (1.0 - pa);
-  return float4(u_color * fa + pc * pa, fa + pa);
+  return float4(u_color * fa + pc * pa + u_color * da, fa + pa);
 }
