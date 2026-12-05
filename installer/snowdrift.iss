@@ -20,7 +20,6 @@ AppVerName=Snowdrift {#AppVersion}
 AppPublisher=dsideb
 AppPublisherURL=https://github.com/dsideb/snowdrift-windows
 DefaultDirName={autopf}\Snowdrift
-DefaultGroupName=Snowdrift
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -48,8 +47,9 @@ Source: "{#SourceDir}\snowdrift.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Snowdrift"; Filename: "{app}\snowdrift.exe"; IconFilename: "{app}\snowdrift.ico"
-Name: "{group}\Uninstall Snowdrift"; Filename: "{uninstallexe}"
+; Straight in the Start menu's app list, not in a folder of its own; uninstall
+; is in Settings > Apps like any other app.
+Name: "{autoprograms}\Snowdrift"; Filename: "{app}\snowdrift.exe"; IconFilename: "{app}\snowdrift.ico"
 
 [Registry]
 ; The same value the settings window's "Start with Windows" switch writes.
