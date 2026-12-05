@@ -10,6 +10,8 @@ mod app;
 #[cfg(windows)]
 mod gpu;
 #[cfg(windows)]
+mod ledge_window;
+#[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
 mod settings_window;

@@ -40,18 +40,26 @@ Port of the lying part of snowdrift-gnome's window piles
   snow let go). Up to 32 falls per monitor at once, newest first (the
   small falls of a live resize join up when 50 ms apart or less); windows above the one it
   fell from hide it.
-- **Dragging** (`src/core/drag.rs`): the overlay draws from the last window
-  scan, and Windows shows a dragged window ahead of the overlay's frame (on
-  the test PC ~40-70 ms: snow on the window below reached ~10 px into the
-  dragged window's leading edge). So while a window is dragged it hides the
-  snow under where it was scanned and 60 ms ahead at its current speed, plus
-  3 px. (0.5.1 also drew at full frame rate, 0.5.2 also hid the last 0.1 s of
-  its path: both worse.)
-- **Drawing**: in the same pass as the flakes and the bottom pile. Each
-  overlay gets the ledges over its monitor and up to 32 window rectangles,
-  top first; a ledge pixel is dropped where a window stacked above the
-  ledge's own window covers it. GNOME instead stacks one actor per ledge right
-  above its window; here a single topmost overlay draws everything.
+- **Drawing** (`src/ledge_window.rs`, `src/shaders/ledge.hlsl`): each
+  ledge has its own small click-through window (window width × deepest snow),
+  stacked right above the window it lies on, as GNOME stacks an actor above
+  each window. Windows above it then hide it exactly, in the same
+  composition, with no lag when another window is dragged over it. It is
+  re-stacked each frame if something came between, and redrawn only when its
+  snow changes or eases in after a pile step. When its window moves, the
+  window event hook moves it (snow riding along) or hides it (snow crumbling
+  off) at once, not at the next frame.
+- **Overhang** (Windows only): the snow hangs over the window's top edge by
+  up to 5 px (at most a third of the snow above) and past its left and right
+  ends by up to 6 px (at most half the snow's height there), shaded
+  underneath, both varying slowly (value noise over x and time, redrawn ten
+  times a second). (Up to 0.5.5 the topmost
+  overlay drew all ledges and hid them under rectangles from the last window
+  scan; a dragged window is shown 40–70 ms ahead of such a scan, so snow
+  showed over its edges.)
+- **Falling snow** is still drawn by the topmost overlay, hidden under the
+  windows above the one it fell from (rectangles from the last scan; a
+  dragged window's area is extended 60 ms ahead, `src/core/drag.rs`).
 
 ## Settings
 

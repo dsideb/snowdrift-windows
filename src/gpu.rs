@@ -6,7 +6,6 @@ use std::ffi::c_void;
 
 use snowdrift::core::falls::{FALL_GRAVITY, FALL_ROWS, FALL_SECONDS, MAX_FALLS, PUSH_TAU};
 use snowdrift::core::heightmap::{LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS};
-use snowdrift::core::ledges::MAX_LEDGES;
 use snowdrift::core::snowfield::{
     CELL_PERIOD, Quality, RADIUS, TIME_PERIOD, Uniforms, WOBBLE, WOBBLE_TURNS_MAX, WOBBLE_TURNS_MIN,
 };
@@ -30,6 +29,12 @@ use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIFactory2};
 use windows::core::{Interface, PCSTR, Result, s};
 
 const SHADER_SOURCE: &str = include_str!("shaders/snow.hlsl");
+const LEDGE_SOURCE: &str = include_str!("shaders/ledge.hlsl");
+
+/// Snow on a window overhangs its left and right ends by up to this, logical px.
+pub const SIDE_OVERHANG: f32 = 6.0;
+/// ... and hangs over its top edge by up to this, logical px.
+pub const LIP: f32 = 5.0;
 
 /// Constant buffer layout, matching `cbuffer Snow` in snow.hlsl (16-byte rows).
 #[repr(C)]
@@ -99,44 +104,23 @@ const _: () = assert!(PILE_SAMPLES % 4 == 0 && size_of::<PileConstants>() <= 655
 pub const MAX_OCCLUDERS: usize = 32;
 const LEDGE_VECS: usize = LEDGE_SAMPLES / 4;
 
-/// `cbuffer Ledges` in snow.hlsl: the snow on window tops on one monitor, all
-/// positions in the overlay's logical px.
+/// `cbuffer Ledges` in snow.hlsl: the windows on one monitor that can hide
+/// the falling snow, in the overlay's logical px. (The snow lying on windows
+/// is drawn in its own windows: ledge_window.rs.)
 #[repr(C)]
 pub struct LedgeConstants {
-    /// Left, top edge (the window's), width, tallest sample + 1 px.
-    pub rect: [[f32; 4]; MAX_LEDGES],
-    /// Blend start (shader time, < 0: none), windows above it in `occ`, unused, unused.
-    pub info: [[f32; 4]; MAX_LEDGES],
-    pub heights: [[f32; 4]; MAX_LEDGES * LEDGE_VECS],
-    pub prev: [[f32; 4]; MAX_LEDGES * LEDGE_VECS],
     /// Window rectangles, top first: x, y, width, height.
     pub occ: [[f32; 4]; MAX_OCCLUDERS],
-    /// Ledges, occluders, unused, unused.
+    /// Unused, occluders, unused, unused.
     pub count: [f32; 4],
 }
-
-const _: () = assert!(LEDGE_SAMPLES % 4 == 0 && size_of::<LedgeConstants>() <= 65536);
 
 impl LedgeConstants {
     pub fn empty() -> Box<Self> {
         Box::new(Self {
-            rect: [[0.0; 4]; MAX_LEDGES],
-            info: [[-1.0, 0.0, 0.0, 0.0]; MAX_LEDGES],
-            heights: [[0.0; 4]; MAX_LEDGES * LEDGE_VECS],
-            prev: [[0.0; 4]; MAX_LEDGES * LEDGE_VECS],
             occ: [[0.0; 4]; MAX_OCCLUDERS],
             count: [0.0; 4],
         })
-    }
-
-    /// Ledge `k`'s heights, `LEDGE_SAMPLES` each.
-    pub fn set_heights(&mut self, k: usize, target: &[f32], prev: &[f32]) {
-        let n = LEDGE_SAMPLES.min(target.len()).min(prev.len());
-        for i in 0..n {
-            let (v, c) = (k * LEDGE_VECS + i / 4, i % 4);
-            self.heights[v][c] = target[i];
-            self.prev[v][c] = prev[i];
-        }
     }
 }
 
@@ -180,6 +164,38 @@ impl FallConstants {
     }
 }
 
+/// `cbuffer Ledge` in ledge.hlsl: the snow on one window, in its own window.
+#[repr(C)]
+pub struct LedgeWindowConstants {
+    /// Strip width, strip height (logical px), physical px per logical px, tallest + 1 px.
+    pub geom: [f32; 4],
+    /// x: 0..1 from `prev` to `heights`.
+    pub blend: [f32; 4],
+    /// Room left and right of the window, below its top edge (logical px), time (s), seed.
+    pub pad: [f32; 4],
+    pub heights: [[f32; 4]; LEDGE_VECS],
+    pub prev: [[f32; 4]; LEDGE_VECS],
+}
+
+impl LedgeWindowConstants {
+    pub fn new(geom: [f32; 4], blend: f32, pad: [f32; 4], target: &[f32], prev: &[f32]) -> Self {
+        let mut c = Self {
+            geom,
+            blend: [blend, 0.0, 0.0, 0.0],
+            pad,
+            heights: [[0.0; 4]; LEDGE_VECS],
+            prev: [[0.0; 4]; LEDGE_VECS],
+        };
+        for (i, v) in target.iter().take(LEDGE_SAMPLES).enumerate() {
+            c.heights[i / 4][i % 4] = *v;
+        }
+        for (i, v) in prev.iter().take(LEDGE_SAMPLES).enumerate() {
+            c.prev[i / 4][i % 4] = *v;
+        }
+        c
+    }
+}
+
 pub struct Gpu {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
@@ -188,6 +204,7 @@ pub struct Gpu {
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     constants: ID3D11Buffer,
+    ledge_ps: ID3D11PixelShader,
 }
 
 impl Gpu {
@@ -228,6 +245,10 @@ impl Gpu {
             let mut ps = None;
             device.CreatePixelShader(blob_bytes(&ps_blob), None, Some(&mut ps))?;
 
+            let ledge_blob = compile(&ledge_source(), s!("ps_main"), s!("ps_4_0"))?;
+            let mut ledge_ps = None;
+            device.CreatePixelShader(blob_bytes(&ledge_blob), None, Some(&mut ledge_ps))?;
+
             let desc = D3D11_BUFFER_DESC {
                 ByteWidth: size_of::<SnowConstants>() as u32,
                 Usage: D3D11_USAGE_DYNAMIC,
@@ -246,6 +267,7 @@ impl Gpu {
                 vs: vs.expect("no vertex shader"),
                 ps: ps.expect("no pixel shader"),
                 constants: constants.expect("no constant buffer"),
+                ledge_ps: ledge_ps.expect("no ledge pixel shader"),
             })
         }
     }
@@ -431,6 +453,74 @@ impl Gpu {
     }
 }
 
+impl Gpu {
+    /// A constant buffer for one window's snow (ledge_window.rs).
+    pub fn create_ledge_window_buffer(&self) -> Result<ID3D11Buffer> {
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: size_of::<LedgeWindowConstants>() as u32,
+            Usage: D3D11_USAGE_DYNAMIC,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+            ..Default::default()
+        };
+        let mut buffer = None;
+        unsafe {
+            self.device.CreateBuffer(&desc, None, Some(&mut buffer))?;
+        }
+        Ok(buffer.expect("no ledge window buffer"))
+    }
+
+    /// Draws one window's snow into `target` (width × height px).
+    pub fn draw_ledge(
+        &self,
+        target: &ID3D11RenderTargetView,
+        width: u32,
+        height: u32,
+        buffer: &ID3D11Buffer,
+        constants: &LedgeWindowConstants,
+    ) -> Result<()> {
+        unsafe {
+            let ctx = &self.context;
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+            std::ptr::copy_nonoverlapping(
+                constants as *const LedgeWindowConstants as *const u8,
+                mapped.pData as *mut u8,
+                size_of::<LedgeWindowConstants>(),
+            );
+            ctx.Unmap(buffer, 0);
+            ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: width as f32,
+                Height: height as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.IASetInputLayout(None);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.PSSetShader(&self.ledge_ps, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(buffer.clone())]));
+            ctx.Draw(3, 0);
+            ctx.OMSetRenderTargets(None, None);
+        }
+        Ok(())
+    }
+}
+
+fn ledge_source() -> String {
+    let ledge_samples = LEDGE_SAMPLES as f64;
+    format!(
+        "#define XS_LEDGE_SAMPLES {ledge_samples:.1}\n\
+         #define XS_LEDGE_VECS {LEDGE_VECS}\n\
+         #define XS_SIDE_OVERHANG {SIDE_OVERHANG:.1}\n\
+         #define XS_LIP {LIP:.1}\n\
+         #line 1 \"ledge.hlsl\"\n{LEDGE_SOURCE}"
+    )
+}
+
 fn shader_source(quality: Quality) -> String {
     let reach = match quality {
         Quality::Smooth => 1,
@@ -453,7 +543,6 @@ fn shader_source(quality: Quality) -> String {
          #define XS_DRIFT_CELL {DRIFT_CELL:.1}\n\
          #define XS_LEDGE_SAMPLES {ledge_samples:.1}\n\
          #define XS_LEDGE_VECS {LEDGE_VECS}\n\
-         #define XS_MAX_LEDGES {MAX_LEDGES}\n\
          #define XS_MAX_OCCLUDERS {MAX_OCCLUDERS}\n\
          #define XS_MAX_FALLS {MAX_FALLS}\n\
          #define XS_FALL_SECONDS {FALL_SECONDS:.2}\n\
