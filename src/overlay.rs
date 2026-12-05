@@ -15,7 +15,7 @@
 
 use std::sync::Once;
 
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, S_OK, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT, D3D11_QUERY_DESC,
     D3D11_QUERY_TIMESTAMP, D3D11_QUERY_TIMESTAMP_DISJOINT, ID3D11Buffer, ID3D11Query,
@@ -32,13 +32,14 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
     DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain2,
 };
-use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::Graphics::Gdi::{HMONITOR, MapWindowPoints};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, LWA_ALPHA, MA_NOACTIVATE,
-    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes, ShowWindow,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, IsWindow, LWA_ALPHA,
+    MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WM_MOUSEACTIVATE,
+    WM_NCHITTEST, WNDCLASSW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Interface, Result, w};
 
@@ -71,6 +72,16 @@ struct Timing {
     pending: bool,
 }
 
+/// Where a surface's window goes.
+enum Placement {
+    /// Topmost, in front of ordinary windows.
+    Topmost,
+    /// An ordinary top-level window, stacked by the caller.
+    Ordinary,
+    /// A child of the desktop's wallpaper window (src/desktop.rs).
+    Desktop(crate::desktop::Host),
+}
+
 /// One click-through window and its swap chain.
 struct Surface {
     hwnd: HWND,
@@ -90,11 +101,20 @@ pub struct PileLayer {
     pub rect: RECT,
     /// Something changed since the last draw (new, shown again).
     pub stale: bool,
+    /// In the desktop, between the wallpaper and the icons; otherwise a
+    /// top-level window kept above the desktop (stacking::keep_above_desktop).
+    pub in_desktop: bool,
 }
 
 impl PileLayer {
     pub fn hwnd(&self) -> HWND {
         self.surface.hwnd
+    }
+
+    /// False once its window is gone (Explorer restarted, taking the
+    /// wallpaper window and its children with it).
+    pub fn alive(&self) -> bool {
+        unsafe { IsWindow(Some(self.surface.hwnd)).as_bool() }
     }
 }
 
@@ -137,9 +157,8 @@ impl Monitor {
 }
 
 impl Surface {
-    /// A window over `r` (physical px). `topmost`: in front of ordinary
-    /// windows; otherwise placed by the caller.
-    unsafe fn new(gpu: &Gpu, r: RECT, topmost: bool, render_scale: f32) -> Result<Self> {
+    /// A window over `r` (physical px, screen coordinates).
+    unsafe fn new(gpu: &Gpu, r: RECT, placement: Placement, render_scale: f32) -> Result<Self> {
         unsafe {
             register_class();
             let screen_w = (r.right - r.left).max(1);
@@ -147,28 +166,71 @@ impl Surface {
             let width = ((screen_w as f32 * render_scale).ceil() as u32).max(1);
             let height = ((screen_h as f32 * render_scale).ceil() as u32).max(1);
             let instance = GetModuleHandleW(None)?;
-            let mut ex = WS_EX_NOREDIRECTIONBITMAP
-                | WS_EX_TOOLWINDOW
-                | WS_EX_LAYERED
-                | WS_EX_TRANSPARENT
-                | WS_EX_NOACTIVATE;
-            if topmost {
-                ex |= WS_EX_TOPMOST;
-            }
+            let mut ex =
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+            let (style, parent, pos) = match placement {
+                Placement::Desktop(host) => {
+                    // Child coordinates: from the parent's client area.
+                    let mut p = [POINT {
+                        x: r.left,
+                        y: r.top,
+                    }];
+                    MapWindowPoints(None, Some(host.parent), &mut p);
+                    (WS_CHILD, Some(host.parent), p[0])
+                }
+                Placement::Topmost => {
+                    ex |= WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+                    (
+                        WS_POPUP,
+                        None,
+                        POINT {
+                            x: r.left,
+                            y: r.top,
+                        },
+                    )
+                }
+                Placement::Ordinary => {
+                    ex |= WS_EX_TOOLWINDOW;
+                    (
+                        WS_POPUP,
+                        None,
+                        POINT {
+                            x: r.left,
+                            y: r.top,
+                        },
+                    )
+                }
+            };
             let hwnd = CreateWindowExW(
                 ex,
                 w!("SnowdriftOverlay"),
                 w!("Snowdrift"),
-                WS_POPUP,
-                r.left,
-                r.top,
+                style,
+                pos.x,
+                pos.y,
                 screen_w,
                 screen_h,
-                None,
+                parent,
                 None,
                 Some(instance.into()),
                 None,
             )?;
+            if let Placement::Desktop(crate::desktop::Host {
+                below: Some(icons), ..
+            }) = placement
+            {
+                // Under the icons, over the wallpaper (Windows 11 24H2+).
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(icons),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+
             // A layered window stays invisible until its attributes are set.
             SetLayeredWindowAttributes(hwnd, Default::default(), 255, LWA_ALPHA)?;
 
@@ -250,7 +312,7 @@ impl Overlay {
     pub fn new(gpu: &Gpu, monitor: Monitor, with_timing: bool, render_scale: f32) -> Result<Self> {
         let mut r = monitor.rect;
         r.top += GAP_TOP;
-        let surface = unsafe { Surface::new(gpu, r, true, render_scale)? };
+        let surface = unsafe { Surface::new(gpu, r, Placement::Topmost, render_scale)? };
         let mut timing = Vec::new();
         if with_timing {
             for _ in 0..QUERY_RING {
@@ -282,7 +344,8 @@ impl Overlay {
     }
 
     /// Gives the overlay a pile layer `height` physical px tall (0: none).
-    /// The caller stacks it (stacking::keep_above_desktop).
+    /// It goes in the desktop between the wallpaper and the icons, or, where
+    /// that cannot be done, the caller stacks it (stacking::keep_above_desktop).
     pub fn set_pile_layer(&mut self, gpu: &Gpu, height: i32) -> Result<()> {
         let m = self.monitor.rect;
         let height = height.min(m.bottom - m.top);
@@ -293,7 +356,7 @@ impl Overlay {
         if self
             .pile_layer
             .as_ref()
-            .is_some_and(|p| p.rect.bottom - p.rect.top == height)
+            .is_some_and(|p| p.rect.bottom - p.rect.top == height && p.alive())
         {
             return Ok(());
         }
@@ -302,12 +365,31 @@ impl Overlay {
             ..m
         };
         self.pile_layer = None;
-        let surface = unsafe { Surface::new(gpu, rect, false, 1.0)? };
+        let host = crate::desktop::wallpaper_host();
+        let surface = match host {
+            Some(h) => match unsafe { Surface::new(gpu, rect, Placement::Desktop(h), 1.0) } {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    crate::log(&format!("pile in the desktop failed ({e}), using a window"));
+                    None
+                }
+            },
+            None => {
+                crate::log("no wallpaper window: the pile goes in a window above the desktop");
+                None
+            }
+        };
+        let in_desktop = surface.is_some();
+        let surface = match surface {
+            Some(s) => s,
+            None => unsafe { Surface::new(gpu, rect, Placement::Ordinary, 1.0)? },
+        };
         surface.show(self.visible);
         self.pile_layer = Some(PileLayer {
             surface,
             rect,
             stale: true,
+            in_desktop,
         });
         Ok(())
     }

@@ -30,18 +30,25 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
   overlay is above a taskbar or the hidden-icons pop-up, moves the overlays
   right under the lowest of them. Ordinary windows stay under the falling
   snow.
-- **Behind windows** (0.7.0, Nicolas 2026-12-05): windows go over the pile.
-  The pile and its spindrift are drawn in their own window per monitor, the
-  pile layer (`src/overlay.rs`): a click-through strip along the bottom edge,
-  as tall as the deepest pile plus the highest haze, kept right above the
-  desktop and under every other window (`stacking::keep_above_desktop`,
-  checked every 0.5 s). DWM composites windows over it, so a moving window
-  covers the pile exactly. (A first try masked the pile in the overlay with
-  the scanned window rectangles; they lag a moving window and left a gap.)
+- **Behind windows** (0.7.0, Nicolas 2026-12-05): windows and desktop icons
+  go over the pile. The pile and its spindrift are drawn in their own window
+  per monitor, the pile layer (`src/overlay.rs`): a click-through strip
+  along the bottom edge, as tall as the deepest pile plus the highest haze.
+  It is a child of the desktop's wallpaper window (`src/desktop.rs`: Progman
+  is sent 0x052C to split the wallpaper from the icons, as wallpaper apps
+  do), so it sits over the wallpaper, under the icons and every window, and
+  stays with the desktop on Show desktop. If Explorer restarts the layers are
+  rebuilt; where the desktop cannot be split they fall back to top-level
+  windows kept right above the desktop (`stacking::keep_above_desktop`).
+  Tried first and dropped: masking the pile with the scanned window
+  rectangles (they lag a moving window and left a gap), then a top-level
+  window above the desktop (over the icons, and hidden by Show desktop).
   The same shader draws both, picked by `u_pass`. The pile layer is redrawn
-  only while the pile changes or eases in, or the spindrift blows. Flakes
-  in the overlay still end where they reach the pile, except over windows,
+  only while the pile changes or eases in, or the spindrift blows. Flakes in
+  the overlay still end where they reach the pile, except over windows,
   where they fall on in front.
+- **Minimised windows** keep their snow, parked like windows on another
+  virtual desktop, instead of crumbling (Show desktop minimises them all).
 - **Seams**: where two monitors meet with the same bottom edge, the piles
   run on: snow the wind blows past the edge lands on the next monitor's pile
   instead of drifting up against the edge (the GNOME wall ramp looked like an

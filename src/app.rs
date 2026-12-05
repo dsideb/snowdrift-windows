@@ -359,7 +359,9 @@ impl App {
         crate::stacking::keep_above_desktop(
             self.overlays
                 .iter()
-                .filter_map(|o| o.pile_layer.as_ref().map(|l| l.hwnd())),
+                .filter_map(|o| o.pile_layer.as_ref())
+                .filter(|l| !l.in_desktop)
+                .map(|l| l.hwnd()),
         );
         Ok(())
     }
@@ -880,11 +882,22 @@ impl App {
             self.last_pause_check = now;
             self.update_pause();
             crate::stacking::keep_below_taskbar(self.overlays.iter().map(|o| o.hwnd));
+            // Explorer restarted: the pile windows in the desktop went with it.
+            if self
+                .overlays
+                .iter()
+                .any(|o| o.pile_layer.as_ref().is_some_and(|l| !l.alive()))
+            {
+                crate::log("pile windows gone (Explorer restarted?), rebuilding them");
+                self.update_pile_layers()?;
+            }
             crate::stacking::keep_above_desktop(
                 self.overlays
                     .iter()
                     .filter(|o| o.visible)
-                    .filter_map(|o| o.pile_layer.as_ref().map(|l| l.hwnd())),
+                    .filter_map(|o| o.pile_layer.as_ref())
+                    .filter(|l| !l.in_desktop)
+                    .map(|l| l.hwnd()),
             );
         }
         if now.duration_since(self.last_pile_step).as_secs_f64() >= PILE_STEP_SECONDS {

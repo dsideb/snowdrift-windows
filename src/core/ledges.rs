@@ -6,10 +6,10 @@
 //! with open ends (snow falls off the sides) that only collects where the
 //! window's top edge is open to the sky (spans.rs). When a window moves or
 //! changes width its snow falls off (a FallStart for falls.rs) and the ledge
-//! starts bare; minimised or closed, the ledge goes and its snow falls too.
+//! starts bare; closed, the ledge goes and its snow falls too.
 //! Resized from one side only, just the snow over the part that is gone falls
 //! (side_resize.rs). A window that is still there but off screen (another
-//! virtual desktop) keeps its snow, parked, until it is back.
+//! virtual desktop) or minimised keeps its snow, parked, until it is back.
 
 use super::bottom_pile::BottomPile;
 use super::falls::{FallStart, SIDE_CRUMBLE_PX};
@@ -176,7 +176,7 @@ impl Ledges {
             let gone = !exists(l.id);
             if on_screen(l.id) || gone || l.pile.peak() <= EMPTY || parked >= MAX_PARKED {
                 // Still on screen (maximised, too small, too many) or gone
-                // (minimised, closed): its snow falls off where it was.
+                // (closed): its snow falls off where it was.
                 if (on_screen(l.id) || gone) && l.has_snow() {
                     falls.push(l.fall(None));
                 }

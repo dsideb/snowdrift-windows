@@ -139,8 +139,8 @@ pub fn mark_dirty() {
 pub struct Snapshot {
     /// Windows on screen, bottom first.
     pub windows: Vec<WindowInfo>,
-    /// Windows that exist and are not minimised but are not on screen
-    /// (cloaked: another virtual desktop).
+    /// Windows that exist but are not on screen: minimised, or cloaked
+    /// (another virtual desktop). Their snow is kept.
     pub hidden: Vec<u64>,
     /// Monitors whose frontmost application window (not counting
     /// always-on-top ones) is maximised or covers the whole monitor: the snow
@@ -166,7 +166,13 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
     }
     unsafe fn look_at(hwnd: HWND, ctx: &mut Ctx) {
         unsafe {
-            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return;
+            }
+            // Minimised (one by one or all at once by Show desktop): its
+            // snow is kept, parked, until it is back, rather than crumbling.
+            if IsIconic(hwnd).as_bool() {
+                ctx.hidden.push(hwnd.0 as usize as u64);
                 return;
             }
             let mut pid = 0u32;
