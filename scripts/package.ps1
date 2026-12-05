@@ -9,7 +9,10 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
 
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
-& .\target\release\snowdrift.exe --write-icon target\release\snowdrift.ico
+# snowdrift.exe is a GUI-subsystem app, so `&` would not wait for it to exit.
+Remove-Item target\release\snowdrift.ico -ErrorAction SilentlyContinue
+Start-Process -FilePath .\target\release\snowdrift.exe `
+    -ArgumentList '--write-icon', 'target\release\snowdrift.ico' -Wait -NoNewWindow
 if (-not (Test-Path target\release\snowdrift.ico)) { throw 'icon was not written' }
 
 $iscc = @(
