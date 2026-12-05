@@ -1,0 +1,499 @@
+//! A 1D snow heightmap: the pile at the bottom of each monitor (later also the
+//! snow on window tops). Port of snowdrift-gnome's `src/core/heightmap.ts`;
+//! keep the two in step.
+//!
+//! `samples` heights spread evenly over the width. Each step:
+//!   1. deposit: snowfall rate × a fixed, smooth dune pattern × a little
+//!      per-column jitter, tapering off as the height nears that column's
+//!      capacity (the maximum depth, a little lower in the pattern's troughs);
+//!   2. wind: some loose surface snow moves one sample downwind. Above
+//!      EROSION_THRESHOLD the wind also scours exposed crests and windward
+//!      slopes and drops the snow in the sheltered lee, or against the
+//!      downwind wall, or off the end of a window top;
+//!   3. slope limit (sand-pile style): snow slides from higher to lower
+//!      neighbours past the angle of repose. Mass is conserved;
+//!   4. melt: a constant loss per second everywhere.
+//!
+//! The bottom pile has walls at both ends (the screen edges); a window top has
+//! open ends. Storage is preallocated; `step()` never allocates. Heights are in
+//! logical px; wind and slope work in px, so behaviour does not depend on the
+//! sample spacing.
+
+use super::rng::Rng;
+use super::snowfield::{Layer, RADIUS};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PileParams {
+    /// Highest the pile grows, logical px.
+    pub max_depth: f64,
+    /// Height lost per minute everywhere, logical px. 0 = no melt.
+    pub melt_rate: f64,
+    /// Multiplier on how fast the pile grows. 1 = default.
+    pub growth: f64,
+    /// Multiplier on wind erosion. 0 = off.
+    pub erosion: f64,
+}
+
+impl Default for PileParams {
+    fn default() -> Self {
+        Self { max_depth: 48.0, melt_rate: 1.0, growth: 1.0, erosion: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edges {
+    /// Snow stays in (screen edges).
+    Walls,
+    /// Snow falls off the ends (window tops).
+    Open,
+}
+
+/// Height samples for a monitor's bottom pile.
+pub const PILE_SAMPLES: usize = 256;
+/// Seconds between heightmap steps.
+pub const PILE_STEP_SECONDS: f64 = 2.0;
+/// Spacing at which WIND_TRANSPORT is defined, px.
+const REFERENCE_SPACING: f64 = 3.0;
+/// Steepest slope (dh/dx) the snow holds before it slides: about 35°.
+pub const MAX_SLOPE: f64 = 0.7;
+/// Share of the falling snow's volume that stays in the pile (about 6 px a minute by default).
+pub const PACKING: f64 = 0.135;
+/// Fraction of the loose surface snow moved 3 px downwind per second, per px/s of wind.
+pub const WIND_TRANSPORT: f64 = 0.01;
+/// Depth of the loose surface snow the wind can move, px.
+const LOOSE_DEPTH: f64 = 2.0;
+/// Wind speed below which the wind does not scour, px/s at the front layer.
+pub const EROSION_THRESHOLD: f64 = 45.0;
+const EROSION_RATE: f64 = 0.0006;
+const SCOUR_DEPTH: f64 = 6.0;
+const SHADOW_SLOPE: f64 = 0.25;
+const LEE_CATCH: f64 = 0.5;
+const SHELTER_DEPTH: f64 = 4.0;
+const SETTLE: f64 = 0.02;
+const UPWIND_RAMP: usize = 12;
+const WALL_RAMP_SLOPE: f64 = 0.5;
+const DUNE_AMPLITUDE: f64 = 0.35;
+const JITTER: f64 = 0.6;
+const CAP_VARIATION: f64 = 0.3;
+const DUNE_WAVELENGTHS: [f64; 3] = [640.0, 230.0, 97.0];
+
+/// Clamps user-supplied parameters. Never panics.
+pub fn sanitize_pile(p: PileParams) -> PileParams {
+    let d = PileParams::default();
+    let f = |v: f64, dv: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { dv };
+    PileParams {
+        max_depth: f(p.max_depth, d.max_depth, 4.0, 400.0),
+        melt_rate: f(p.melt_rate, d.melt_rate, 0.0, 60.0),
+        growth: f(p.growth, d.growth, 0.0, 50.0),
+        erosion: f(p.erosion, d.erosion, 0.0, 10.0),
+    }
+}
+
+/// How fast snow piles up on flat ground under the given layers, px of height
+/// per second (before `growth`): per layer, flakes per px² × fall speed ×
+/// flake area. The flake radius scales with the cell, so the cell cancels out.
+pub fn snowfall_rate(layers: &[Layer]) -> f64 {
+    let r = 0.8 * RADIUS;
+    let flux: f64 = layers.iter().map(|l| l.probability * l.fall * std::f64::consts::PI * r * r).sum();
+    flux * PACKING
+}
+
+pub struct Heightmap {
+    /// Distance between samples, px.
+    pub spacing: f64,
+    heights: Vec<f32>,
+    drawn: Vec<f32>,
+    dune: Vec<f32>,
+    moved: Vec<f32>,
+    capacity: Vec<f32>,
+    params: PileParams,
+    rng: Rng,
+    edges: Edges,
+}
+
+impl Heightmap {
+    pub fn new(width: f64, params: PileParams, mut rng: Rng, samples: usize, edges: Edges) -> Self {
+        let count = samples.max(2);
+        let spacing = width.max(1.0) / (count - 1) as f64;
+        let phases: Vec<f64> = DUNE_WAVELENGTHS.iter().map(|_| rng.next_f64() * std::f64::consts::TAU).collect();
+        let mut dune = vec![0f32; count];
+        let mut peak = 0f64;
+        for (i, d) in dune.iter_mut().enumerate() {
+            let x = i as f64 * spacing;
+            let v: f64 = DUNE_WAVELENGTHS
+                .iter()
+                .zip(&phases)
+                .enumerate()
+                .map(|(k, (w, p))| (x / w * std::f64::consts::TAU + p).sin() / (k + 1) as f64)
+                .sum();
+            *d = v as f32;
+            peak = peak.max(v.abs());
+        }
+        if peak > 0.0 {
+            for d in &mut dune {
+                *d = (f64::from(*d) / peak) as f32;
+            }
+        }
+        let mut m = Self {
+            spacing,
+            heights: vec![0.0; count],
+            drawn: vec![0.0; count],
+            dune,
+            moved: vec![0.0; count],
+            capacity: vec![0.0; count],
+            params: sanitize_pile(params),
+            rng,
+            edges,
+        };
+        m.fill_capacity();
+        m
+    }
+
+    pub fn count(&self) -> usize {
+        self.heights.len()
+    }
+
+    pub fn heights(&self) -> &[f32] {
+        &self.heights
+    }
+
+    pub fn max_depth(&self) -> f64 {
+        self.params.max_depth
+    }
+
+    pub fn set_params(&mut self, params: PileParams) {
+        self.params = sanitize_pile(params);
+        let max = self.params.max_depth as f32;
+        for h in &mut self.heights {
+            *h = h.min(max);
+        }
+        self.fill_capacity();
+    }
+
+    fn fill_capacity(&mut self) {
+        let max = self.params.max_depth;
+        for (c, d) in self.capacity.iter_mut().zip(&self.dune) {
+            *c = (max * (1.0 - CAP_VARIATION * (1.0 - f64::from(*d)) / 2.0)) as f32;
+        }
+    }
+
+    /// Restores saved heights, clamped to [0, max_depth]. False, changing nothing, if the count differs.
+    pub fn load(&mut self, values: &[f32]) -> bool {
+        if values.len() != self.count() {
+            return false;
+        }
+        let max = self.params.max_depth as f32;
+        for (h, v) in self.heights.iter_mut().zip(values) {
+            *h = if v.is_finite() { v.clamp(0.0, max) } else { 0.0 };
+        }
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.heights.fill(0.0);
+    }
+
+    /// Advances by `dt` s. `rate`: snowfall, px of height per second; `wind`: px/s, + = right.
+    pub fn step(&mut self, dt: f64, rate: f64, wind: f64) {
+        if dt.is_nan() || dt <= 0.0 {
+            return;
+        }
+        let n = self.count();
+        let PileParams { max_depth, melt_rate, growth, .. } = self.params;
+
+        // 1. Deposit, tapering to zero at the capacity.
+        let amount = rate.max(0.0) * growth * dt;
+        if amount > 0.0 {
+            for i in 0..n {
+                let jitter = JITTER * (self.rng.next_f64() * 2.0 - 1.0);
+                let weight = (1.0 + DUNE_AMPLITUDE * f64::from(self.dune[i]) + jitter).max(0.0);
+                let fill = f64::from(self.heights[i]) / f64::from(self.capacity[i]);
+                self.heights[i] += (amount * weight * (1.0 - fill * fill).max(0.0)) as f32;
+            }
+        }
+
+        // 2. Wind moves loose surface snow one sample downwind.
+        let share = (WIND_TRANSPORT * wind.abs() * dt * REFERENCE_SPACING / self.spacing).min(0.5);
+        if share > 0.0 {
+            let dir: isize = if wind > 0.0 { 1 } else { -1 };
+            for i in 0..n {
+                let j = i as isize + dir;
+                let inside = j >= 0 && j < n as isize;
+                self.moved[i] = if inside || self.edges == Edges::Open {
+                    (share * f64::from(self.heights[i]).min(LOOSE_DEPTH)) as f32
+                } else {
+                    0.0
+                };
+            }
+            for i in 0..n {
+                let v = self.moved[i];
+                if v == 0.0 {
+                    continue;
+                }
+                self.heights[i] -= v;
+                let j = i as isize + dir;
+                if j >= 0 && j < n as isize {
+                    self.heights[j as usize] += v;
+                }
+            }
+        }
+
+        // 2b. Erosion.
+        self.erode(dt, wind);
+        // 3. Slope limit.
+        self.relax();
+        // 4. Melt, and keep within [0, max_depth].
+        let melt = (melt_rate / 60.0 * dt) as f32;
+        let max = max_depth as f32;
+        for h in &mut self.heights {
+            *h = (*h - melt).clamp(0.0, max);
+        }
+    }
+
+    /// Largest change of any sample since `mark_drawn()`, px.
+    pub fn max_change(&self) -> f32 {
+        self.heights.iter().zip(&self.drawn).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    }
+
+    pub fn mark_drawn(&mut self) {
+        self.drawn.copy_from_slice(&self.heights);
+    }
+
+    /// Total snow, px².
+    pub fn total(&self) -> f64 {
+        self.heights.iter().map(|&h| f64::from(h)).sum::<f64>() * self.spacing
+    }
+
+    /// Tallest sample, px.
+    pub fn peak(&self) -> f32 {
+        self.heights.iter().copied().fold(0.0, f32::max)
+    }
+
+    fn erode(&mut self, dt: f64, wind: f64) {
+        let excess = wind.abs() - EROSION_THRESHOLD;
+        let strength = self.params.erosion;
+        if excess <= 0.0 || strength <= 0.0 {
+            return;
+        }
+        let lift = (EROSION_RATE * excess * dt * strength).min(0.5);
+        let n = self.count();
+        let right = wind > 0.0;
+        let spacing = self.spacing;
+        let drop = SHADOW_SLOPE * spacing;
+        let h = &mut self.heights;
+        let mut carry = 0.0f64;
+        let mut shadow = f64::NEG_INFINITY;
+        let mut upwind = f64::from(if right { h[0] } else { h[n - 1] });
+        for k in 0..n {
+            let i = if right { k } else { n - 1 - k };
+            let here = f64::from(h[i]);
+            if k > 0 {
+                shadow = shadow.max(upwind) - drop;
+            }
+            let shelter = shadow - here;
+            let mut v = here;
+            if shelter > 0.0 {
+                let catch_share = LEE_CATCH * (shelter / SHELTER_DEPTH).min(1.0);
+                let d = (carry * catch_share).min(shelter);
+                v += d;
+                carry -= d;
+            } else {
+                let rise = if k > 0 { (here - upwind) / spacing } else { 0.0 };
+                let exposure = (1.0 + 2.0 * rise).clamp(0.3, 2.5);
+                let edge = if self.edges == Edges::Walls && k < UPWIND_RAMP {
+                    (k + 1) as f64 / (UPWIND_RAMP + 1) as f64
+                } else {
+                    1.0
+                };
+                let take = lift * exposure * edge * here.min(SCOUR_DEPTH);
+                let settle = carry * SETTLE;
+                v += settle - take;
+                carry += take - settle;
+            }
+            upwind = here;
+            h[i] = v as f32;
+        }
+        if self.edges == Edges::Walls && carry > 0.0 {
+            self.fill_against_wall(carry, right);
+        }
+    }
+
+    /// Drops `amount` against the downwind wall as a ramp rising at WALL_RAMP_SLOPE.
+    fn fill_against_wall(&mut self, amount: f64, right: bool) {
+        let n = self.count();
+        let fall = WALL_RAMP_SLOPE * self.spacing;
+        let h = &mut self.heights;
+        let index = |k: usize| if right { n - 1 - k } else { k };
+        let fill_under = |h: &mut [f32], top: f64, apply: bool| -> f64 {
+            let mut sum = 0.0;
+            for k in 0..n {
+                let level = top - k as f64 * fall;
+                if level <= 0.0 {
+                    break;
+                }
+                let i = index(k);
+                let d = level - f64::from(h[i]);
+                if d > 0.0 {
+                    sum += d;
+                    if apply {
+                        h[i] = level as f32;
+                    }
+                }
+            }
+            sum
+        };
+        let (mut lo, mut hi) = (0.0, f64::from(h[index(0)]) + amount);
+        for _ in 0..30 {
+            let mid = (lo + hi) / 2.0;
+            if fill_under(h, mid, false) < amount {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        fill_under(h, lo, true);
+    }
+
+    fn relax(&mut self) {
+        let limit = (MAX_SLOPE * self.spacing) as f32;
+        let n = self.count();
+        let h = &mut self.heights;
+        let slide = |h: &mut [f32], a: usize, b: usize| {
+            let d = h[a] - h[b];
+            if d > limit {
+                let m = (d - limit) / 2.0;
+                h[a] -= m;
+                h[b] += m;
+            } else if d < -limit {
+                let m = (-d - limit) / 2.0;
+                h[a] += m;
+                h[b] -= m;
+            }
+        };
+        for i in 0..n - 1 {
+            slide(h, i, i + 1);
+        }
+        for i in (1..n).rev() {
+            slide(h, i, i - 1);
+        }
+        if self.edges == Edges::Open {
+            for i in [0, n - 1] {
+                if h[i] > limit {
+                    h[i] = limit + (h[i] - limit) / 2.0;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::snowfield::{SnowParams, build_layers};
+
+    const STEP: f64 = 0.25;
+
+    fn run(m: &mut Heightmap, seconds: f64, rate: f64, wind: f64) {
+        let mut t = 0.0;
+        while t < seconds {
+            m.step(STEP, rate, wind);
+            t += STEP;
+        }
+    }
+
+    fn steepest(m: &Heightmap) -> f64 {
+        m.heights().windows(2).map(|w| f64::from((w[0] - w[1]).abs()) / m.spacing).fold(0.0, f64::max)
+    }
+
+    fn map(width: f64, p: PileParams, seed: u32) -> Heightmap {
+        Heightmap::new(width, p, Rng::new(seed), PILE_SAMPLES, Edges::Walls)
+    }
+
+    #[test]
+    fn samples_cover_the_whole_width() {
+        let m = map(1920.0, PileParams::default(), 1);
+        assert_eq!(m.count(), PILE_SAMPLES);
+        assert!(((m.count() - 1) as f64 * m.spacing - 1920.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn default_snow_grows_a_few_px_a_minute() {
+        let rate = snowfall_rate(&build_layers(SnowParams::default()));
+        assert!(rate * 60.0 > 4.0 && rate * 60.0 < 8.0, "{}", rate * 60.0);
+        let heavy = snowfall_rate(&build_layers(SnowParams { density: 1.0, ..Default::default() }));
+        assert!((heavy - 2.0 * rate).abs() < 1e-9);
+    }
+
+    #[test]
+    fn deterministic_for_a_seed() {
+        let mut a = map(800.0, PileParams::default(), 5);
+        let mut b = map(800.0, PileParams::default(), 5);
+        run(&mut a, 120.0, 0.1, 30.0);
+        run(&mut b, 120.0, 0.1, 30.0);
+        assert_eq!(a.heights(), b.heights());
+    }
+
+    #[test]
+    fn grows_stays_under_max_and_keeps_slopes_natural() {
+        let p = PileParams::default();
+        let mut m = map(1920.0, p, 2);
+        run(&mut m, 60.0, 0.1, 0.0);
+        let mean = m.total() / ((m.count() - 1) as f64 * m.spacing);
+        assert!(mean > 4.0 && mean < 8.0, "{mean}");
+        run(&mut m, 3600.0, 0.1, 0.0);
+        assert!(f64::from(m.peak()) <= p.max_depth + 1e-4);
+        assert!(f64::from(m.peak()) > p.max_depth * 0.8, "{}", m.peak());
+        assert!(steepest(&m) < MAX_SLOPE * 1.5, "{}", steepest(&m));
+        let min = m.heights().iter().copied().fold(f32::MAX, f32::min);
+        assert!(f64::from(m.peak() - min) > p.max_depth * 0.1);
+    }
+
+    #[test]
+    fn wind_piles_snow_downwind_without_creating_snow() {
+        let p = PileParams { max_depth: 400.0, melt_rate: 0.0, ..Default::default() };
+        let mut still = map(900.0, p, 3);
+        let mut windy = map(900.0, p, 3);
+        run(&mut still, 300.0, 0.1, 0.0);
+        run(&mut windy, 300.0, 0.1, 120.0);
+        assert!((still.total() - windy.total()).abs() / still.total() < 1e-2);
+        let third = windy.count() / 3;
+        let avg = |m: &Heightmap, r: std::ops::Range<usize>| {
+            let len = r.len() as f64;
+            m.heights()[r].iter().map(|&h| f64::from(h)).sum::<f64>() / len
+        };
+        let left = avg(&windy, 0..third);
+        let right = avg(&windy, windy.count() - third..windy.count());
+        assert!(right > left * 1.2, "{left} {right}");
+    }
+
+    #[test]
+    fn melts_when_snow_stops() {
+        let mut m = map(600.0, PileParams { melt_rate: 6.0, ..Default::default() }, 4);
+        run(&mut m, 120.0, 0.2, 0.0);
+        assert!(m.peak() > 5.0);
+        run(&mut m, 1200.0, 0.0, 0.0);
+        assert_eq!(m.peak(), 0.0);
+    }
+
+    #[test]
+    fn open_ends_lose_snow_in_wind() {
+        let p = PileParams { melt_rate: 0.0, ..Default::default() };
+        let mut m = Heightmap::new(400.0, p, Rng::new(6), 64, Edges::Open);
+        run(&mut m, 120.0, 0.2, 0.0);
+        let before = m.total();
+        run(&mut m, 120.0, 0.0, 150.0);
+        assert!(m.total() < before * 0.95, "{} {}", m.total(), before);
+    }
+
+    #[test]
+    fn load_checks_length_and_clamps() {
+        let mut m = map(300.0, PileParams::default(), 7);
+        assert!(!m.load(&[1.0, 2.0]));
+        let mut v = vec![10.0f32; PILE_SAMPLES];
+        v[0] = 1000.0;
+        v[1] = f32::NAN;
+        assert!(m.load(&v));
+        assert_eq!(m.heights()[0], 48.0);
+        assert_eq!(m.heights()[1], 0.0);
+    }
+}
