@@ -29,7 +29,10 @@ Port of the lying part of snowdrift-gnome's window piles
   crumbles off; minimised or closed, its ledge goes and the snow falls too.
   Resized from the left or right edge only, just the snow over the part that
   is gone falls, or a small band at the old edge when it grows; the rest
-  stays put (`src/core/side_resize.rs`, port of GNOME's `sideResize.ts`). A
+  stays put (`src/core/side_resize.rs`, port of GNOME's `sideResize.ts`).
+  On a shrink the falling snow starts inside the window, under the new
+  rounded end, with what that end gives up, so no gap shows between the
+  snow left on top and the border (Windows only, since 0.6.2). A
   window being dragged gets no new snow until it is let go. A window on
   another virtual desktop keeps its snow until it is back.
 - **Crumbling** (`src/core/falls.rs`, `xs_falls` in `snow.hlsl`): port of the
@@ -50,8 +53,8 @@ Port of the lying part of snowdrift-gnome's window piles
   window event hook moves it (snow riding along) or hides it (snow crumbling
   off) at once, not at the next frame.
 - **Overhang** (Windows only): the snow hangs over the window's top edge by
-  up to 5 px (at most a third of the snow above) and past its left and right
-  ends by up to 6 px (at most half the snow's height there), shaded
+  up to 4 px (at most a third of the snow above) and past its left and right
+  ends by up to 4 px (at most half the snow's height there), shaded
   underneath, both varying slowly (value noise over x and time, redrawn ten
   times a second). (Up to 0.5.5 the topmost
   overlay drew all ledges and hid them under rectangles from the last window
