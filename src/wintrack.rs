@@ -7,7 +7,7 @@
 //! The snow thread then enumerates the windows again, at most once a frame:
 //! no polling while nothing changes.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use snowdrift::core::ledges::WindowInfo;
 use snowdrift::core::spans::Rect;
@@ -28,6 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 static DIRTY: AtomicBool = AtomicBool::new(true);
+/// The window being moved or resized with the mouse (0: none).
+static GRABBED: AtomicU64 = AtomicU64::new(0);
 
 /// Smallest window that holds snow, physical px (GNOME: 120 x 60 logical).
 const MIN_WIDTH: i32 = 120;
@@ -67,6 +69,7 @@ impl Hooks {
             crate::log("window tracking: some event hooks failed");
         }
         DIRTY.store(true, Ordering::Relaxed);
+        GRABBED.store(0, Ordering::Relaxed);
         Self(hooks)
     }
 }
@@ -97,7 +100,20 @@ unsafe extern "system" fn on_event(
     if event == EVENT_OBJECT_LOCATIONCHANGE && unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
         return;
     }
+    if event == EVENT_SYSTEM_MOVESIZESTART {
+        GRABBED.store(hwnd.0 as usize as u64, Ordering::Relaxed);
+    } else if event == EVENT_SYSTEM_MOVESIZEEND {
+        GRABBED.store(0, Ordering::Relaxed);
+    }
     DIRTY.store(true, Ordering::Relaxed);
+}
+
+/// The window being moved or resized with the mouse, if any (its id as in WindowInfo).
+pub fn grabbed() -> Option<u64> {
+    match GRABBED.load(Ordering::Relaxed) {
+        0 => None,
+        id => Some(id),
+    }
 }
 
 /// True (once) when the windows changed since the last call.

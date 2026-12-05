@@ -70,6 +70,17 @@ cbuffer Ledges : register(b2) {
   float4 u_ledge_count;               // x: ledges, y: rectangles in u_occ
 };
 
+// Snow crumbling off windows (src/core/falls.rs), in this overlay's logical
+// px; uploaded every frame while anything falls.
+cbuffer Falls : register(b3) {
+  float4 u_fall_geom[XS_MAX_FALLS];   // strip's left end, the window's old top edge, strip width, tallest height + 1 px
+  float4 u_fall_motion[XS_MAX_FALLS]; // seconds since it let go, wind px/s, the window's push px/s (x right, y down)
+  float4 u_fall_info[XS_MAX_FALLS];   // hold, random seed, windows above it in u_occ, fall zone px
+  float4 u_fall_box[XS_MAX_FALLS];    // where its clumps can be, from (left end, edge): left, top, right, bottom
+  float4 u_fall_h[XS_MAX_FALLS * XS_LEDGE_VECS]; // heights, 4 samples per float4
+  float4 u_fall_count;                // x: falls
+};
+
 #define XS_TAU 6.28318530718
 
 #if XS_REACH == 0
@@ -232,6 +243,161 @@ float xs_ledges(float2 p, out float3 colour) {
   return cover;
 }
 
+// Falling snow: port of the crumbling mode of snowdrift-gnome's
+// ledge.frag.glsl. The snow that let go is cut into square cells; each cell
+// stays in place until its own random moment, then drops as a soft clump:
+// random push, gravity, wind, shrinking and fading as it goes. Positions are
+// a closed-form function of the age, so the CPU only sends the age each
+// frame for XS_FALL_SECONDS. A pixel finds the clumps that can cover it by
+// looking at the cells in its column (and two columns on each side, the most
+// a clump drifts) of every row, once for powder and once for chunks (they
+// ride the wind at different speeds): 2 x 5 x XS_FALL_ROWS cells.
+
+float xs_fall_sample(int f, float i) {
+  float v = floor(i * 0.25);
+  float4 pick = float4(i - v * 4.0 == float4(0.0, 1.0, 2.0, 3.0));
+  return dot(u_fall_h[f * XS_LEDGE_VECS + (int)v], pick);
+}
+
+float xs_fall_height(int f, float x, float width) {
+  float s = saturate(x / width) * (XS_LEDGE_SAMPLES - 1.0);
+  float i0 = min(floor(s), XS_LEDGE_SAMPLES - 2.0);
+  return lerp(xs_fall_sample(f, i0), xs_fall_sample(f, i0 + 1.0), s - i0);
+}
+
+// As xs_ledge_shaped; `shape` 0 turns the rounded ends off (side-resize
+// slices: their ends are cuts, not ends).
+float xs_fall_shaped(int f, float x, float width, float top, float shape) {
+  float h = xs_fall_height(f, x, width);
+  float reach = min(4.0 + 1.2 * top, 0.3 * width);
+  float d = min(x, width - x);
+  if (shape > 0.0 && d < reach) {
+    bool left = x < 0.5 * width;
+    float hr = xs_fall_height(f, left ? reach : width - reach, width);
+    float hn = xs_fall_height(f, left ? 0.35 * reach : width - 0.35 * reach, width);
+    float on = saturate(hn / (0.15 * hr + 0.01));
+    float e = 1.0 - max(d, 0.0) / reach;
+    h = max(h, on * hr * sqrt(max(1.0 - e * e, 0.0)));
+  }
+  return h;
+}
+
+// Moment (s) the cell in row r lets go: random, upper rows a bit later.
+float xs_fall_delay(float3 h, float r, float hold) {
+  return (0.25 * h.z + 0.03 * r) * hold;
+}
+
+// Coverage of fall `f` at `p` (logical px), and its colour.
+float xs_fall(int f, float2 p, out float3 colour) {
+  colour = float3(0.93, 0.95, 0.99);
+  float4 g = u_fall_geom[f];
+  float4 m = u_fall_motion[f];
+  float4 info = u_fall_info[f];
+  float t = m.x;
+  float top = g.w;
+  float w = g.z;
+  float x = p.x - g.x;      // px from the strip's left end
+  float up = g.y - p.y;     // px above the window's old top edge
+  float hold = info.x;
+  float seed = info.y;
+  float shape = step(0.5, hold); // whole-ledge falls keep the rounded ends
+  float s = max(3.0, ceil(top / (float)XS_FALL_ROWS)); // cell size
+  // The wind (from when the snow let go) carries the loose snow with it: the
+  // cloud speeds up to the wind's speed in about 0.4 s.
+  float drift = m.y * (t - 0.4 * (1.0 - exp(-t / 0.4)));
+  // The snow keeps the window's sideways momentum, which the air takes away
+  // in about XS_PUSH_TAU s (the same for all clumps: they move as a cloud).
+  float pushx = m.z * XS_PUSH_TAU * (1.0 - exp(-t / XS_PUSH_TAU));
+  // A window that stands still (minimised, closed, resized) gives no push:
+  // then a small push down so nothing hangs still.
+  float still = 1.0 - smoothstep(20.0, 60.0, length(m.zw));
+
+  float pa = 0.0;
+  // Cells that have not let go yet are drawn as lying snow.
+  if (up >= 0.0 && up < top && x >= 0.0 && x <= w) {
+    float c = floor(x / s);
+    float r = floor(up / s);
+    if (t < xs_fall_delay(xs_hash32(float2(c + seed, r) + 7.31), r, hold)) {
+      float depth = xs_fall_shaped(f, x, w, top, shape) - up;
+      pa = smoothstep(-0.5, 0.5, depth);
+      colour = xs_ledge_body(depth, up);
+    }
+  }
+
+  // Loose clumps.
+  float life = 1.0 - smoothstep(0.75 * XS_FALL_SECONDS, XS_FALL_SECONDS, t);
+  float ground = 1.0 - smoothstep(0.4, 1.0, -up / max(info.w, 1.0));
+  float ca = 0.0;
+  // Two passes: powder (mode 0) rides the wind fully, chunks (mode 1) at
+  // 0.55 of it. Each pass looks at the 5 columns around where its class of
+  // clump would have come from, and skips the other class.
+  [loop] for (int mode = 0; mode < 2; mode++) {
+    bool chunks = mode == 1;
+    float wd = drift * (chunks ? 0.55 : 1.0) + pushx;
+    float c0 = floor((x - wd) / s);
+    [loop] for (int i = -2; i <= 2; i++) {
+      float c = c0 + (float)i;
+      float cx = (c + 0.5) * s;
+      if (cx < 0.0 || cx > w) continue;
+      float h = xs_fall_shaped(f, cx, w, top, shape);
+      [loop] for (int j = 0; j < XS_FALL_ROWS; j++) {
+        float r = (float)j;
+        float fill = saturate(h / s - r);
+        if (fill < 0.1) break; // this row and the ones above are empty
+        float3 rnd = xs_hash32(float2(c + seed, r) + 7.31);
+        // Size: mostly powder, a few chunks (cube of a uniform random); a chunk is k > 0.25.
+        float k = frac(rnd.y * 13.71 + rnd.x * 5.37);
+        k = k * k * k;
+        if ((k > 0.25) != chunks) continue;
+        float age = t - xs_fall_delay(rnd, r, hold);
+        if (age <= 0.0) continue;
+        // Random sideways spread of at most 1 cell over the whole fall.
+        float vx = (rnd.x - 0.5) * 2.0 * s / XS_FALL_SECONDS;
+        // Vertically each clump keeps 70-100 % of the window's speed (up or
+        // down), then gravity takes over.
+        float vy = lerp(-m.w * (0.7 + 0.3 * rnd.z), -(25.0 + 35.0 * rnd.y), still);
+        // Powder floats, chunks drop: gravity from 0.5x (random) up to 1.4x (big).
+        float gr = XS_FALL_GRAVITY * (0.5 + 0.4 * frac(rnd.x * 7.13 + rnd.z * 3.71) + 0.5 * k);
+        float2 cp = float2(cx + vx * age + wd,
+                           (r + 0.5 * fill) * s + vy * age - 0.5 * gr * age * age);
+        // Radius 0.35 to 1.4 cells, shrinking as it falls; the bigger ones also last longer.
+        float rad = lerp(0.35, 1.4, k) * s * sqrt(fill) * lerp(1.0, 0.45, age / XS_FALL_SECONDS);
+        float d = length(float2(x, up) - cp);
+        // Each clump starts fading soon after it lets go and is gone ~1.1 s later (chunks ~1.4 s).
+        float fade = 1.0 - smoothstep(0.1, (0.7 + 0.2 * k) * XS_FALL_SECONDS, age);
+        ca = max(ca, fade * (1.0 - smoothstep(rad - 0.7, rad + 0.5, d)));
+      }
+    }
+  }
+  ca *= life * ground;
+  if (ca > pa) {
+    colour = float3(0.93, 0.95, 0.99);
+    return ca;
+  }
+  return pa;
+}
+
+// Coverage of all the falling snow at `p`, and its colour.
+float xs_falls(float2 p, out float3 colour) {
+  colour = float3(0.0, 0.0, 0.0);
+  float cover = 0.0;
+  int n = (int)u_fall_count.x;
+  [loop] for (int f = 0; f < XS_MAX_FALLS; f++) {
+    if (f >= n) break;
+    float4 b = u_fall_box[f];
+    float2 rel = p - u_fall_geom[f].xy;
+    if (rel.x < b.x || rel.x > b.z || rel.y < b.y || rel.y > b.w) continue;
+    if (xs_occluded(p, (int)u_fall_info[f].z)) continue;
+    float3 c;
+    float a = xs_fall(f, p, c);
+    if (a > cover) {
+      cover = a;
+      colour = c;
+    }
+  }
+  return cover;
+}
+
 // Smooth value noise, 0..1, repeating every XS_DRIFT_PERIOD cells along x.
 float xs_noise(float2 p) {
   float2 c = floor(p);
@@ -343,5 +509,14 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   // Snow on window tops, over the flakes and the pile.
   float3 lc = float3(0.0, 0.0, 0.0);
   float la = u_ledge_count.x > 0.0 ? xs_ledges(local, lc) : 0.0;
+  // Snow crumbling off windows.
+  if (u_fall_count.x > 0.0) {
+    float3 fc;
+    float fa2 = xs_falls(local, fc);
+    if (fa2 > la) {
+      la = fa2;
+      lc = fc;
+    }
+  }
   return float4(lc * la, la) + under * (1.0 - la);
 }

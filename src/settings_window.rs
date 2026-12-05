@@ -68,6 +68,7 @@ const ID_BATTERY: i32 = 201;
 const ID_AUTOSTART: i32 = 202;
 const ID_PILE: i32 = 203;
 const ID_WINDOW_PILE: i32 = 204;
+const ID_CRUMBLE: i32 = 205;
 const ID_RATE: i32 = 300;
 const ID_QUALITY: i32 = 301;
 const ID_RESET: i32 = 400;
@@ -365,7 +366,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 b.slider(sl, &s);
             }
         });
-        let pile_rows = 2 + PILE_SLIDERS.len() + WINDOW_SLIDERS.len();
+        let pile_rows = 3 + PILE_SLIDERS.len() + WINDOW_SLIDERS.len();
         b.group("Snow piles", pile_rows as i32 * ROW, |b| {
             b.check(
                 ID_PILE,
@@ -383,6 +384,11 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             for sl in &WINDOW_SLIDERS {
                 b.slider(sl, &s);
             }
+            b.check(
+                ID_CRUMBLE,
+                "Crumble when windows move",
+                s.pile.window_crumble,
+            );
         });
         b.group("Behaviour", 4 * ROW, |b| {
             let rate = b.combo(ID_RATE, "Frame rate", &RATES);
@@ -666,6 +672,12 @@ fn refresh(hwnd: HWND) {
             None,
         );
         SendMessageW(
+            item(hwnd, ID_CRUMBLE),
+            BM_SETCHECK,
+            Some(WPARAM(s.pile.window_crumble as usize)),
+            None,
+        );
+        SendMessageW(
             item(hwnd, ID_BATTERY),
             BM_SETCHECK,
             Some(WPARAM(s.pause_on_battery as usize)),
@@ -691,6 +703,9 @@ fn sync_enabled(hwnd: HWND, s: &Settings) {
         unsafe {
             let _ = EnableWindow(item(hwnd, sl.id), on);
         }
+    }
+    unsafe {
+        let _ = EnableWindow(item(hwnd, ID_CRUMBLE), s.pile.windows);
     }
 }
 
@@ -734,6 +749,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let on = checked(hwnd, ID_WINDOW_PILE);
                         store::update(|s| s.pile.windows = on);
                         sync_enabled(hwnd, &store::current());
+                    }
+                    (ID_CRUMBLE, BN_CLICKED) => {
+                        let on = checked(hwnd, ID_CRUMBLE);
+                        store::update(|s| s.pile.window_crumble = on);
                     }
                     (ID_PILE, BN_CLICKED) => {
                         let on = checked(hwnd, ID_PILE);

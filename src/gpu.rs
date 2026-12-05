@@ -4,6 +4,7 @@
 
 use std::ffi::c_void;
 
+use snowdrift::core::falls::{FALL_GRAVITY, FALL_ROWS, FALL_SECONDS, MAX_FALLS, PUSH_TAU};
 use snowdrift::core::heightmap::{LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS};
 use snowdrift::core::ledges::MAX_LEDGES;
 use snowdrift::core::snowfield::{
@@ -139,6 +140,46 @@ impl LedgeConstants {
     }
 }
 
+/// `cbuffer Falls` in snow.hlsl: snow crumbling off windows on one monitor
+/// (core/falls.rs), uploaded every frame while any falls. Positions in the
+/// overlay's logical px.
+#[repr(C)]
+pub struct FallConstants {
+    /// Strip's left end, the window's old top edge, strip width, tallest height + 1 px.
+    pub geom: [[f32; 4]; MAX_FALLS],
+    /// Seconds since it let go, wind px/s, the window's push x and y px/s (y down).
+    pub motion: [[f32; 4]; MAX_FALLS],
+    /// Hold, random seed, windows above it in the ledges' occluders, fall zone px.
+    pub info: [[f32; 4]; MAX_FALLS],
+    /// Where its clumps can be, relative to (left end, edge): left, top, right, bottom.
+    pub bounds: [[f32; 4]; MAX_FALLS],
+    pub heights: [[f32; 4]; MAX_FALLS * LEDGE_VECS],
+    /// Falls, unused x3.
+    pub count: [f32; 4],
+}
+
+const _: () = assert!(size_of::<FallConstants>() <= 65536);
+
+impl FallConstants {
+    pub fn empty() -> Box<Self> {
+        Box::new(Self {
+            geom: [[0.0; 4]; MAX_FALLS],
+            motion: [[0.0; 4]; MAX_FALLS],
+            info: [[0.0; 4]; MAX_FALLS],
+            bounds: [[0.0; 4]; MAX_FALLS],
+            heights: [[0.0; 4]; MAX_FALLS * LEDGE_VECS],
+            count: [0.0; 4],
+        })
+    }
+
+    /// Fall `k`'s heights, `LEDGE_SAMPLES` of them.
+    pub fn set_heights(&mut self, k: usize, heights: &[f32]) {
+        for (i, h) in heights.iter().take(LEDGE_SAMPLES).enumerate() {
+            self.heights[k * LEDGE_VECS + i / 4][i % 4] = *h;
+        }
+    }
+}
+
 pub struct Gpu {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
@@ -263,6 +304,40 @@ impl Gpu {
         Ok(buffer.expect("no ledge buffer"))
     }
 
+    /// A constant buffer for one monitor's falling snow.
+    pub fn create_fall_buffer(&self) -> Result<ID3D11Buffer> {
+        let data = FallConstants::empty();
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: size_of::<FallConstants>() as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: &*data as *const FallConstants as *const c_void,
+            ..Default::default()
+        };
+        let mut buffer = None;
+        unsafe {
+            self.device
+                .CreateBuffer(&desc, Some(&init), Some(&mut buffer))?;
+        }
+        Ok(buffer.expect("no fall buffer"))
+    }
+
+    pub fn upload_falls(&self, buffer: &ID3D11Buffer, data: &FallConstants) {
+        unsafe {
+            self.context.UpdateSubresource(
+                buffer,
+                0,
+                None,
+                data as *const FallConstants as *const c_void,
+                0,
+                0,
+            );
+        }
+    }
+
     pub fn upload_ledges(&self, buffer: &ID3D11Buffer, data: &LedgeConstants) {
         unsafe {
             self.context.UpdateSubresource(
@@ -305,8 +380,8 @@ impl Gpu {
         width: u32,
         height: u32,
         constants: &SnowConstants,
-        pile: &ID3D11Buffer,
-        ledges: &ID3D11Buffer,
+        // cbuffers Pile, Ledges and Falls.
+        [pile, ledges, falls]: [&ID3D11Buffer; 3],
     ) -> Result<()> {
         unsafe {
             let ctx = &self.context;
@@ -344,6 +419,7 @@ impl Gpu {
                     Some(self.constants.clone()),
                     Some(pile.clone()),
                     Some(ledges.clone()),
+                    Some(falls.clone()),
                 ]),
             );
             // The shader writes every pixel (premultiplied, transparent where
@@ -379,6 +455,11 @@ fn shader_source(quality: Quality) -> String {
          #define XS_LEDGE_VECS {LEDGE_VECS}\n\
          #define XS_MAX_LEDGES {MAX_LEDGES}\n\
          #define XS_MAX_OCCLUDERS {MAX_OCCLUDERS}\n\
+         #define XS_MAX_FALLS {MAX_FALLS}\n\
+         #define XS_FALL_SECONDS {FALL_SECONDS:.2}\n\
+         #define XS_FALL_ROWS {FALL_ROWS}\n\
+         #define XS_FALL_GRAVITY {FALL_GRAVITY:.1}\n\
+         #define XS_PUSH_TAU {PUSH_TAU:.2}\n\
          #define XS_DRIFT_PERIOD {DRIFT_PERIOD:.1}\n\
          #line 1 \"snow.hlsl\"\n{SHADER_SOURCE}"
     )

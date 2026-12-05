@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use snowdrift::core::bottom_pile::BottomPile;
+use snowdrift::core::falls::{Fall, FallStart, MAX_FALLS};
 use snowdrift::core::frame_stats::{FrameStats, format_summary};
 use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
 use snowdrift::core::ledges::{Ledges, MAX_LEDGES, WindowInfo};
@@ -35,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Result};
 
-use crate::gpu::{Gpu, LedgeConstants, MAX_OCCLUDERS, SnowConstants};
+use crate::gpu::{FallConstants, Gpu, LedgeConstants, MAX_OCCLUDERS, SnowConstants};
 use crate::overlay::{Monitor, Overlay};
 
 /// Set by the tray window (UI thread) when monitors change; the snow thread
@@ -190,6 +191,10 @@ pub struct App {
     windows: Vec<WindowInfo>,
     /// Bumped whenever what the overlays draw of the ledges changes.
     ledge_version: u64,
+    /// Snow crumbling off windows.
+    falls: Vec<Fall>,
+    /// Falls started since the last stats line.
+    crumbled: u32,
     /// Snowfall under the current snow settings, px of pile height per second.
     pile_rate: f64,
     last_pile_step: Instant,
@@ -234,6 +239,8 @@ impl App {
             ledges: Ledges::new(settings.pile.window_params(), seed),
             windows: Vec::new(),
             ledge_version: 0,
+            falls: Vec::new(),
+            crumbled: 0,
             pile_rate: 0.0,
             last_pile_step: now,
             pile_steps: 0,
@@ -357,8 +364,13 @@ impl App {
             }
         }
         if self.hooks.is_some() && self.overlays.iter().any(|o| o.visible) {
-            self.ledges
-                .step(PILE_STEP_SECONDS, self.pile_rate, wind, time);
+            self.ledges.step(
+                PILE_STEP_SECONDS,
+                self.pile_rate,
+                wind,
+                time,
+                crate::wintrack::grabbed(),
+            );
             // Safety net for changes no event announced.
             crate::wintrack::mark_dirty();
         }
@@ -387,6 +399,10 @@ impl App {
             let hidden = snap.hidden;
             self.ledges
                 .update(&snap.windows, &sky, |id| hidden.contains(&id));
+            let falls = self.ledges.take_falls();
+            if !falls.is_empty() {
+                self.start_falls(falls, &snap.windows);
+            }
             if snap.windows != self.windows {
                 self.windows = snap.windows;
                 self.ledge_version += 1;
@@ -401,11 +417,119 @@ impl App {
         }
     }
 
-    /// What overlay `o` draws of the snow on window tops, in its logical px.
-    fn ledge_constants(&self, o: &Overlay) -> Box<LedgeConstants> {
+    /// Starts the snow that let go falling (unless crumbling is off: then it
+    /// just goes). `now_on_screen`: the windows after the change, bottom first.
+    fn start_falls(&mut self, starts: Vec<FallStart>, now_on_screen: &[WindowInfo]) {
+        if !self.settings.pile.window_crumble {
+            return;
+        }
+        let now = self.start.elapsed().as_secs_f64();
+        let wind = self.wind.speed() as f32;
+        for start in starts {
+            // Windows above it hide its snow: those above the window now, or,
+            // when it is gone, those that were above it.
+            let above = |list: &[WindowInfo]| -> Option<Vec<u64>> {
+                let i = list.iter().position(|w| w.id == start.id)?;
+                Some(list[i + 1..].iter().rev().map(|w| w.id).collect())
+            };
+            let above = above(now_on_screen)
+                .or_else(|| above(&self.windows))
+                .unwrap_or_default();
+            if self.falls.len() >= MAX_FALLS * 2 {
+                // A long live resize: drop the oldest, nearly gone by now.
+                self.falls.remove(0);
+            }
+            self.seed = self
+                .seed
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            self.falls.push(Fall {
+                start,
+                time: now,
+                wind,
+                push: [0.0, 0.0],
+                seed: (self.seed >> 8) as f32 % 997.0,
+                above,
+            });
+            self.crumbled += 1;
+        }
+    }
+
+    /// Moves the falls on to `now` (s): ends finished ones, measures the
+    /// windows' push once.
+    fn advance_falls(&mut self, now: f64) {
+        self.falls.retain(|f| !f.done(now));
+        let windows = &self.windows;
+        for f in &mut self.falls {
+            if f.start.moved_to.is_some() {
+                let pos = windows
+                    .iter()
+                    .find(|w| w.id == f.start.id)
+                    .map(|w| (w.rect.x, w.rect.y));
+                f.measure_push(now, pos);
+            }
+        }
+    }
+
+    /// What overlay `o` draws of the falling snow at `now`, or None when
+    /// nothing falls there and nothing did at the last upload.
+    fn fall_constants(&self, o: &Overlay, now: f64) -> Option<Box<FallConstants>> {
+        let (r, scale) = (o.rect, o.monitor.scale);
+        let m = rect(o.monitor.rect);
+        let mut c = FallConstants::empty();
+        let mut n = 0;
+        for f in &self.falls {
+            if n >= MAX_FALLS {
+                break;
+            }
+            let s = f.start.scale.max(0.1);
+            let b = f.bounds();
+            // Its whole area, physical px, against this monitor.
+            let area = Rect {
+                x: f.start.rect.x + (b[0] * s).floor() as i32,
+                y: f.start.rect.y + (b[1] * s).floor() as i32,
+                width: ((b[2] - b[0]) * s).ceil() as i32 + 1,
+                height: ((b[3] - b[1]) * s).ceil() as i32 + 1,
+            };
+            if !overlaps(area, m) {
+                continue;
+            }
+            // Its sizes in this monitor's logical px (they differ only when
+            // the monitors' scales do).
+            let k = s / scale;
+            let left = (f.start.rect.x - r.left) as f32 / scale;
+            let edge = (f.start.rect.y - r.top) as f32 / scale;
+            c.geom[n] = [left, edge, f.start.rect.width as f32 / scale, f.start.top];
+            c.motion[n] = [f.age(now) as f32, f.wind, f.push[0], f.push[1]];
+            let above = f
+                .above
+                .iter()
+                .filter_map(|id| o.occ_ids.iter().position(|o| o == id))
+                .max()
+                .map_or(0, |i| i + 1);
+            let above = o
+                .occ_ids
+                .iter()
+                .position(|&id| id == f.start.id)
+                .unwrap_or(above);
+            c.info[n] = [f.start.hold, f.seed, above as f32, f.zone()];
+            c.bounds[n] = b.map(|v| v * k);
+            c.set_heights(n, &f.start.heights);
+            n += 1;
+        }
+        if n == 0 && o.falls_shown == 0 {
+            return None;
+        }
+        c.count[0] = n as f32;
+        Some(c)
+    }
+
+    /// What overlay `o` draws of the snow on window tops, in its logical px,
+    /// and the windows that can hide it there, top first.
+    fn ledge_constants(&self, o: &Overlay) -> (Box<LedgeConstants>, Vec<u64>) {
         let mut c = LedgeConstants::empty();
         if self.hooks.is_none() {
-            return c;
+            return (c, Vec::new());
         }
         let (r, scale) = (o.rect, o.monitor.scale);
         let m = rect(o.monitor.rect);
@@ -451,7 +575,7 @@ impl App {
             n += 1;
         }
         c.count = [n as f32, occ.len() as f32, 0.0, 0.0];
-        c
+        (c, occ)
     }
 
     /// Rebuilds everything after a GPU reset or a monitor change.
@@ -497,10 +621,16 @@ impl App {
 
         self.refresh_ledges();
         if self.overlays[i].ledge_version != self.ledge_version {
-            let data = self.ledge_constants(&self.overlays[i]);
+            let (data, occ) = self.ledge_constants(&self.overlays[i]);
             self.gpu
                 .upload_ledges(&self.overlays[i].ledge_buffer, &data);
             self.overlays[i].ledge_version = self.ledge_version;
+            self.overlays[i].occ_ids = occ;
+        }
+        self.advance_falls(now);
+        if let Some(data) = self.fall_constants(&self.overlays[i], now) {
+            self.gpu.upload_falls(&self.overlays[i].fall_buffer, &data);
+            self.overlays[i].falls_shown = data.count[0] as usize;
         }
 
         let o = &mut self.overlays[i];
@@ -602,6 +732,10 @@ impl App {
                 self.hooks = s.pile.windows.then(crate::wintrack::Hooks::install);
                 self.ledges.clear();
                 self.windows.clear();
+                self.falls.clear();
+            }
+            if !s.pile.window_crumble {
+                self.falls.clear();
             }
             self.ledges.set_params(s.pile.window_params());
             self.ledge_version += 1;
@@ -690,14 +824,17 @@ impl App {
                 })
                 .collect();
             crate::log(&format!(
-                "  piles: {} steps, {} uploads, step max {:.0} µs, top px [{}], {} window ledges, {} windows",
+                "  piles: {} steps, {} uploads, step max {:.0} µs, top px [{}], {} window ledges, {} windows, {} crumbled, {} falling",
                 self.pile_steps,
                 self.pile_uploads,
                 self.pile_work_max_us,
                 peaks.join(", "),
                 self.ledges.len(),
-                self.windows.len()
+                self.windows.len(),
+                self.crumbled,
+                self.falls.len()
             ));
+            self.crumbled = 0;
             self.pile_steps = 0;
             self.pile_uploads = 0;
             self.pile_work_max_us = 0.0;

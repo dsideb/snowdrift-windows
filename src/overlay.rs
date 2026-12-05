@@ -87,6 +87,12 @@ pub struct Overlay {
     pub ledge_buffer: ID3D11Buffer,
     /// The ledge data version last uploaded (App::ledge_version).
     pub ledge_version: u64,
+    /// The windows in the uploaded ledge data's occluder list, top first.
+    pub occ_ids: Vec<u64>,
+    /// Snow falling off windows over this monitor (cbuffer Falls).
+    pub fall_buffer: ID3D11Buffer,
+    /// Falls in the last upload (one more upload with none clears them).
+    pub falls_shown: usize,
 }
 
 impl Monitor {
@@ -208,6 +214,9 @@ impl Overlay {
                 pile_buffer: gpu.create_pile_buffer()?,
                 ledge_buffer: gpu.create_ledge_buffer()?,
                 ledge_version: u64::MAX,
+                occ_ids: Vec::new(),
+                fall_buffer: gpu.create_fall_buffer()?,
+                falls_shown: 0,
                 rect: r,
             })
         }
@@ -246,8 +255,7 @@ impl Overlay {
                 self.width,
                 self.height,
                 constants,
-                &self.pile_buffer,
-                &self.ledge_buffer,
+                [&self.pile_buffer, &self.ledge_buffer, &self.fall_buffer],
             )?;
             if let Some(t) = self.timing.get_mut(slot) {
                 gpu.context.End(&t.end);

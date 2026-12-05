@@ -12,7 +12,8 @@ Pause snow and Quit), a settings window whose changes apply at once, start with
 Windows, and an installer. The snow pauses on a monitor where a fullscreen
 window is in front, and everywhere on battery (can be switched off). Snow
 piles up along the bottom of each monitor, behind the taskbar, and the wind
-reshapes it and blows spindrift off it. Snow also settles on top of windows.
+reshapes it and blows spindrift off it. Snow also settles on top of windows
+and crumbles off when they move, resize, minimise or close.
 See [docs/PLAN.md](docs/PLAN.md), [docs/m1-snow.md](docs/m1-snow.md),
 [docs/m4-bottom-pile.md](docs/m4-bottom-pile.md) and
 [docs/m4-window-piles.md](docs/m4-window-piles.md).
