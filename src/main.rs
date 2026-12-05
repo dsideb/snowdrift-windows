@@ -21,6 +21,8 @@ mod store;
 mod tray;
 #[cfg(windows)]
 mod winicon;
+#[cfg(windows)]
+mod wintrack;
 
 #[cfg(not(windows))]
 fn main() {

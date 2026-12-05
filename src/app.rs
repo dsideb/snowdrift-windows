@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 use snowdrift::core::bottom_pile::BottomPile;
 use snowdrift::core::frame_stats::{FrameStats, format_summary};
 use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
+use snowdrift::core::ledges::{Ledges, MAX_LEDGES, WindowInfo};
 use snowdrift::core::rng::Rng;
 use snowdrift::core::settings::Settings;
 use snowdrift::core::snowfield::{Quality, SnowField, expected_flakes};
+use snowdrift::core::spans::Rect;
 use snowdrift::core::spindrift::Spindrift;
 use snowdrift::core::wind::Wind;
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, RECT};
@@ -33,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Result};
 
-use crate::gpu::{Gpu, SnowConstants};
+use crate::gpu::{Gpu, LedgeConstants, MAX_OCCLUDERS, SnowConstants};
 use crate::overlay::{Monitor, Overlay};
 
 /// Set by the tray window (UI thread) when monitors change; the snow thread
@@ -180,6 +182,14 @@ pub struct App {
     neighbours: Vec<[Option<usize>; 2]>,
     /// Snow streaming off the piles in strong wind (shared, like the wind).
     drift: Spindrift,
+    /// Window event hooks while there is snow on windows.
+    hooks: Option<crate::wintrack::Hooks>,
+    /// Snow on window tops.
+    ledges: Ledges,
+    /// The windows on screen at the last scan, bottom first.
+    windows: Vec<WindowInfo>,
+    /// Bumped whenever what the overlays draw of the ledges changes.
+    ledge_version: u64,
     /// Snowfall under the current snow settings, px of pile height per second.
     pile_rate: f64,
     last_pile_step: Instant,
@@ -220,6 +230,10 @@ impl App {
             piles: Vec::new(),
             neighbours: Vec::new(),
             drift: Spindrift::default(),
+            hooks: settings.pile.windows.then(crate::wintrack::Hooks::install),
+            ledges: Ledges::new(settings.pile.window_params(), seed),
+            windows: Vec::new(),
+            ledge_version: 0,
             pile_rate: 0.0,
             last_pile_step: now,
             pile_steps: 0,
@@ -342,7 +356,102 @@ impl App {
                 }
             }
         }
+        if self.hooks.is_some() && self.overlays.iter().any(|o| o.visible) {
+            self.ledges
+                .step(PILE_STEP_SECONDS, self.pile_rate, wind, time);
+            // Safety net for changes no event announced.
+            crate::wintrack::mark_dirty();
+        }
         self.pile_work_max_us = self.pile_work_max_us.max(t0.elapsed().as_secs_f64() * 1e6);
+    }
+
+    /// Scans the windows again if they changed, and notes ledge changes for upload.
+    fn refresh_ledges(&mut self) {
+        if self.hooks.is_none() {
+            return;
+        }
+        if crate::wintrack::take_dirty() {
+            let monitors: Vec<(RECT, f32)> = self
+                .overlays
+                .iter()
+                .map(|o| (o.monitor.rect, o.monitor.scale))
+                .collect();
+            let scale_at = |x: i32, y: i32| {
+                monitors
+                    .iter()
+                    .find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                    .map_or(1.0, |m| m.1)
+            };
+            let snap = crate::wintrack::snapshot(&scale_at);
+            let sky: Vec<Rect> = self.overlays.iter().map(|o| rect(o.monitor.work)).collect();
+            let hidden = snap.hidden;
+            self.ledges
+                .update(&snap.windows, &sky, |id| hidden.contains(&id));
+            if snap.windows != self.windows {
+                self.windows = snap.windows;
+                self.ledge_version += 1;
+            }
+        }
+        let mut changed = false;
+        for l in self.ledges.iter_mut() {
+            changed |= l.pile.take_dirty();
+        }
+        if changed {
+            self.ledge_version += 1;
+        }
+    }
+
+    /// What overlay `o` draws of the snow on window tops, in its logical px.
+    fn ledge_constants(&self, o: &Overlay) -> Box<LedgeConstants> {
+        let mut c = LedgeConstants::empty();
+        if self.hooks.is_none() {
+            return c;
+        }
+        let (r, scale) = (o.rect, o.monitor.scale);
+        let m = rect(o.monitor.rect);
+        let local = |x: i32, y: i32| ((x - r.left) as f32 / scale, (y - r.top) as f32 / scale);
+        // Windows that can hide a ledge here, top first.
+        let mut occ: Vec<u64> = Vec::new();
+        for w in self.windows.iter().rev() {
+            if occ.len() >= MAX_OCCLUDERS {
+                break;
+            }
+            if !overlaps(w.rect, m) {
+                continue;
+            }
+            let (x, y) = local(w.rect.x, w.rect.y);
+            c.occ[occ.len()] = [
+                x,
+                y,
+                w.rect.width as f32 / scale,
+                w.rect.height as f32 / scale,
+            ];
+            occ.push(w.id);
+        }
+        let mut n = 0;
+        for l in self.ledges.iter() {
+            if n >= MAX_LEDGES {
+                break;
+            }
+            let top = l.pile.top();
+            let band = Rect {
+                x: l.rect.x,
+                y: l.rect.y - (top * scale).ceil() as i32,
+                width: l.rect.width,
+                height: (top * scale).ceil() as i32,
+            };
+            if l.parked || top <= 0.0 || !overlaps(band, m) {
+                continue;
+            }
+            let (x, y) = local(l.rect.x, l.rect.y);
+            c.rect[n] = [x, y, l.rect.width as f32 / scale, top];
+            let above = occ.iter().position(|&id| id == l.id).unwrap_or(occ.len());
+            c.info[n] = [l.pile.blend_start(), above as f32, 0.0, 0.0];
+            c.set_heights(n, l.pile.target(), l.pile.prev());
+            n += 1;
+        }
+        c.count = [n as f32, occ.len() as f32, 0.0, 0.0];
+        c
     }
 
     /// Rebuilds everything after a GPU reset or a monitor change.
@@ -384,6 +493,14 @@ impl App {
             let intensity = if pile.bottom { pile.spindrift } else { 0.0 };
             self.drift.step(dt.min(0.25), self.wind.speed(), intensity);
             self.field_time = now;
+        }
+
+        self.refresh_ledges();
+        if self.overlays[i].ledge_version != self.ledge_version {
+            let data = self.ledge_constants(&self.overlays[i]);
+            self.gpu
+                .upload_ledges(&self.overlays[i].ledge_buffer, &data);
+            self.overlays[i].ledge_version = self.ledge_version;
         }
 
         let o = &mut self.overlays[i];
@@ -481,6 +598,13 @@ impl App {
         }
         if s.pile != old.pile {
             self.apply_pile();
+            if s.pile.windows != self.hooks.is_some() {
+                self.hooks = s.pile.windows.then(crate::wintrack::Hooks::install);
+                self.ledges.clear();
+                self.windows.clear();
+            }
+            self.ledges.set_params(s.pile.window_params());
+            self.ledge_version += 1;
         }
         if s.wind != old.wind {
             self.wind.set_params(s.wind);
@@ -566,17 +690,32 @@ impl App {
                 })
                 .collect();
             crate::log(&format!(
-                "  piles: {} steps, {} uploads, step max {:.0} µs, top px [{}]",
+                "  piles: {} steps, {} uploads, step max {:.0} µs, top px [{}], {} window ledges, {} windows",
                 self.pile_steps,
                 self.pile_uploads,
                 self.pile_work_max_us,
-                peaks.join(", ")
+                peaks.join(", "),
+                self.ledges.len(),
+                self.windows.len()
             ));
             self.pile_steps = 0;
             self.pile_uploads = 0;
             self.pile_work_max_us = 0.0;
         }
     }
+}
+
+fn rect(r: RECT) -> Rect {
+    Rect {
+        x: r.left,
+        y: r.top,
+        width: r.right - r.left,
+        height: r.bottom - r.top,
+    }
+}
+
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
 
 /// For each overlay, the overlay whose monitor touches its left and right
@@ -613,6 +752,7 @@ fn monitors() -> Vec<Monitor> {
                 list.push(Monitor {
                     handle: h,
                     rect: info.rcMonitor,
+                    work: info.rcWork,
                     scale: dx as f32 / 96.0,
                 });
             }

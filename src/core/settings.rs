@@ -37,6 +37,24 @@ pub struct PileSettings {
     /// How visible the spindrift is (snow streaming off the pile in strong
     /// wind): 0 = none, 1 = default, up to 3.
     pub spindrift: f64,
+    /// Snow on top of windows.
+    pub windows: bool,
+    /// Deepest snow on a window top, px.
+    pub window_max_depth: f64,
+    /// Wind erosion multiplier on window tops.
+    pub window_erosion: f64,
+}
+
+impl PileSettings {
+    /// The heightmap parameters for window tops: their own depth and erosion,
+    /// the bottom pile's growth and melt.
+    pub fn window_params(&self) -> PileParams {
+        sanitize_pile(PileParams {
+            max_depth: self.window_max_depth,
+            erosion: self.window_erosion,
+            ..self.params
+        })
+    }
 }
 
 impl Default for PileSettings {
@@ -54,6 +72,9 @@ impl Default for PileSettings {
             },
             min_depth: 0.0,
             spindrift: 1.0,
+            windows: true,
+            window_max_depth: 18.0,
+            window_erosion: 2.0,
         }
     }
 }
@@ -79,6 +100,7 @@ pub mod range {
     pub const WIND_STRENGTH: (f64, f64) = (0.0, 200.0);
     pub const GUSTS: (f64, f64) = (0.0, 10.0);
     pub const PILE_MIN_DEPTH: (f64, f64) = (0.0, 400.0);
+    pub const WINDOW_DEPTH: (f64, f64) = (4.0, 100.0);
 }
 
 impl Settings {
@@ -103,6 +125,8 @@ impl Settings {
         self.pile.min_depth =
             clamp(self.pile.min_depth, range::PILE_MIN_DEPTH, 0.0).min(self.pile.params.max_depth);
         self.pile.spindrift = clamp(self.pile.spindrift, (0.0, MAX_INTENSITY), 1.0);
+        self.pile.window_max_depth = clamp(self.pile.window_max_depth, range::WINDOW_DEPTH, 18.0);
+        self.pile.window_erosion = clamp(self.pile.window_erosion, (0.0, 10.0), 2.0);
         self.frame_divisor = self.frame_divisor.clamp(1, MAX_DIVISOR);
         self
     }
@@ -132,6 +156,9 @@ impl Settings {
              pile-max-depth = {}\n\
              pile-min-depth = {}\n\
              spindrift = {}\n\
+             pile-windows = {}\n\
+             pile-window-max-depth = {}\n\
+             pile-window-erosion = {}\n\
              pile-melt-rate = {}\n\
              pile-growth = {}\n\
              pile-erosion = {}\n\
@@ -152,6 +179,9 @@ impl Settings {
             p.params.max_depth,
             p.min_depth,
             p.spindrift,
+            p.windows,
+            p.window_max_depth,
+            p.window_erosion,
             p.params.melt_rate,
             p.params.growth,
             p.params.erosion,
@@ -201,6 +231,9 @@ impl Settings {
                 "pile-max-depth" => set(&mut o.pile.params.max_depth, num(value)),
                 "pile-min-depth" => set(&mut o.pile.min_depth, num(value)),
                 "spindrift" => set(&mut o.pile.spindrift, num(value)),
+                "pile-windows" => set(&mut o.pile.windows, flag(value)),
+                "pile-window-max-depth" => set(&mut o.pile.window_max_depth, num(value)),
+                "pile-window-erosion" => set(&mut o.pile.window_erosion, num(value)),
                 "pile-melt-rate" => set(&mut o.pile.params.melt_rate, num(value)),
                 "pile-growth" => set(&mut o.pile.params.growth, num(value)),
                 "pile-erosion" => set(&mut o.pile.params.erosion, num(value)),
@@ -239,6 +272,9 @@ mod tests {
         s.pile.params.max_depth = 120.0;
         s.pile.min_depth = 30.0;
         s.pile.spindrift = 2.5;
+        s.pile.windows = false;
+        s.pile.window_max_depth = 30.0;
+        s.pile.window_erosion = 0.5;
         s.pile.params.melt_rate = 0.5;
         s.pile.params.growth = 10.0;
         s.pile.params.erosion = 0.0;

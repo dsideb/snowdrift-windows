@@ -1,0 +1,236 @@
+//! Which windows are on screen, where, and in what order, for the snow on
+//! window tops (core/ledges.rs).
+//!
+//! WinEvent hooks (installed on the snow thread, which pumps messages) mark
+//! the list out of date when a window moves, resizes, shows, hides, closes,
+//! minimises, is cloaked (another virtual desktop) or comes to the front.
+//! The snow thread then enumerates the windows again, at most once a frame:
+//! no polling while nothing changes.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use snowdrift::core::ledges::WindowInfo;
+use snowdrift::core::spans::Rect;
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_REORDER, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
+    EVENT_SYSTEM_MOVESIZESTART, EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
+    GetAncestor, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, IsZoomed, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+use windows::core::BOOL;
+
+static DIRTY: AtomicBool = AtomicBool::new(true);
+
+/// Smallest window that holds snow, physical px (GNOME: 120 x 60 logical).
+const MIN_WIDTH: i32 = 120;
+const MIN_HEIGHT: i32 = 60;
+
+/// The hooks; unhooked when dropped. Create and drop on the same thread,
+/// which has to pump messages.
+pub struct Hooks(Vec<HWINEVENTHOOK>);
+
+impl Hooks {
+    pub fn install() -> Self {
+        let ranges = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            // Create, destroy, show, hide, reorder.
+            (EVENT_OBJECT_CREATE, EVENT_OBJECT_REORDER),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ];
+        let hooks = ranges
+            .iter()
+            .map(|&(min, max)| unsafe {
+                SetWinEventHook(
+                    min,
+                    max,
+                    None,
+                    Some(on_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            })
+            .filter(|h| !h.is_invalid())
+            .collect::<Vec<_>>();
+        if hooks.len() != ranges.len() {
+            crate::log("window tracking: some event hooks failed");
+        }
+        DIRTY.store(true, Ordering::Relaxed);
+        Self(hooks)
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        for h in self.0.drain(..) {
+            unsafe {
+                let _ = UnhookWinEvent(h);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn on_event(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.is_invalid() {
+        return;
+    }
+    // Location changes come for every child control too: only top-level windows count.
+    if event == EVENT_OBJECT_LOCATIONCHANGE && unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+        return;
+    }
+    DIRTY.store(true, Ordering::Relaxed);
+}
+
+/// True (once) when the windows changed since the last call.
+pub fn take_dirty() -> bool {
+    DIRTY.swap(false, Ordering::Relaxed)
+}
+
+/// Asks for a fresh enumeration (periodic safety net, settings changes).
+pub fn mark_dirty() {
+    DIRTY.store(true, Ordering::Relaxed);
+}
+
+pub struct Snapshot {
+    /// Windows on screen, bottom first.
+    pub windows: Vec<WindowInfo>,
+    /// Windows that exist and are not minimised but are not on screen
+    /// (cloaked: another virtual desktop).
+    pub hidden: Vec<u64>,
+}
+
+/// Enumerates the top-level windows. `scale_at(x, y)`: physical px per
+/// logical px on the monitor at that point.
+pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
+    struct Ctx<'a> {
+        top_first: Vec<WindowInfo>,
+        hidden: Vec<u64>,
+        own_pid: u32,
+        scale_at: &'a dyn Fn(i32, i32) -> f32,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(data.0 as *mut Ctx) };
+        unsafe { look_at(hwnd, ctx) };
+        BOOL(1)
+    }
+    unsafe fn look_at(hwnd: HWND, ctx: &mut Ctx) {
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let class = class_name(hwnd);
+            if is_shell(&class) || class == "SnowdriftOverlay" {
+                return;
+            }
+            // Our own settings window hides snow below it but holds none.
+            let own = pid == ctx.own_pid;
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if style & WS_CHILD.0 != 0 {
+                return;
+            }
+            let id = hwnd.0 as usize as u64;
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut u32 as *mut _,
+                size_of::<u32>() as u32,
+            );
+            if cloaked != 0 {
+                ctx.hidden.push(id);
+                return;
+            }
+            let Some(r) = frame(hwnd) else { return };
+            if r.width <= 0 || r.height <= 0 {
+                return;
+            }
+            let owned = GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+            let app_window = (!owned || ex & WS_EX_APPWINDOW.0 != 0)
+                && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0;
+            let holds_snow = !own
+                && app_window
+                && !IsZoomed(hwnd).as_bool()
+                && r.width >= MIN_WIDTH
+                && r.height >= MIN_HEIGHT;
+            ctx.top_first.push(WindowInfo {
+                id,
+                rect: r,
+                holds_snow,
+                scale: (ctx.scale_at)(r.x + r.width / 2, r.y),
+            });
+        }
+    }
+    let mut ctx = Ctx {
+        top_first: Vec::new(),
+        hidden: Vec::new(),
+        own_pid: std::process::id(),
+        scale_at,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    let mut windows = ctx.top_first;
+    windows.reverse();
+    Snapshot {
+        windows,
+        hidden: ctx.hidden,
+    }
+}
+
+/// The visible frame (without the invisible resize borders of Windows 10).
+fn frame(hwnd: HWND) -> Option<Rect> {
+    let mut r = RECT::default();
+    let dwm = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut r as *mut RECT as *mut _,
+            size_of::<RECT>() as u32,
+        )
+    };
+    if dwm.is_err() {
+        unsafe { GetWindowRect(hwnd, &mut r).ok()? };
+    }
+    Some(Rect {
+        x: r.left,
+        y: r.top,
+        width: r.right - r.left,
+        height: r.bottom - r.top,
+    })
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// The desktop and the taskbars: never hold or hide snow.
+fn is_shell(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}

@@ -4,7 +4,8 @@
 
 use std::ffi::c_void;
 
-use snowdrift::core::heightmap::{PILE_SAMPLES, PILE_STEP_SECONDS};
+use snowdrift::core::heightmap::{LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS};
+use snowdrift::core::ledges::MAX_LEDGES;
 use snowdrift::core::snowfield::{
     CELL_PERIOD, Quality, RADIUS, TIME_PERIOD, Uniforms, WOBBLE, WOBBLE_TURNS_MAX, WOBBLE_TURNS_MIN,
 };
@@ -92,6 +93,51 @@ pub struct PileConstants {
 }
 
 const _: () = assert!(PILE_SAMPLES % 4 == 0 && size_of::<PileConstants>() <= 65536);
+
+/// Windows above the ledges that can hide them, per monitor.
+pub const MAX_OCCLUDERS: usize = 32;
+const LEDGE_VECS: usize = LEDGE_SAMPLES / 4;
+
+/// `cbuffer Ledges` in snow.hlsl: the snow on window tops on one monitor, all
+/// positions in the overlay's logical px.
+#[repr(C)]
+pub struct LedgeConstants {
+    /// Left, top edge (the window's), width, tallest sample + 1 px.
+    pub rect: [[f32; 4]; MAX_LEDGES],
+    /// Blend start (shader time, < 0: none), windows above it in `occ`, unused, unused.
+    pub info: [[f32; 4]; MAX_LEDGES],
+    pub heights: [[f32; 4]; MAX_LEDGES * LEDGE_VECS],
+    pub prev: [[f32; 4]; MAX_LEDGES * LEDGE_VECS],
+    /// Window rectangles, top first: x, y, width, height.
+    pub occ: [[f32; 4]; MAX_OCCLUDERS],
+    /// Ledges, occluders, unused, unused.
+    pub count: [f32; 4],
+}
+
+const _: () = assert!(LEDGE_SAMPLES % 4 == 0 && size_of::<LedgeConstants>() <= 65536);
+
+impl LedgeConstants {
+    pub fn empty() -> Box<Self> {
+        Box::new(Self {
+            rect: [[0.0; 4]; MAX_LEDGES],
+            info: [[-1.0, 0.0, 0.0, 0.0]; MAX_LEDGES],
+            heights: [[0.0; 4]; MAX_LEDGES * LEDGE_VECS],
+            prev: [[0.0; 4]; MAX_LEDGES * LEDGE_VECS],
+            occ: [[0.0; 4]; MAX_OCCLUDERS],
+            count: [0.0; 4],
+        })
+    }
+
+    /// Ledge `k`'s heights, `LEDGE_SAMPLES` each.
+    pub fn set_heights(&mut self, k: usize, target: &[f32], prev: &[f32]) {
+        let n = LEDGE_SAMPLES.min(target.len()).min(prev.len());
+        for i in 0..n {
+            let (v, c) = (k * LEDGE_VECS + i / 4, i % 4);
+            self.heights[v][c] = target[i];
+            self.prev[v][c] = prev[i];
+        }
+    }
+}
 
 pub struct Gpu {
     pub device: ID3D11Device,
@@ -196,6 +242,40 @@ impl Gpu {
         Ok(buffer.expect("no pile buffer"))
     }
 
+    /// A constant buffer for one monitor's window-top snow.
+    pub fn create_ledge_buffer(&self) -> Result<ID3D11Buffer> {
+        let data = LedgeConstants::empty();
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: size_of::<LedgeConstants>() as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: &*data as *const LedgeConstants as *const c_void,
+            ..Default::default()
+        };
+        let mut buffer = None;
+        unsafe {
+            self.device
+                .CreateBuffer(&desc, Some(&init), Some(&mut buffer))?;
+        }
+        Ok(buffer.expect("no ledge buffer"))
+    }
+
+    pub fn upload_ledges(&self, buffer: &ID3D11Buffer, data: &LedgeConstants) {
+        unsafe {
+            self.context.UpdateSubresource(
+                buffer,
+                0,
+                None,
+                data as *const LedgeConstants as *const c_void,
+                0,
+                0,
+            );
+        }
+    }
+
     /// Replaces a pile buffer's heights (only when the pile changed: a few
     /// times a minute at most).
     pub fn upload_pile(&self, buffer: &ID3D11Buffer, target: &[f32], prev: &[f32]) {
@@ -226,6 +306,7 @@ impl Gpu {
         height: u32,
         constants: &SnowConstants,
         pile: &ID3D11Buffer,
+        ledges: &ID3D11Buffer,
     ) -> Result<()> {
         unsafe {
             let ctx = &self.context;
@@ -257,7 +338,14 @@ impl Gpu {
             ctx.IASetInputLayout(None);
             ctx.VSSetShader(&self.vs, None);
             ctx.PSSetShader(&self.ps, None);
-            ctx.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone()), Some(pile.clone())]));
+            ctx.PSSetConstantBuffers(
+                0,
+                Some(&[
+                    Some(self.constants.clone()),
+                    Some(pile.clone()),
+                    Some(ledges.clone()),
+                ]),
+            );
             // The shader writes every pixel (premultiplied, transparent where
             // there is no flake), so no clear and no blending are needed.
             ctx.Draw(3, 0);
@@ -274,6 +362,7 @@ fn shader_source(quality: Quality) -> String {
     };
     let pile_samples = PILE_SAMPLES as f64;
     let pile_vecs = PILE_SAMPLES / 4;
+    let ledge_samples = LEDGE_SAMPLES as f64;
     format!(
         "#define XS_CELL_PERIOD {CELL_PERIOD:.1}\n\
          #define XS_TIME_PERIOD {TIME_PERIOD:.1}\n\
@@ -286,6 +375,10 @@ fn shader_source(quality: Quality) -> String {
          #define XS_PILE_VECS {pile_vecs}\n\
          #define XS_PILE_STEP_SECONDS {PILE_STEP_SECONDS:.1}\n\
          #define XS_DRIFT_CELL {DRIFT_CELL:.1}\n\
+         #define XS_LEDGE_SAMPLES {ledge_samples:.1}\n\
+         #define XS_LEDGE_VECS {LEDGE_VECS}\n\
+         #define XS_MAX_LEDGES {MAX_LEDGES}\n\
+         #define XS_MAX_OCCLUDERS {MAX_OCCLUDERS}\n\
          #define XS_DRIFT_PERIOD {DRIFT_PERIOD:.1}\n\
          #line 1 \"snow.hlsl\"\n{SHADER_SOURCE}"
     )

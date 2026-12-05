@@ -51,6 +51,8 @@ pub struct Monitor {
     pub handle: HMONITOR,
     /// Physical px, virtual-screen coordinates.
     pub rect: RECT,
+    /// The part not covered by taskbars and app bars, same coordinates.
+    pub work: RECT,
     /// Physical px per logical px (DPI / 96).
     pub scale: f32,
 }
@@ -81,6 +83,10 @@ pub struct Overlay {
     pub visible: bool,
     /// This monitor's pile heights (cbuffer Pile).
     pub pile_buffer: ID3D11Buffer,
+    /// The snow on window tops over this monitor (cbuffer Ledges).
+    pub ledge_buffer: ID3D11Buffer,
+    /// The ledge data version last uploaded (App::ledge_version).
+    pub ledge_version: u64,
 }
 
 impl Monitor {
@@ -200,6 +206,8 @@ impl Overlay {
                 timing_next: 0,
                 visible: true,
                 pile_buffer: gpu.create_pile_buffer()?,
+                ledge_buffer: gpu.create_ledge_buffer()?,
+                ledge_version: u64::MAX,
                 rect: r,
             })
         }
@@ -239,6 +247,7 @@ impl Overlay {
                 self.height,
                 constants,
                 &self.pile_buffer,
+                &self.ledge_buffer,
             )?;
             if let Some(t) = self.timing.get_mut(slot) {
                 gpu.context.End(&t.end);
