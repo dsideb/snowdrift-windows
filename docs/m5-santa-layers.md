@@ -95,6 +95,13 @@ screen readers. Not yet checked with Narrator.
 
 ## Not checked yet
 
+0.8.1: switching the placement froze one monitor and made the other stutter.
+The swap chain that does not pace the frames presented without ever being
+waited on, so its waitable piled up signals; once it became the pacer its
+monitor drew unpaced and starved the other one (the wait returns the first
+signalled handle). Now that swap chain is waited on with a zero timeout
+before each Present, and skips the frame when it has no room.
+
 Written in the cloud: the Rust builds for Windows and passes clippy, and the
 shader compiles with glslang's HLSL front end, but nothing has run on a PC yet.
 To check on the PC:

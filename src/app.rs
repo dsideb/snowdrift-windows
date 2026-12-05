@@ -937,10 +937,14 @@ impl App {
         let overlay_content = self.masks.any_overlay() || o.falls_shown > 0;
         let mut result = Ok(());
         if !o.layer_paces() || overlay_content || o.overlay_drawn {
-            result = o.render(&self.gpu, &constants, self.settings.frame_divisor);
-            if result.is_ok() {
-                o.overlay_drawn = overlay_content;
-            }
+            result = match o.render(&self.gpu, &constants, self.settings.frame_divisor) {
+                Ok(true) => {
+                    o.overlay_drawn = overlay_content;
+                    Ok(())
+                }
+                Ok(false) => Ok(()),
+                Err(e) => Err(e),
+            };
         }
         // The desktop layer: every frame while it has falling snow (then it
         // paces the frames) or Santa, else only while the pile changes.

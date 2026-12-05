@@ -22,6 +22,7 @@
 
 use std::sync::Once;
 
+use windows::Win32::Foundation::WAIT_OBJECT_0;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT, D3D11_QUERY_DESC,
@@ -35,12 +36,13 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_ERROR_WAS_STILL_DRAWING, DXGI_PRESENT, DXGI_PRESENT_DO_NOT_WAIT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
-    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain2,
+    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain2,
 };
 use windows::Win32::Graphics::Gdi::{HMONITOR, MapWindowPoints};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, IsWindow, LWA_ALPHA,
     MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -302,6 +304,19 @@ impl Surface {
         }
     }
 
+    /// Takes one count of the frame-latency waitable without blocking. True
+    /// when the swap chain can take a frame: the caller must then present.
+    ///
+    /// A swap chain that does not pace the frames still has to be waited on
+    /// once per Present. Otherwise every finished frame adds to the waitable's
+    /// count; when that swap chain becomes the pacer, its handle stays
+    /// signalled, its monitor draws unpaced, and since the wait returns the
+    /// first signalled handle, the other monitors never get a frame (the
+    /// freeze seen switching the placement in 0.8.0).
+    fn try_acquire(&self) -> bool {
+        unsafe { WaitForSingleObject(self.waitable, 0) == WAIT_OBJECT_0 }
+    }
+
     fn show(&self, visible: bool) {
         unsafe {
             let _ = ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
@@ -447,7 +462,13 @@ impl Overlay {
         gpu: &Gpu,
         constants: &SnowConstants,
         sync_interval: u32,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        // Not the pacer: draw only when the swap chain has room (see
+        // Surface::try_acquire), else drop this frame.
+        let paced_by_layer = self.layer_paces();
+        if paced_by_layer && !self.surface.try_acquire() {
+            return Ok(false);
+        }
         unsafe {
             let slot = self.timing_next;
             if let Some(t) = self.timing.get_mut(slot) {
@@ -467,20 +488,14 @@ impl Overlay {
                 t.pending = true;
                 self.timing_next = (slot + 1) % QUERY_RING;
             }
-            if self.layer_paces() {
-                // Never waits: the desktop layer paces the frames. A frame
-                // still queued drops this one (the caller draws again).
-                let hr = self.surface.swap_chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT);
-                if hr == DXGI_ERROR_WAS_STILL_DRAWING {
-                    return Ok(());
-                }
-                return hr.ok();
-            }
+            // The desktop layer paces: show this at the next refresh.
+            let interval = if paced_by_layer { 0 } else { sync_interval };
             self.surface
                 .swap_chain
-                .Present(sync_interval, DXGI_PRESENT(0))
-                .ok()
+                .Present(interval, DXGI_PRESENT(0))
+                .ok()?;
         }
+        Ok(true)
     }
 
     /// Draws and presents the desktop layer (constants for pass 1, see snow.hlsl).
@@ -510,6 +525,11 @@ impl Overlay {
             p.stale = false;
             return Ok(());
         }
+        // The overlay paces the frames: draw only when this swap chain has
+        // room, else the layer stays stale and the next frame tries again.
+        if !p.surface.try_acquire() {
+            return Ok(());
+        }
         unsafe {
             gpu.draw(
                 &p.surface.target_view,
@@ -518,14 +538,7 @@ impl Overlay {
                 constants,
                 [&self.pile_buffer, &self.ledge_buffer, &self.fall_buffer],
             )?;
-            // Never waits: the overlay's swap chain paces the frames. When
-            // the last frame is still queued this one is dropped and the
-            // layer stays stale, so the next frame draws it again.
-            let hr = p.surface.swap_chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT);
-            if hr == DXGI_ERROR_WAS_STILL_DRAWING {
-                return Ok(());
-            }
-            hr.ok()?;
+            p.surface.swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
         }
         p.stale = false;
         Ok(())
