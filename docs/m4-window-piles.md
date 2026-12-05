@@ -33,7 +33,8 @@ Port of the lying part of snowdrift-gnome's window piles
   the snow that let go and sends its age each frame for 1.6 s; the shader cuts
   it into cells that let go at random moments and drop as powder and chunks,
   with gravity, the wind and the window's own speed (measured 20 ms after the
-  snow let go). Up to 24 falls per monitor at once; windows above the one it
+  snow let go). Up to 32 falls per monitor at once, newest first (the
+  small falls of a live resize join up when 50 ms apart or less); windows above the one it
   fell from hide it.
 - **Dragging** (`src/core/drag.rs`): the overlay draws from the last window
   scan, and Windows shows a dragged window at a slightly different moment

@@ -475,6 +475,11 @@ impl App {
             let above = above(now_on_screen)
                 .or_else(|| above(&self.windows))
                 .unwrap_or_default();
+            if let Some(last) = self.falls.iter_mut().rev().find(|f| f.start.id == start.id)
+                && last.merge(&start, now)
+            {
+                continue;
+            }
             if self.falls.len() >= MAX_FALLS * 2 {
                 // A long live resize: drop the oldest, nearly gone by now.
                 self.falls.remove(0);
@@ -518,7 +523,8 @@ impl App {
         let m = rect(o.monitor.rect);
         let mut c = FallConstants::empty();
         let mut n = 0;
-        for f in &self.falls {
+        // Newest first: when there are too many, the oldest are nearly gone.
+        for f in self.falls.iter().rev() {
             if n >= MAX_FALLS {
                 break;
             }
