@@ -1,6 +1,7 @@
 //! Pure logic ported from snowdrift-gnome's `src/core/`: no Windows calls here.
 
 pub mod bottom_pile;
+pub mod drag;
 pub mod falls;
 pub mod frame_stats;
 pub mod heightmap;

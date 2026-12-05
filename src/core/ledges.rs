@@ -82,6 +82,8 @@ pub struct Ledges {
     seed: u32,
     /// Snow that let go since the last take_falls.
     falls: Vec<FallStart>,
+    /// A moved window keeps its snow (crumbling off: the snow goes with the window).
+    follow: bool,
 }
 
 impl Ledges {
@@ -91,6 +93,7 @@ impl Ledges {
             params,
             seed,
             falls: Vec::new(),
+            follow: false,
         }
     }
 
@@ -120,6 +123,11 @@ impl Ledges {
     pub fn clear(&mut self) {
         self.ledges.clear();
         self.falls.clear();
+    }
+
+    /// Whether a moved window keeps its snow instead of dropping it.
+    pub fn set_follow(&mut self, follow: bool) {
+        self.follow = follow;
     }
 
     /// Snow that let go of its window since the last call.
@@ -250,6 +258,16 @@ impl Ledges {
                         l.pile = BottomPile::ledge(width, self.params, Rng::new(self.seed));
                     }
                     l.pile.load(&cut.kept);
+                } else if self.follow && !l.parked {
+                    // Moved, crumbling off: the snow rides along (stretched
+                    // over a new width: same sample count).
+                    l.side = None;
+                    if r.width != w.rect.width {
+                        let heights = l.pile.target().to_vec();
+                        self.seed = self.seed.wrapping_add(0x9e37_79b9);
+                        l.pile = BottomPile::ledge(width, self.params, Rng::new(self.seed));
+                        l.pile.load(&heights);
+                    }
                 } else {
                     // Moved: all its snow crumbles off, the ledge starts bare.
                     if l.has_snow() {
@@ -409,6 +427,21 @@ mod tests {
         let falls = l.take_falls();
         assert_eq!(falls.len(), 1);
         assert_eq!(falls[0].moved_to, None);
+    }
+
+    #[test]
+    fn with_follow_a_moved_window_keeps_its_snow() {
+        let mut l = ledges();
+        l.set_follow(true);
+        l.update(&[win(1, 100, 200, 400)], &SKY, |_| true);
+        snow(&mut l);
+        let before = l.iter().next().unwrap().pile.target().to_vec();
+        l.update(&[win(1, 300, 400, 400)], &SKY, |_| true);
+        assert_eq!(l.iter().next().unwrap().pile.target(), &before[..]);
+        assert!(l.take_falls().is_empty());
+        // Moved and resized: stretched over the new width.
+        l.update(&[win(1, 50, 300, 600)], &SKY, |_| true);
+        assert!(l.iter().next().unwrap().pile.peak() > 1.0);
     }
 
     #[test]
