@@ -1,7 +1,7 @@
 //! Snowdrift for Windows: falling snow over the desktop.
 //!
-//! Milestone 1: snow and wind on every monitor, in a click-through overlay
-//! drawn by Direct3D 11 and DirectComposition, plus the tray icon.
+//! Snow and wind on every monitor, in a click-through overlay drawn by
+//! Direct3D 11 and DirectComposition; a tray icon and a settings window.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -12,7 +12,13 @@ mod gpu;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
+mod settings_window;
+#[cfg(windows)]
+mod store;
+#[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod winicon;
 
 #[cfg(not(windows))]
 fn main() {
@@ -61,7 +67,14 @@ fn run() -> windows::core::Result<()> {
     };
     use windows::core::w;
 
-    let options = app::Options::from_args();
+    let options = app::Options::from_args(store::load());
+    if let Some(path) = &options.write_icon {
+        let ico = snowdrift::core::icon::ico(&[16, 20, 24, 32, 40, 48, 64, 256], [255, 255, 255]);
+        return std::fs::write(path, ico).map_err(|e| {
+            windows::core::Error::new(windows::core::HRESULT(0x80004005u32 as i32), e.to_string())
+        });
+    }
+    store::init(options.settings);
     unsafe {
         if options.stats {
             // Release builds have no console of their own: print to the
@@ -78,9 +91,9 @@ fn run() -> windows::core::Result<()> {
             return Ok(());
         }
 
-        let _tray = tray::Tray::create()?;
+        let tray = tray::Tray::create()?;
+        log(&format!("starting with {options:?}"));
         let mut app = app::App::new(options)?;
-        log(&format!("started with {options:?}"));
 
         // One thread does everything. It sleeps until a swap chain can take a
         // frame or a window message arrives, so there is no busy loop and no
@@ -102,12 +115,17 @@ fn run() -> windows::core::Result<()> {
                 if msg.message == WM_QUIT {
                     break 'run;
                 }
+                if settings_window::dialog_message(&msg) {
+                    continue;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
 
+        app.flush();
         drop(app);
+        drop(tray);
         let _ = CloseHandle(mutex);
     }
     Ok(())

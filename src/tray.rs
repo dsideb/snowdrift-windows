@@ -9,27 +9,34 @@ use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION,
     NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
+use windows::Win32::UI::Shell::{NIM_MODIFY, NIN_SELECT};
+
+/// NIN_SELECT | NINF_KEY: the icon chosen with the keyboard.
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetCursorPos, IDI_APPLICATION, LoadIconW, MF_STRING, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DestroyWindow, GetCursorPos, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem,
+    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP,
+    WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{Result, w};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_ID: u32 = 1;
-const CMD_QUIT: usize = 100;
+const CMD_SETTINGS: usize = 100;
+const CMD_PAUSE: usize = 101;
+const CMD_QUIT: usize = 102;
 
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
 pub struct Tray {
-    hwnd: HWND,
+    pub hwnd: HWND,
 }
 
 impl Tray {
@@ -89,10 +96,14 @@ unsafe fn add_icon(hwnd: HWND) -> Result<()> {
         let mut nid = icon_data(hwnd);
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
         nid.uCallbackMessage = WM_TRAY;
-        // Placeholder until the app has its own icon resource.
-        nid.hIcon = LoadIconW(None, IDI_APPLICATION)?;
-        copy_wide(&mut nid.szTip, "Snowdrift");
-        Shell_NotifyIconW(NIM_ADD, &nid).ok()?;
+        let size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) as u32;
+        let icon = crate::winicon::snowflake_icon(size)?;
+        nid.hIcon = icon;
+        copy_wide(&mut nid.szTip, tip());
+        let added = Shell_NotifyIconW(NIM_ADD, &nid).ok();
+        // The shell copies the icon.
+        let _ = DestroyIcon(icon);
+        added?;
         nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         Shell_NotifyIconW(NIM_SETVERSION, &nid).ok()?;
         Ok(())
@@ -102,6 +113,24 @@ unsafe fn add_icon(hwnd: HWND) -> Result<()> {
 unsafe fn remove_icon(hwnd: HWND) {
     unsafe {
         let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
+    }
+}
+
+fn tip() -> &'static str {
+    if crate::store::current().paused {
+        "Snowdrift (paused)"
+    } else {
+        "Snowdrift"
+    }
+}
+
+/// Refreshes the tooltip after pausing or resuming.
+pub fn update_tip(hwnd: HWND) {
+    let mut nid = icon_data(hwnd);
+    nid.uFlags = NIF_TIP | NIF_SHOWTIP;
+    copy_wide(&mut nid.szTip, tip());
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
 
@@ -115,7 +144,17 @@ fn copy_wide(dst: &mut [u16], s: &str) {
 unsafe fn show_menu(hwnd: HWND) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
+        let paused = crate::store::current().paused;
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Settings…"));
+        let pause_flags = if paused {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        let _ = AppendMenuW(menu, pause_flags, CMD_PAUSE, w!("Pause snow"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));
+        let _ = SetMenuDefaultItem(menu, CMD_SETTINGS as u32, 0);
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -132,9 +171,23 @@ unsafe fn show_menu(hwnd: HWND) {
         );
         let _ = DestroyMenu(menu);
 
-        if cmd.0 as usize == CMD_QUIT {
-            let _ = DestroyWindow(hwnd);
+        match cmd.0 as usize {
+            CMD_SETTINGS => open_settings(),
+            CMD_PAUSE => {
+                crate::store::update(|s| s.paused = !s.paused);
+                update_tip(hwnd);
+            }
+            CMD_QUIT => {
+                let _ = DestroyWindow(hwnd);
+            }
+            _ => {}
         }
+    }
+}
+
+fn open_settings() {
+    if let Err(e) = crate::settings_window::open() {
+        crate::log(&format!("could not open the settings window: {e}"));
     }
 }
 
@@ -146,6 +199,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let event = (lparam.0 as u32) & 0xffff;
                 if event == WM_CONTEXTMENU || event == WM_RBUTTONUP {
                     show_menu(hwnd);
+                } else if event == NIN_SELECT || event == NIN_KEYSELECT {
+                    open_settings();
                 }
                 LRESULT(0)
             }

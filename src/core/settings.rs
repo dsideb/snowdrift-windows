@@ -1,0 +1,212 @@
+//! User settings: what the settings window edits and the app applies live.
+//! Saved as a small `key = value` text file (`%APPDATA%\Snowdrift\settings.ini`).
+//!
+//! Reading never fails: unknown keys and bad values are ignored, missing keys
+//! keep their defaults, and everything is clamped to its range. So a file from
+//! an older or newer version, or one edited by hand, always loads.
+
+use super::snowfield::{MAX_LAYERS, Quality, SnowParams, sanitize};
+use super::wind::{MAX_RANDOMNESS, WindParams};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub snow: SnowParams,
+    pub wind: WindParams,
+    /// Draw every Nth refresh: 1 = refresh rate, 2 = half (default), up to MAX_DIVISOR.
+    pub frame_divisor: u32,
+    /// Hide the snow while running on battery.
+    pub pause_on_battery: bool,
+    /// Snow switched off from the tray menu. Kept across restarts.
+    pub paused: bool,
+}
+
+pub const MAX_DIVISOR: u32 = 4;
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            snow: SnowParams::default(),
+            wind: WindParams::default(),
+            frame_divisor: 2,
+            pause_on_battery: true,
+            paused: false,
+        }
+    }
+}
+
+/// Ranges shown by the settings window; values are clamped to them on load.
+pub mod range {
+    pub const DENSITY: (f64, f64) = (0.05, 1.0);
+    pub const SIZE: (f64, f64) = (1.0, 20.0);
+    pub const FALL_SPEED: (f64, f64) = (0.2, 3.0);
+    pub const WIND_STRENGTH: (f64, f64) = (0.0, 200.0);
+    pub const GUSTS: (f64, f64) = (0.0, 10.0);
+}
+
+impl Settings {
+    /// Clamps every value to its range and keeps min ≤ max.
+    pub fn sanitized(mut self) -> Self {
+        let clamp = |v: f64, (lo, hi): (f64, f64), d: f64| {
+            if v.is_finite() { v.clamp(lo, hi) } else { d }
+        };
+        let d = Settings::default();
+        let s = &mut self.snow;
+        s.density = clamp(s.density, range::DENSITY, d.snow.density);
+        s.size_min = clamp(s.size_min, range::SIZE, d.snow.size_min);
+        s.size_max = clamp(s.size_max, range::SIZE, d.snow.size_max);
+        s.fall_speed = clamp(s.fall_speed, range::FALL_SPEED, d.snow.fall_speed);
+        *s = sanitize(*s);
+        let w = &mut self.wind;
+        w.strength = clamp(w.strength, range::WIND_STRENGTH, d.wind.strength);
+        w.gusts_per_minute = clamp(w.gusts_per_minute, range::GUSTS, d.wind.gusts_per_minute);
+        w.gust_seconds = clamp(w.gust_seconds, (0.5, 20.0), d.wind.gust_seconds);
+        w.randomness = clamp(w.randomness, (0.0, MAX_RANDOMNESS), d.wind.randomness);
+        self.frame_divisor = self.frame_divisor.clamp(1, MAX_DIVISOR);
+        self
+    }
+
+    pub fn to_text(&self) -> String {
+        let s = &self.snow;
+        let w = &self.wind;
+        let quality = match s.quality {
+            Quality::Smooth => "smooth",
+            Quality::Fast => "fast",
+        };
+        format!(
+            "# Snowdrift settings. Edited by the settings window; safe to edit by hand.\n\
+             density = {}\n\
+             size-min = {}\n\
+             size-max = {}\n\
+             fall-speed = {}\n\
+             layers = {}\n\
+             quality = {quality}\n\
+             wind = {}\n\
+             wind-strength = {}\n\
+             gusts-per-minute = {}\n\
+             gust-seconds = {}\n\
+             wind-randomness = {}\n\
+             frame-divisor = {}\n\
+             pause-on-battery = {}\n\
+             paused = {}\n",
+            s.density,
+            s.size_min,
+            s.size_max,
+            s.fall_speed,
+            s.layers,
+            w.enabled,
+            w.strength,
+            w.gusts_per_minute,
+            w.gust_seconds,
+            w.randomness,
+            self.frame_divisor,
+            self.pause_on_battery,
+            self.paused,
+        )
+    }
+
+    pub fn from_text(text: &str) -> Self {
+        let mut o = Settings::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let (key, value) = (key.trim(), value.trim());
+            let num = |v: &str| v.parse::<f64>().ok();
+            let flag = |v: &str| match v {
+                "true" | "1" | "yes" | "on" => Some(true),
+                "false" | "0" | "no" | "off" => Some(false),
+                _ => None,
+            };
+            match key {
+                "density" => set(&mut o.snow.density, num(value)),
+                "size-min" => set(&mut o.snow.size_min, num(value)),
+                "size-max" => set(&mut o.snow.size_max, num(value)),
+                "fall-speed" => set(&mut o.snow.fall_speed, num(value)),
+                "layers" => set(
+                    &mut o.snow.layers,
+                    value.parse::<usize>().ok().map(|n| n.clamp(1, MAX_LAYERS)),
+                ),
+                "quality" => match value {
+                    "smooth" => o.snow.quality = Quality::Smooth,
+                    "fast" => o.snow.quality = Quality::Fast,
+                    _ => {}
+                },
+                "wind" => set(&mut o.wind.enabled, flag(value)),
+                "wind-strength" => set(&mut o.wind.strength, num(value)),
+                "gusts-per-minute" => set(&mut o.wind.gusts_per_minute, num(value)),
+                "gust-seconds" => set(&mut o.wind.gust_seconds, num(value)),
+                "wind-randomness" => set(&mut o.wind.randomness, num(value)),
+                "frame-divisor" => set(&mut o.frame_divisor, value.parse::<u32>().ok()),
+                "pause-on-battery" => set(&mut o.pause_on_battery, flag(value)),
+                "paused" => set(&mut o.paused, flag(value)),
+                _ => {}
+            }
+        }
+        o.sanitized()
+    }
+}
+
+fn set<T>(slot: &mut T, value: Option<T>) {
+    if let Some(v) = value {
+        *slot = v;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let mut s = Settings::default();
+        s.snow.density = 0.8;
+        s.snow.size_min = 3.0;
+        s.snow.size_max = 9.5;
+        s.snow.layers = 2;
+        s.snow.quality = Quality::Fast;
+        s.wind.enabled = false;
+        s.wind.strength = 120.0;
+        s.frame_divisor = 1;
+        s.pause_on_battery = false;
+        s.paused = true;
+        assert_eq!(Settings::from_text(&s.to_text()), s);
+    }
+
+    #[test]
+    fn defaults_survive_a_round_trip() {
+        let d = Settings::default();
+        assert_eq!(Settings::from_text(&d.to_text()), d);
+    }
+
+    #[test]
+    fn empty_or_garbage_gives_defaults() {
+        assert_eq!(Settings::from_text(""), Settings::default());
+        assert_eq!(
+            Settings::from_text("density = lots\n[section]\nnonsense\nunknown = 3\n"),
+            Settings::default()
+        );
+    }
+
+    #[test]
+    fn values_are_clamped_and_pairs_ordered() {
+        let s = Settings::from_text(
+            "density = 9\nsize-min = 15\nsize-max = 4\nlayers = 12\nframe-divisor = 0\nwind-strength = -5\n",
+        );
+        assert_eq!(s.snow.density, 1.0);
+        assert_eq!((s.snow.size_min, s.snow.size_max), (4.0, 15.0));
+        assert_eq!(s.snow.layers, 4);
+        assert_eq!(s.frame_divisor, 1);
+        assert_eq!(s.wind.strength, 0.0);
+    }
+
+    #[test]
+    fn tolerates_spacing_and_comments() {
+        let s = Settings::from_text("  ; comment\n# other\n  fall-speed=2.5  \r\nwind=off\r\n");
+        assert_eq!(s.snow.fall_speed, 2.5);
+        assert!(!s.wind.enabled);
+    }
+}

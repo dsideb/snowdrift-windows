@@ -1,6 +1,8 @@
 //! Pure logic ported from snowdrift-gnome's `src/core/`: no Windows calls here.
 
 pub mod frame_stats;
+pub mod icon;
 pub mod rng;
+pub mod settings;
 pub mod snowfield;
 pub mod wind;

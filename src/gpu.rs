@@ -132,6 +132,18 @@ impl Gpu {
         }
     }
 
+    /// Recompiles the pixel shader for another quality.
+    pub fn set_quality(&mut self, quality: Quality) -> Result<()> {
+        unsafe {
+            let blob = compile(&shader_source(quality), s!("ps_main"), s!("ps_4_0"))?;
+            let mut ps = None;
+            self.device
+                .CreatePixelShader(blob_bytes(&blob), None, Some(&mut ps))?;
+            self.ps = ps.expect("no pixel shader");
+        }
+        Ok(())
+    }
+
     /// Draws the snow into `target` (width × height physical px).
     pub fn draw(
         &self,
