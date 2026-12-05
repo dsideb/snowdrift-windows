@@ -1,5 +1,6 @@
-//! Which windows are on screen, where, and in what order, for the snow on
-//! window tops (core/ledges.rs).
+//! Which windows are on screen, where, and in what order: for the snow on
+//! window tops (core/ledges.rs), for hiding the bottom pile behind windows,
+//! and for pausing a monitor under a maximised window.
 //!
 //! WinEvent hooks (installed on the snow thread, which pumps messages) mark
 //! the list out of date when a window moves, resizes, shows, hides, closes,
@@ -14,6 +15,9 @@ use snowdrift::core::spans::Rect;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -138,6 +142,10 @@ pub struct Snapshot {
     /// Windows that exist and are not minimised but are not on screen
     /// (cloaked: another virtual desktop).
     pub hidden: Vec<u64>,
+    /// Monitors whose frontmost application window (not counting
+    /// always-on-top ones) is maximised or covers the whole monitor: the snow
+    /// there is hidden and stops.
+    pub filled: Vec<HMONITOR>,
 }
 
 /// Enumerates the top-level windows. `scale_at(x, y)`: physical px per
@@ -146,6 +154,8 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
     struct Ctx<'a> {
         top_first: Vec<WindowInfo>,
         hidden: Vec<u64>,
+        /// Monitors already decided, and whether their front window fills them.
+        fronts: Vec<(HMONITOR, bool)>,
         own_pid: u32,
         scale_at: &'a dyn Fn(i32, i32) -> f32,
     }
@@ -202,6 +212,13 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
             let owned = GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid());
             let app_window = (!owned || ex & WS_EX_APPWINDOW.0 != 0)
                 && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0;
+            if app_window && ex & WS_EX_TOPMOST.0 == 0 {
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+                if !mon.is_invalid() && !ctx.fronts.iter().any(|f| f.0 == mon) {
+                    ctx.fronts
+                        .push((mon, IsZoomed(hwnd).as_bool() || covers_monitor(mon, r)));
+                }
+            }
             let holds_snow = !own
                 && app_window
                 && !IsZoomed(hwnd).as_bool()
@@ -218,6 +235,7 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
     let mut ctx = Ctx {
         top_first: Vec::new(),
         hidden: Vec::new(),
+        fronts: Vec::new(),
         own_pid: std::process::id(),
         scale_at,
     };
@@ -229,7 +247,22 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
     Snapshot {
         windows,
         hidden: ctx.hidden,
+        filled: ctx.fronts.iter().filter(|f| f.1).map(|f| f.0).collect(),
     }
+}
+
+/// True when `r` (physical px) covers all of monitor `mon` (borderless
+/// fullscreen: games, videos, presentations).
+fn covers_monitor(mon: HMONITOR, r: Rect) -> bool {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(mon, &mut info) }.as_bool() {
+        return false;
+    }
+    let m = info.rcMonitor;
+    r.x <= m.left && r.y <= m.top && r.x + r.width >= m.right && r.y + r.height >= m.bottom
 }
 
 /// The visible frame (without the invisible resize borders of Windows 10).

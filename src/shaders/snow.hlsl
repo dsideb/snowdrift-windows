@@ -56,8 +56,9 @@ cbuffer Pile : register(b1) {
   float4 u_pile_prev[XS_PILE_VECS]; // the heights shown before the last pile step
 };
 
-// The windows that can hide falling snow, in this overlay's logical px. The
-// snow lying on windows is not drawn here but in its own windows, each
+// The windows that can hide snow crumbling off windows and the bottom pile,
+// in this overlay's logical px. The snow lying on windows is not drawn here
+// but in its own windows, each
 // stacked right above its window (src/ledge_window.rs, ledge.hlsl), as GNOME
 // stacks an actor above each window: so windows above it hide it exactly.
 cbuffer Ledges : register(b2) {
@@ -428,7 +429,9 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   if (top > 0.0 && u_drift.x != 0.0) {
     top += max(lerp(u_stream.y, u_stream.z, abs(u_drift.x)), lerp(u_haze.y, u_haze.z, u_haze_size)) * u_drift.w;
   }
-  if (up >= 0.0 && up < top) {
+  // Windows hide the pile (and its spindrift) as if it lay on the desktop
+  // behind them; the falling flakes stay in front.
+  if (up >= 0.0 && up < top && !xs_occluded(local, (int)u_ledge_count.y)) {
     float h = xs_pile_height(local.x);
     // px below the surface, measured across the slope (not straight down) so
     // steep faces get the same 1 px soft edge as flat ones

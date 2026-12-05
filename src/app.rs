@@ -191,8 +191,11 @@ pub struct App {
     neighbours: Vec<[Option<usize>; 2]>,
     /// Snow streaming off the piles in strong wind (shared, like the wind).
     drift: Spindrift,
-    /// Window event hooks while there is snow on windows.
-    hooks: Option<crate::wintrack::Hooks>,
+    /// Window event hooks: snow on windows, the bottom pile behind windows,
+    /// pausing under maximised windows. Unhooked when the app is dropped.
+    _hooks: crate::wintrack::Hooks,
+    /// Monitors whose front window is maximised or fills them (from the last scan).
+    filled: Vec<HMONITOR>,
     /// Snow on window tops.
     ledges: Ledges,
     /// The windows on screen at the last scan, bottom first.
@@ -247,7 +250,8 @@ impl App {
             piles: Vec::new(),
             neighbours: Vec::new(),
             drift: Spindrift::default(),
-            hooks: settings.pile.windows.then(crate::wintrack::Hooks::install),
+            _hooks: crate::wintrack::Hooks::install(),
+            filled: Vec::new(),
             ledges: {
                 let mut l = Ledges::new(settings.pile.window_params(), seed);
                 l.set_follow(!settings.pile.window_crumble);
@@ -381,25 +385,26 @@ impl App {
                 }
             }
         }
-        if self.hooks.is_some() && self.overlays.iter().any(|o| o.visible) {
-            self.ledges.step(
-                PILE_STEP_SECONDS,
-                self.pile_rate,
-                wind,
-                time,
-                crate::wintrack::grabbed(),
-            );
+        if self.overlays.iter().any(|o| o.visible) {
+            if self.settings.pile.windows {
+                self.ledges.step(
+                    PILE_STEP_SECONDS,
+                    self.pile_rate,
+                    wind,
+                    time,
+                    crate::wintrack::grabbed(),
+                );
+            }
             // Safety net for changes no event announced.
             crate::wintrack::mark_dirty();
         }
         self.pile_work_max_us = self.pile_work_max_us.max(t0.elapsed().as_secs_f64() * 1e6);
     }
 
-    /// Scans the windows again if they changed, and notes ledge changes for upload.
-    fn refresh_ledges(&mut self) {
-        if self.hooks.is_none() {
-            return;
-        }
+    /// Scans the windows again if they changed, and notes ledge changes for
+    /// upload. True when the monitors to pause under a maximised window changed.
+    fn refresh_windows(&mut self) -> bool {
+        let mut filled_changed = false;
         if crate::wintrack::take_dirty() {
             let monitors: Vec<(RECT, f32)> = self
                 .overlays
@@ -415,11 +420,17 @@ impl App {
             let snap = crate::wintrack::snapshot(&scale_at);
             let sky: Vec<Rect> = self.overlays.iter().map(|o| rect(o.monitor.work)).collect();
             let hidden = snap.hidden;
-            self.ledges
-                .update(&snap.windows, &sky, |id| hidden.contains(&id));
-            let falls = self.ledges.take_falls();
-            if !falls.is_empty() {
-                self.start_falls(falls, &snap.windows);
+            if self.settings.pile.windows {
+                self.ledges
+                    .update(&snap.windows, &sky, |id| hidden.contains(&id));
+                let falls = self.ledges.take_falls();
+                if !falls.is_empty() {
+                    self.start_falls(falls, &snap.windows);
+                }
+            }
+            if snap.filled != self.filled {
+                self.filled = snap.filled;
+                filled_changed = true;
             }
             if snap.windows != self.windows {
                 self.windows = snap.windows;
@@ -438,12 +449,13 @@ impl App {
         if changed {
             self.ledge_version += 1;
         }
+        filled_changed
     }
 
     /// Keeps each ledge's own window in place right above its window, and
     /// redraws the ones whose snow changed or is easing in.
     fn draw_ledge_windows(&mut self) -> Result<()> {
-        if self.hooks.is_none() {
+        if !self.settings.pile.windows {
             self.ledge_windows.clear();
             return Ok(());
         }
@@ -654,9 +666,6 @@ impl App {
     /// and the windows that can hide it there, top first.
     fn ledge_constants(&self, o: &Overlay, now: f64) -> (Box<LedgeConstants>, Vec<u64>) {
         let mut c = LedgeConstants::empty();
-        if self.hooks.is_none() {
-            return (c, Vec::new());
-        }
         let (r, scale) = (o.rect, o.monitor.scale);
         let m = rect(o.monitor.rect);
         let local = |x: i32, y: i32| ((x - r.left) as f32 / scale, (y - r.top) as f32 / scale);
@@ -724,7 +733,12 @@ impl App {
             self.field_time = now;
         }
 
-        self.refresh_ledges();
+        if self.refresh_windows() {
+            self.update_pause();
+            if !self.overlays[i].visible {
+                return Ok(());
+            }
+        }
         if self.overlays[i].ledge_version != self.ledge_version {
             let (data, occ) = self.ledge_constants(&self.overlays[i], now);
             self.gpu
@@ -840,11 +854,11 @@ impl App {
         }
         if s.pile != old.pile {
             self.apply_pile();
-            if s.pile.windows != self.hooks.is_some() {
-                self.hooks = s.pile.windows.then(crate::wintrack::Hooks::install);
+            if s.pile.windows != old.pile.windows {
                 self.ledges.clear();
-                self.windows.clear();
                 self.falls.clear();
+                // Scan again so the ledges start from the windows on screen.
+                crate::wintrack::mark_dirty();
             }
             if !s.pile.window_crumble {
                 self.falls.clear();
@@ -873,10 +887,14 @@ impl App {
     }
 
     /// Hides the snow everywhere when paused from the tray or on battery (if
-    /// set), on a monitor where a fullscreen window (game, video,
-    /// presentation) is in front, and everywhere during exclusive fullscreen
-    /// Direct3D or presentation mode.
+    /// set), on a monitor whose front window is maximised or fullscreen
+    /// (game, video, presentation), and everywhere during exclusive
+    /// fullscreen Direct3D or presentation mode. A hidden overlay draws
+    /// nothing and its frame loop stops.
     fn update_pause(&mut self) {
+        // No frame runs while every monitor is paused: scan here too, so a
+        // window restored from maximised brings the snow back.
+        self.refresh_windows();
         let battery = on_battery();
         if battery != self.on_battery {
             self.on_battery = battery;
@@ -896,12 +914,14 @@ impl App {
             };
         let fullscreen_on = if global { None } else { fullscreen_monitor() };
         for (i, o) in self.overlays.iter_mut().enumerate() {
-            let paused = global || fullscreen_on == Some(o.monitor.handle);
+            let paused = global
+                || fullscreen_on == Some(o.monitor.handle)
+                || self.filled.contains(&o.monitor.handle);
             if paused == o.visible {
                 crate::log(&format!(
                     "monitor {i}: {}",
                     if paused {
-                        "paused (fullscreen window)"
+                        "paused (maximised or fullscreen window)"
                     } else {
                         "resumed"
                     }

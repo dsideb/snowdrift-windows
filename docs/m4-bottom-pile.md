@@ -28,7 +28,14 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
 - **Stacking** (`src/stacking.rs`): the overlays and the taskbar are both
   topmost windows. Every 0.5 s the app checks the topmost z-order and, if an
   overlay is above a taskbar or the hidden-icons pop-up, moves the overlays
-  right under the lowest of them. Ordinary windows stay under the snow.
+  right under the lowest of them. Ordinary windows stay under the falling
+  snow.
+- **Behind windows** (0.7.0, Nicolas 2026-12-05): windows go over the pile.
+  The overlay stays in front, but the shader leaves out the pile and its
+  spindrift inside every window rectangle on the monitor (the same list, top
+  first, that hides snow crumbling off windows), so the pile looks like it
+  lies on the desktop behind them. Flakes still fall in front of windows. The
+  window list is now tracked even with snow on windows turned off.
   The overlays leave the monitor's top pixel row uncovered: Explorer drops
   the taskbar out of the topmost windows while a topmost window covers a
   whole monitor (it takes it for a fullscreen app), and then nothing can go
@@ -40,7 +47,12 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
 - **Floor** (`pile-min-depth`, Windows only): snow that is always there under
   the pile, so it can show above the taskbar from the start. The heightmap
   grows on top of it, up to the deepest-snow setting in all.
-- A paused monitor (fullscreen window, tray pause, battery) keeps its pile as
+- **Maximised windows** (0.7.0, Nicolas 2026-12-05): a monitor whose front
+  application window (always-on-top ones aside) is maximised or covers the
+  whole monitor is paused like under a fullscreen window: its overlay is
+  hidden and its frame loop stops. Checked on every window change, so it
+  follows maximise and restore at once.
+- A paused monitor (maximised or fullscreen window, tray pause, battery) keeps its pile as
   it is: no growth, no melting. Piles carry over a monitor change when the
   monitor keeps its width; they start empty at each launch.
 
