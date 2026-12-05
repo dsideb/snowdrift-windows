@@ -23,7 +23,8 @@ pub const MAX_LAYERS: usize = 4;
 /// Neighbourhood the shader searches per layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
-    /// 3x3 cells: flakes anywhere in their cell, may overlap neighbours.
+    /// Flakes anywhere in their cell, may overlap neighbours (the shader checks
+    /// the 2x2 cells nearest the pixel, which is exact for this flake size).
     Smooth,
     /// Own cell only: about 9x less pixel work, slightly more regular grid.
     Fast,

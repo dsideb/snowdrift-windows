@@ -6,7 +6,7 @@
 //
 // The app prepends #defines from src/core/snowfield.rs (XS_CELL_PERIOD,
 // XS_TIME_PERIOD, XS_RADIUS, XS_WOBBLE, XS_WOBBLE_TURNS_MIN/MAX) and XS_REACH
-// (0 = own cell only, 1 = 3x3 cells).
+// (0 = own cell only, 1 = the 2x2 cells nearest the pixel).
 //
 // Up to four depth layers. Each layer is a grid of square cells with at most
 // one flake per cell; a pixel only looks at nearby cells, so the cost does not
@@ -58,6 +58,20 @@ float2 xs_mod(float2 x, float y) {
   return x - y * floor(x / y);
 }
 
+// Coverage (0..1) of the flake in cell c + n, if any, at in-cell position f.
+float xs_flake(float2 c, float2 n, float2 f, float prob, float seed) {
+  float2 id = xs_mod(c + n, XS_CELL_PERIOD) + float2(seed, seed * 1.7);
+  if (xs_hash12(id) >= prob) return 0.0;
+  float3 h = xs_hash32(id + 19.19);
+  float turns = floor(lerp(XS_WOBBLE_TURNS_MIN, XS_WOBBLE_TURNS_MAX + 0.999, h.z));
+  float wobble = XS_WOBBLE * sin(u_time * turns * (XS_TAU / XS_TIME_PERIOD) + h.x * XS_TAU);
+  float2 centre = n + XS_MARGIN + (1.0 - 2.0 * XS_MARGIN) * h.xy;
+  centre.x += wobble;
+  float radius = XS_RADIUS * lerp(0.6, 1.0, h.y);
+  float d = length(f - centre);
+  return 1.0 - smoothstep(radius * 0.35, radius, d);
+}
+
 // Coverage (0..1) of one layer at logical pixel `px`.
 float xs_layer(float2 px, float cell, float prob, float2 off, float seed) {
   if (cell <= 0.0) return 0.0;
@@ -65,22 +79,16 @@ float xs_layer(float2 px, float cell, float prob, float2 off, float seed) {
   float2 c = floor(p);
   float2 f = p - c;
   float cover = 0.0;
-  [unroll] for (int j = -XS_REACH; j <= XS_REACH; j++) {
-    [unroll] for (int i = -XS_REACH; i <= XS_REACH; i++) {
-      float2 n = float2(i, j);
-      float2 id = xs_mod(c + n, XS_CELL_PERIOD) + float2(seed, seed * 1.7);
-      if (xs_hash12(id) < prob) {
-        float3 h = xs_hash32(id + 19.19);
-        float turns = floor(lerp(XS_WOBBLE_TURNS_MIN, XS_WOBBLE_TURNS_MAX + 0.999, h.z));
-        float wobble = XS_WOBBLE * sin(u_time * turns * (XS_TAU / XS_TIME_PERIOD) + h.x * XS_TAU);
-        float2 centre = n + XS_MARGIN + (1.0 - 2.0 * XS_MARGIN) * h.xy;
-        centre.x += wobble;
-        float radius = XS_RADIUS * lerp(0.6, 1.0, h.y);
-        float d = length(f - centre);
-        cover = max(cover, 1.0 - smoothstep(radius * 0.35, radius, d));
-      }
-    }
-  }
+#if XS_REACH == 0
+  cover = xs_flake(c, float2(0.0, 0.0), f, prob, seed);
+#else
+  // A flake reaches at most XS_RADIUS + XS_WOBBLE (0.28 cell) past its own
+  // cell, so only the neighbours on the side of the pixel's nearer edges can
+  // cover it: a 2x2 block gives exactly the 3x3 result with 4 cells, not 9.
+  float2 s = f < 0.5 ? -1.0 : 1.0;
+  cover = max(max(xs_flake(c, float2(0.0, 0.0), f, prob, seed), xs_flake(c, float2(s.x, 0.0), f, prob, seed)),
+              max(xs_flake(c, float2(0.0, s.y), f, prob, seed), xs_flake(c, s, f, prob, seed)));
+#endif
   return cover;
 }
 

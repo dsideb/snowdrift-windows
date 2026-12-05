@@ -16,7 +16,7 @@ front. A tray icon with Quit. No settings window yet. See
 ```powershell
 snowdrift.exe --stats                 # frame, CPU and GPU stats every 10 s in this terminal
 snowdrift.exe --divisor 1             # draw every refresh (default 2: half the refresh rate)
-snowdrift.exe --quality fast          # 1 cell per pixel per layer instead of 3x3
+snowdrift.exe --quality fast          # 1 cell per pixel per layer instead of 2x2
 snowdrift.exe --layers 2 --density 0.8 --wind 120 --gusts 6
 ```
 
