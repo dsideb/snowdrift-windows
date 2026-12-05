@@ -435,7 +435,7 @@ impl App {
         let now = self.start.elapsed().as_secs_f64();
         let found = crate::wintrack::grabbed()
             .and_then(|id| self.windows.iter().find(|w| w.id == id))
-            .map(|w| (w.id, (w.rect.x, w.rect.y), (w.rect.width, w.rect.height)));
+            .map(|w| (w.id, w.rect));
         match (found, &mut self.drag) {
             (None, None) => {}
             (None, Some(_)) => {
@@ -443,23 +443,16 @@ impl App {
                 self.drag = None;
                 self.ledge_version += 1;
             }
-            (Some((id, pos, size)), Some(d)) if d.id == id => d.seen(pos, size, now),
-            (Some((id, pos, size)), _) => self.drag = Some(Drag::new(id, pos, size, now)),
+            (Some((id, r)), Some(d)) if d.id == id => d.seen(r, now),
+            (Some((id, r)), _) => self.drag = Some(Drag::new(id, r, now)),
         }
     }
 
-    /// Where window `id`'s frame is drawn at `now`: ahead of the last scan
-    /// while it is dragged.
-    fn drawn_rect(&self, id: u64, r: Rect, now: f64) -> Rect {
+    /// Where window `id` may be on screen at `now`, for hiding the snow
+    /// under it: more than its frame while it is dragged (see core/drag.rs).
+    fn cover_rect(&self, id: u64, r: Rect, now: f64) -> Rect {
         match &self.drag {
-            Some(d) if d.id == id => {
-                let (dx, dy) = d.lead(now);
-                Rect {
-                    x: r.x + dx,
-                    y: r.y + dy,
-                    ..r
-                }
-            }
+            Some(d) if d.id == id => d.cover(now),
             _ => r,
         }
     }
@@ -587,10 +580,8 @@ impl App {
             if occ.len() >= MAX_OCCLUDERS {
                 break;
             }
-            // A dragged window hides both where it was scanned and where it
-            // is about to be: snow never shows over it, whichever is late.
-            let ahead = self.drawn_rect(w.id, w.rect, now);
-            let wr = union(w.rect, ahead);
+            // A dragged window hides snow everywhere it may be on screen.
+            let wr = self.cover_rect(w.id, w.rect, now);
             if !overlaps(wr, m) {
                 continue;
             }
@@ -604,7 +595,7 @@ impl App {
                 break;
             }
             let top = l.pile.top();
-            let lr = self.drawn_rect(l.id, l.rect, now);
+            let lr = l.rect;
             let band = Rect {
                 x: lr.x,
                 y: lr.y - (top * scale).ceil() as i32,
@@ -708,13 +699,7 @@ impl App {
             constants.haze_size = self.drift.haze_size();
             constants.pile_geom[2] = pile.blend_start();
         }
-        // Full rate while a window is dragged: the snow on and under it keeps up.
-        let divisor = if self.drag.is_some() {
-            1
-        } else {
-            self.settings.frame_divisor
-        };
-        let result = o.render(&self.gpu, &constants, divisor);
+        let result = o.render(&self.gpu, &constants, self.settings.frame_divisor);
 
         if self.stats_on {
             let work = t0.elapsed().as_secs_f64() * 1e6;
@@ -902,16 +887,6 @@ fn rect(r: RECT) -> Rect {
         y: r.top,
         width: r.right - r.left,
         height: r.bottom - r.top,
-    }
-}
-
-fn union(a: Rect, b: Rect) -> Rect {
-    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    Rect {
-        x,
-        y,
-        width: a.right().max(b.right()) - x,
-        height: a.bottom().max(b.bottom()) - y,
     }
 }
 
