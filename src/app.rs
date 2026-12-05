@@ -66,7 +66,7 @@ pub struct Options {
 
 impl Options {
     /// `--stats --divisor N --quality smooth|fast --layers N --density X
-    ///  --wind X --gusts X --settings --write-icon PATH`
+    ///  --wind X --gusts X --pile-growth X --no-pile --settings --write-icon PATH`
     pub fn from_args(saved: Settings) -> Self {
         let mut o = Self {
             settings: saved,
@@ -126,6 +126,16 @@ impl Options {
                         s.wind.strength = v;
                         o.save = false;
                     }
+                }
+                "--pile-growth" => {
+                    if let Some(v) = num() {
+                        s.pile.params.growth = v;
+                        o.save = false;
+                    }
+                }
+                "--no-pile" => {
+                    s.pile.bottom = false;
+                    o.save = false;
                 }
                 "--gusts" => {
                     if let Some(v) = num() {

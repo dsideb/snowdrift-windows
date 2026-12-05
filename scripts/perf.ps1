@@ -15,6 +15,7 @@ $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 $phases = [ordered]@{
     'idle (no snow)'        = $null
     'default'               = @()
+    'no pile'               = @('--no-pile')
     'empty (present only)'  = @('--empty')
     'fast'                  = @('--quality', 'fast')
     'divisor 3'             = @('--divisor', '3')
