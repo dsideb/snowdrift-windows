@@ -20,9 +20,9 @@ screen-reader behaviour:
 | --- | --- |
 | Pivot tabs with an accent bar | Auto radio buttons (one tab stop, arrows move) |
 | Toggle switch | Check box |
-| Accent slider (thin track, 8 × 24 thumb) | Trackbar, `TBS_FIXEDLENGTH` |
-| Number box with unit | Borderless edit; the window paints its frame (accent when focused) |
-| Drop-down list | Combo box; `DarkMode_CFD` theme in dark mode |
+| Accent slider (thin track, 8 × 24 thumb: accent at rest, black/white hovered, grey dragged) | Trackbar, `TBS_FIXEDLENGTH` |
+| Number box with unit | Borderless edit; the window paints its 1 px frame (accent when focused) |
+| Drop-down list (white field, grey 2 px border, darker hovered, grey while open; open list grey with the item in light accent) | Owner-draw combo box (`CBS_OWNERDRAWFIXED`, `CBS_HASSTRINGS`), closed field painted by a subclass |
 | Grey button | Push button |
 
 Shapes are drawn anti-aliased with GDI+ (`src/ui_draw.rs`); text with GDI.

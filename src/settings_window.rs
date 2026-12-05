@@ -27,43 +27,49 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW, EndPaint,
     FillRect, GetDC, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
-    PAINTSTRUCT, ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    PAINTSTRUCT, ReleaseDC, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{CAccPropServices, IAccPropServices, PROPID_ACC_NAME};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Controls::{
     BST_CHECKED, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
-    CDIS_SHOWKEYBOARDCUES, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, ICC_BAR_CLASSES,
-    ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, NM_CUSTOMDRAW, NMCUSTOMDRAW,
-    NMHDR, SetWindowTheme, TBCD_CHANNEL, TBCD_THUMB, TBM_GETTHUMBRECT, TBM_SETPAGESIZE, TBM_SETPOS,
-    TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBM_SETTHUMBLENGTH, TBS_FIXEDLENGTH, TBS_NOTICKS,
-    TRACKBAR_CLASSW,
+    CDIS_SHOWKEYBOARDCUES, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT,
+    ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+    MEASUREITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODS_SELECTED, ODT_COMBOBOX,
+    TBCD_CHANNEL, TBCD_THUMB, TBM_GETTHUMBRECT, TBM_SETPAGESIZE, TBM_SETPOS, TBM_SETRANGEMAX,
+    TBM_SETRANGEMIN, TBM_SETTHUMBLENGTH, TBS_FIXEDLENGTH, TBS_NOTICKS, TRACKBAR_CLASSW,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_NEXT, VK_PRIOR,
-    VK_SHIFT, VK_TAB,
+    EnableWindow, GetCapture, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, TME_LEAVE,
+    TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
 };
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHBUTTON,
-    CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CW_USEDEFAULT,
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, EN_KILLFOCUS, EN_SETFOCUS,
-    ES_AUTOHSCROLL, GetClientRect, GetDlgCtrlID, GetForegroundWindow, GetWindowTextW, HICON, HMENU,
-    ICON_BIG, ICON_SMALL, IsChild, IsDialogMessageW, IsWindowVisible, MSG, NONCLIENTMETRICSW,
-    PostMessageW, RegisterClassW, SM_CXICON, SM_CXSMICON, SPI_GETNONCLIENTMETRICS, SW_HIDE,
-    SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_HSCROLL,
-    WM_KEYDOWN, WM_NOTIFY, WM_PAINT, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WNDCLASSW,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
+    CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL,
+    CB_SETITEMHEIGHT, CBN_CLOSEUP, CBN_DROPDOWN, CBN_SELCHANGE, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
+    CBS_OWNERDRAWFIXED, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
+    EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, GetClientRect, GetCursorPos, GetDlgCtrlID,
+    GetForegroundWindow, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL, IsChild,
+    IsDialogMessageW, IsWindowVisible, MSG, NONCLIENTMETRICSW, PostMessageW, RegisterClassW,
+    SM_CXICON, SM_CXSMICON, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DRAWITEM,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENABLE, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_MEASUREITEM, WM_MOUSEMOVE, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETFOCUS, WM_SETFONT,
+    WM_SETICON, WM_SETTINGCHANGE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_CONTROLPARENT, WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    WS_VSCROLL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -856,6 +862,9 @@ struct State {
     heading_font: HFONT,
     bg_brush: HBRUSH,
     field_brush: HBRUSH,
+    list_brush: HBRUSH,
+    /// Segoe MDL2 Assets, for the drop-down lists' chevron.
+    glyph_font: HFONT,
     icons: [HICON; 2],
     /// Every child, and the tab it belongs to (None: always shown).
     children: Vec<(HWND, Option<usize>)>,
@@ -1013,6 +1022,13 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
         lf.lfHeight = body.lfHeight * 14 / 12;
         lf.lfWeight = 600;
         let heading_font = CreateFontIndirectW(&lf);
+        let mut glyph = body;
+        glyph.lfWeight = 400;
+        glyph.lfHeight = body.lfHeight * 10 / 12;
+        let face: Vec<u16> = "Segoe MDL2 Assets".encode_utf16().collect();
+        glyph.lfFaceName = [0; 32];
+        glyph.lfFaceName[..face.len()].copy_from_slice(&face);
+        let glyph_font = CreateFontIndirectW(&glyph);
 
         let icons = [
             crate::winicon::snowflake_icon(GetSystemMetricsForDpi(SM_CXSMICON, dpi) as u32)?,
@@ -1035,7 +1051,6 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             hwnd,
             dpi,
             font,
-            dark: palette.dark,
             children: Vec::new(),
             boxes: Vec::new(),
             y: 0,
@@ -1140,6 +1155,8 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 heading_font,
                 bg_brush: CreateSolidBrush(palette.bg.colorref()),
                 field_brush: CreateSolidBrush(palette.field.colorref()),
+                list_brush: CreateSolidBrush(palette.list.colorref()),
+                glyph_font,
                 icons,
                 children,
                 boxes,
@@ -1184,10 +1201,10 @@ unsafe fn teardown() {
             for (c, _) in st.children {
                 let _ = DestroyWindow(c);
             }
-            for f in [st.font, st.tab_font, st.heading_font] {
+            for f in [st.font, st.tab_font, st.heading_font, st.glyph_font] {
                 let _ = DeleteObject(HGDIOBJ(f.0));
             }
-            for b in [st.bg_brush, st.field_brush] {
+            for b in [st.bg_brush, st.field_brush, st.list_brush] {
                 let _ = DeleteObject(HGDIOBJ(b.0));
             }
             for i in st.icons {
@@ -1201,7 +1218,6 @@ struct Builder {
     hwnd: HWND,
     dpi: u32,
     font: HFONT,
-    dark: bool,
     children: Vec<(HWND, Option<usize>)>,
     boxes: Vec<(i32, RECT, usize)>,
     /// Next row's top, 96-DPI px.
@@ -1209,6 +1225,186 @@ struct Builder {
     /// The tab the controls go on (None: always shown).
     tab: Option<usize>,
     names: AccNames,
+}
+
+/// Drop-down list heights, 96-DPI px: the closed field (the control is 6 px
+/// more), and each item of the open list.
+const COMBO_FIELD_H: i32 = 26;
+const LIST_ITEM_H: i32 = 32;
+
+thread_local! {
+    /// The drop-down list under the pointer, for its darker border.
+    static HOT_COMBO: Cell<isize> = const { Cell::new(0) };
+}
+
+fn combo_text(cb: HWND, index: isize) -> String {
+    if index < 0 {
+        return String::new();
+    }
+    unsafe {
+        let len = SendMessageW(cb, CB_GETLBTEXTLEN, Some(WPARAM(index as usize)), None).0;
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let n = SendMessageW(
+            cb,
+            CB_GETLBTEXT,
+            Some(WPARAM(index as usize)),
+            Some(LPARAM(buf.as_mut_ptr() as isize)),
+        )
+        .0;
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+}
+
+/// Paints a closed drop-down list like Windows 10's: a white (dark: black)
+/// field with a grey border, darker when hovered, grey while open; the value
+/// and a chevron.
+unsafe extern "system" fn combo_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                if let Some((p, dpi, font, glyph)) =
+                    with_state(|st| (st.palette, st.dpi, st.font, st.glyph_font))
+                {
+                    let mut rc = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut rc);
+                    let on = IsWindowEnabled(hwnd).as_bool();
+                    let open = SendMessageW(hwnd, CB_GETDROPPEDSTATE, None, None).0 != 0;
+                    let hot = HOT_COMBO.get() == hwnd.0 as isize;
+                    fill(hdc, &rc, if open { p.combo_pressed } else { p.combo });
+                    let edge = if !on {
+                        p.disabled
+                    } else if hot || open {
+                        p.combo_border_hot
+                    } else {
+                        p.combo_border
+                    };
+                    if let Some(c) = Canvas::new(hdc) {
+                        c.stroke_round(
+                            rc.left as f32,
+                            rc.top as f32,
+                            (rc.right - rc.left) as f32,
+                            (rc.bottom - rc.top) as f32,
+                            0.0,
+                            2.0 * dpi as f32 / 96.0,
+                            edge,
+                        );
+                    }
+                    let color = if on { p.text } else { p.disabled };
+                    let sel = SendMessageW(hwnd, CB_GETCURSEL, None, None).0;
+                    let old = SelectObject(hdc, HGDIOBJ(font.0));
+                    let tr = RECT {
+                        left: rc.left + scale(10, dpi),
+                        right: rc.right - scale(34, dpi),
+                        ..rc
+                    };
+                    draw_text(hdc, &combo_text(hwnd, sel), &tr, color, false);
+                    SelectObject(hdc, HGDIOBJ(glyph.0));
+                    let cr = RECT {
+                        left: rc.right - scale(34, dpi),
+                        right: rc.right - scale(4, dpi),
+                        ..rc
+                    };
+                    // U+E70D: ChevronDown.
+                    draw_text(hdc, "\u{e70d}", &cr, color, true);
+                    SelectObject(hdc, old);
+                    if GetFocus() == hwnd && !open {
+                        let mut fr = rc;
+                        let i = scale(4, dpi);
+                        fr.left += i;
+                        fr.top += i;
+                        fr.right -= i;
+                        fr.bottom -= i;
+                        SetTextColor(hdc, p.text.colorref());
+                        SetBkColor(
+                            hdc,
+                            (if open { p.combo_pressed } else { p.combo }).colorref(),
+                        );
+                        let _ = DrawFocusRect(hdc, &fr);
+                    }
+                }
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            WM_MOUSEMOVE => {
+                if HOT_COMBO.get() != hwnd.0 as isize {
+                    HOT_COMBO.set(hwnd.0 as isize);
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut t);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_MOUSELEAVE => {
+                if HOT_COMBO.get() == hwnd.0 as isize {
+                    HOT_COMBO.set(0);
+                }
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | CB_SETCURSEL => {
+                let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                r
+            }
+            WM_NCDESTROY => {
+                if HOT_COMBO.get() == hwnd.0 as isize {
+                    HOT_COMBO.set(0);
+                }
+                let _ = RemoveWindowSubclass(hwnd, Some(combo_proc), 1);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// An item of an open drop-down list.
+unsafe fn draw_list_item(d: &DRAWITEMSTRUCT) {
+    if d.itemID == u32::MAX {
+        return;
+    }
+    let Some((p, dpi, font)) = with_state(|st| (st.palette, st.dpi, st.font)) else {
+        return;
+    };
+    let selected = d.itemState.0 & ODS_SELECTED.0 != 0;
+    fill(
+        d.hDC,
+        &d.rcItem,
+        if selected { p.list_selected } else { p.list },
+    );
+    unsafe {
+        let old = SelectObject(d.hDC, HGDIOBJ(font.0));
+        let tr = RECT {
+            left: d.rcItem.left + scale(12, dpi),
+            ..d.rcItem
+        };
+        draw_text(
+            d.hDC,
+            &combo_text(d.hwndItem, d.itemID as isize),
+            &tr,
+            p.text,
+            false,
+        );
+        SelectObject(d.hDC, old);
+    }
 }
 
 impl Builder {
@@ -1358,15 +1554,29 @@ impl Builder {
         let cb = self.child(
             w!("COMBOBOX"),
             "",
-            CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0 | WS_GROUP.0,
+            (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32
+                | WS_TABSTOP.0
+                | WS_VSCROLL.0
+                | WS_GROUP.0,
             id,
-            (x, self.y + 4, WIDTH - MARGIN - x, 300),
+            (x, self.y + 1, WIDTH - MARGIN - x, 300),
         );
         self.names.set(cb, label);
-        if self.dark {
-            unsafe {
-                let _ = SetWindowTheme(cb, w!("DarkMode_CFD"), PCWSTR::null());
-            }
+        unsafe {
+            // The closed list is painted by combo_proc; the open list's items by WM_DRAWITEM.
+            let _ = SetWindowSubclass(cb, Some(combo_proc), 1, 0);
+            SendMessageW(
+                cb,
+                CB_SETITEMHEIGHT,
+                Some(WPARAM(usize::MAX)),
+                Some(LPARAM(scale(COMBO_FIELD_H, self.dpi) as isize)),
+            );
+            SendMessageW(
+                cb,
+                CB_SETITEMHEIGHT,
+                Some(WPARAM(0)),
+                Some(LPARAM(scale(LIST_ITEM_H, self.dpi) as isize)),
+            );
         }
         for item in items {
             let text = HSTRING::from(item.as_str());
@@ -1613,12 +1823,22 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                     }
                 }
                 TBCD_THUMB => {
+                    // Windows 10: accent at rest, black (dark: white) when
+                    // hovered, grey while dragged.
+                    let dragging = pressed || GetCapture() == ctrl;
+                    let mut cursor = Default::default();
+                    let over = GetCursorPos(&mut cursor).is_ok()
+                        && ScreenToClient(ctrl, &mut cursor).as_bool()
+                        && cursor.x >= rc.left
+                        && cursor.x < rc.right
+                        && cursor.y >= rc.top
+                        && cursor.y < rc.bottom;
                     let color = if !on {
                         p.disabled
-                    } else if pressed {
-                        p.accent.mix(p.text, 0.3)
-                    } else if hot {
-                        p.accent.mix(p.text, 0.15)
+                    } else if dragging {
+                        p.thumb_pressed
+                    } else if hot || over {
+                        p.thumb_hot
                     } else {
                         p.accent
                     };
@@ -1777,7 +1997,9 @@ unsafe fn paint(hwnd: HWND) {
                     let (x, y) = (r.left as f32, r.top as f32);
                     let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
                     c.fill_round(x, y, w, h, 0.0, p.field);
-                    c.stroke_round(x, y, w, h, 0.0, 2.0 * st.dpi as f32 / 96.0, edge);
+                    // 1 px (scaled), finer than Windows 10's 2 px text boxes.
+                    let width = (st.dpi as f32 / 96.0).round().max(1.0);
+                    c.stroke_round(x, y, w, h, 0.0, width, edge);
                 }
             }
         });
@@ -1787,13 +2009,16 @@ unsafe fn paint(hwnd: HWND) {
 
 /// Colours for static texts, number boxes and drop-down lists.
 unsafe fn control_colour(msg: u32, hdc: HDC, ctrl: HWND) -> LRESULT {
-    let Some((p, bg, field)) = with_state(|st| (st.palette, st.bg_brush, st.field_brush)) else {
+    let Some((p, bg, field, list)) =
+        with_state(|st| (st.palette, st.bg_brush, st.field_brush, st.list_brush))
+    else {
         return LRESULT(0);
     };
     let id = unsafe { GetDlgCtrlID(ctrl) };
     let s = store::current();
     let (text, back, brush) = match msg {
-        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => (p.text, p.field, field),
+        WM_CTLCOLOREDIT => (p.text, p.field, field),
+        WM_CTLCOLORLISTBOX => (p.text, p.list, list),
         // A disabled number box.
         _ if (EDIT..UNIT).contains(&id) => (p.disabled, p.field, field),
         _ if (UNIT..HEADING).contains(&id) => {
@@ -1853,6 +2078,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             }
                         }
                     }
+                    (300..400, CBN_DROPDOWN | CBN_CLOSEUP) => {
+                        let _ = InvalidateRect(Some(ctrl), None, false);
+                    }
                     (e, EN_KILLFOCUS) if (EDIT..UNIT).contains(&e) => {
                         commit_edit(hwnd, e - EDIT);
                         if let Some(r) =
@@ -1896,6 +2124,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     _ => {}
                 }
                 LRESULT(0)
+            }
+            WM_MEASUREITEM => {
+                let m = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
+                if m.CtlType == ODT_COMBOBOX {
+                    let dpi = GetDpiForWindow(hwnd);
+                    let h = if m.itemID == u32::MAX {
+                        COMBO_FIELD_H
+                    } else {
+                        LIST_ITEM_H
+                    };
+                    m.itemHeight = scale(h, dpi) as u32;
+                }
+                LRESULT(1)
+            }
+            WM_DRAWITEM => {
+                let d = &*(lparam.0 as *const DRAWITEMSTRUCT);
+                if d.CtlType == ODT_COMBOBOX {
+                    draw_list_item(d);
+                }
+                LRESULT(1)
             }
             WM_NOTIFY => {
                 let hdr = &*(lparam.0 as *const NMHDR);

@@ -58,6 +58,17 @@ pub struct Palette {
     pub field: Rgb,
     /// Lines between parts of the window.
     pub divider: Rgb,
+    /// Slider thumb while hovered and while dragged.
+    pub thumb_hot: Rgb,
+    pub thumb_pressed: Rgb,
+    /// Drop-down list: face, face while open, border at rest and hovered.
+    pub combo: Rgb,
+    pub combo_pressed: Rgb,
+    pub combo_border: Rgb,
+    pub combo_border_hot: Rgb,
+    /// The open list: background, and the item under the pointer or keys.
+    pub list: Rgb,
+    pub list_selected: Rgb,
 }
 
 impl Palette {
@@ -83,6 +94,14 @@ impl Palette {
                 track: Rgb(0x7a, 0x7a, 0x7a),
                 field: Rgb(0x16, 0x16, 0x16),
                 divider: Rgb(0x3a, 0x3a, 0x3a),
+                thumb_hot: Rgb(0xff, 0xff, 0xff),
+                thumb_pressed: Rgb(0x76, 0x76, 0x76),
+                combo: Rgb(0x00, 0x00, 0x00),
+                combo_pressed: Rgb(0x33, 0x33, 0x33),
+                combo_border: Rgb(0x99, 0x99, 0x99),
+                combo_border_hot: Rgb(0xcc, 0xcc, 0xcc),
+                list: Rgb(0x2b, 0x2b, 0x2b),
+                list_selected: accent.mix(Rgb(0, 0, 0), 0.4),
             }
         } else {
             Palette {
@@ -98,6 +117,14 @@ impl Palette {
                 track: Rgb(0x99, 0x99, 0x99),
                 field: Rgb(0xff, 0xff, 0xff),
                 divider: Rgb(0xe5, 0xe5, 0xe5),
+                thumb_hot: Rgb(0x17, 0x17, 0x17),
+                thumb_pressed: Rgb(0xcc, 0xcc, 0xcc),
+                combo: Rgb(0xff, 0xff, 0xff),
+                combo_pressed: Rgb(0xcc, 0xcc, 0xcc),
+                combo_border: Rgb(0x99, 0x99, 0x99),
+                combo_border_hot: Rgb(0x66, 0x66, 0x66),
+                list: Rgb(0xf2, 0xf2, 0xf2),
+                list_selected: accent.mix(Rgb(0xff, 0xff, 0xff), 0.6),
             }
         }
     }
