@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 
 use snowdrift::core::frame_stats::{FrameStats, format_summary};
 use snowdrift::core::rng::Rng;
-use snowdrift::core::snowfield::{Quality, SnowField, SnowParams, expected_flakes};
-use snowdrift::core::wind::{Wind, WindParams};
+use snowdrift::core::settings::Settings;
+use snowdrift::core::snowfield::{Quality, SnowField, expected_flakes};
+use snowdrift::core::wind::Wind;
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO,
     MonitorFromWindow,
 };
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
@@ -31,88 +33,103 @@ use windows::core::{BOOL, Result};
 use crate::gpu::{Gpu, SnowConstants};
 use crate::overlay::{Monitor, Overlay};
 
-/// Set by the tray window when monitors change; the loop rebuilds the overlays.
+/// Set by the tray window (UI thread) when monitors change; the snow thread
+/// rebuilds the overlays.
 pub static DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
 
 const STATS_PERIOD: Duration = Duration::from_secs(10);
 const PAUSE_CHECK_PERIOD: Duration = Duration::from_millis(500);
+/// Settings are saved this long after the last change, so dragging a slider
+/// writes the file once.
+const SAVE_DELAY: Duration = Duration::from_millis(800);
 
-/// Startup options. Until the settings window exists (milestone 3) these come
-/// from the command line; see `Options::from_args`.
-#[derive(Clone, Copy, Debug)]
+/// Command-line options. Tuning flags override the saved settings for this
+/// run only (nothing is saved while they are in use), for measuring.
+#[derive(Clone, Debug)]
 pub struct Options {
-    pub snow: SnowParams,
-    pub wind: WindParams,
-    /// Draw every Nth refresh: 1 = refresh rate, 2 = half (default), up to 4.
-    pub frame_divisor: u32,
+    pub settings: Settings,
     /// Print frame, CPU and GPU stats every 10 s.
     pub stats: bool,
-    pub color: [f32; 3],
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            snow: SnowParams::default(),
-            wind: WindParams::default(),
-            frame_divisor: 2,
-            stats: false,
-            color: [1.0, 1.0, 1.0],
-        }
-    }
+    /// False when a tuning flag was given.
+    pub save: bool,
+    /// `--write-icon <path>`: write snowdrift.ico and exit (used by packaging).
+    pub write_icon: Option<std::path::PathBuf>,
+    /// `--settings`: open the settings window at start.
+    pub open_settings: bool,
 }
 
 impl Options {
     /// `--stats --divisor N --quality smooth|fast --layers N --density X
-    ///  --wind X --gusts X`
-    pub fn from_args() -> Self {
-        let mut o = Self::default();
+    ///  --wind X --gusts X --settings --write-icon PATH`
+    pub fn from_args(saved: Settings) -> Self {
+        let mut o = Self {
+            settings: saved,
+            stats: false,
+            save: true,
+            write_icon: None,
+            open_settings: false,
+        };
+        let s = &mut o.settings;
         let args: Vec<String> = std::env::args().skip(1).collect();
         let mut it = args.iter();
         while let Some(a) = it.next() {
             let mut num = || it.next().and_then(|v| v.parse::<f64>().ok());
             match a.as_str() {
                 "--stats" => o.stats = true,
+                "--settings" => o.open_settings = true,
+                "--write-icon" => o.write_icon = it.next().map(Into::into),
                 "--divisor" => {
                     if let Some(v) = num() {
-                        o.frame_divisor = (v as u32).clamp(1, 4);
+                        s.frame_divisor = v as u32;
+                        o.save = false;
                     }
                 }
                 "--quality" => {
-                    o.snow.quality = match it.next().map(String::as_str) {
+                    s.snow.quality = match it.next().map(String::as_str) {
                         Some("fast") => Quality::Fast,
                         _ => Quality::Smooth,
-                    }
+                    };
+                    o.save = false;
                 }
                 "--layers" => {
                     if let Some(v) = num() {
-                        o.snow.layers = v as usize;
+                        s.snow.layers = v as usize;
+                        o.save = false;
                     }
                 }
                 "--density" => {
                     if let Some(v) = num() {
-                        o.snow.density = v;
+                        s.snow.density = v;
+                        o.save = false;
                     }
                 }
                 "--wind" => {
                     if let Some(v) = num() {
-                        o.wind.strength = v;
+                        s.wind.strength = v;
+                        o.save = false;
                     }
                 }
                 "--gusts" => {
                     if let Some(v) = num() {
-                        o.wind.gusts_per_minute = v;
+                        s.wind.gusts_per_minute = v;
+                        o.save = false;
                     }
                 }
                 other => crate::log(&format!("unknown option {other}")),
             }
         }
+        o.settings = o.settings.sanitized();
         o
     }
 }
 
 pub struct App {
-    options: Options,
+    settings: Settings,
+    stats_on: bool,
+    save: bool,
+    /// When settings last changed and are not saved yet.
+    unsaved_since: Option<Instant>,
+    on_battery: bool,
     gpu: Gpu,
     overlays: Vec<Overlay>,
     stats: Vec<FrameStats>,
@@ -128,20 +145,25 @@ pub struct App {
 
 impl App {
     pub fn new(options: Options) -> Result<Self> {
-        let gpu = Gpu::new(options.snow.quality)?;
+        let settings = options.settings;
+        let gpu = Gpu::new(settings.snow.quality)?;
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos())
             ^ std::process::id();
         let now = Instant::now();
         let mut app = Self {
-            options,
+            settings,
+            stats_on: options.stats,
+            save: options.save,
+            unsaved_since: None,
+            on_battery: false,
             gpu,
             overlays: Vec::new(),
             stats: Vec::new(),
             last_frame: Vec::new(),
-            wind: Wind::new(options.wind, Rng::new(seed)),
-            field: SnowField::new(options.snow, seed % 1000),
+            wind: Wind::new(settings.wind, Rng::new(seed)),
+            field: SnowField::new(settings.snow, seed % 1000),
             start: now,
             field_time: 0.0,
             last_pause_check: now,
@@ -171,7 +193,7 @@ impl App {
                 )
             ));
             self.overlays
-                .push(Overlay::new(&self.gpu, m, self.options.stats)?);
+                .push(Overlay::new(&self.gpu, m, self.stats_on)?);
         }
         self.stats = self
             .overlays
@@ -186,7 +208,7 @@ impl App {
     fn rebuild(&mut self, new_device: bool) -> Result<()> {
         self.overlays.clear();
         if new_device {
-            self.gpu = Gpu::new(self.options.snow.quality)?;
+            self.gpu = Gpu::new(self.settings.snow.quality)?;
         }
         self.build_overlays()
     }
@@ -225,13 +247,13 @@ impl App {
         let scale = o.monitor.scale;
         let constants = SnowConstants::new(
             self.field.uniforms(),
-            self.options.color,
+            [1.0, 1.0, 1.0],
             [r.left as f32 / scale, r.top as f32 / scale],
             scale,
         );
-        let result = o.render(&self.gpu, &constants, self.options.frame_divisor);
+        let result = o.render(&self.gpu, &constants, self.settings.frame_divisor);
 
-        if self.options.stats {
+        if self.stats_on {
             let work = t0.elapsed().as_secs_f64() * 1e6;
             if let Some(prev) = self.last_frame[i] {
                 let interval = t0.duration_since(prev).as_secs_f64() * 1e6;
@@ -254,6 +276,15 @@ impl App {
 
     /// Periodic work between frames: monitor changes, pausing, stats.
     pub fn housekeeping(&mut self) -> Result<()> {
+        if crate::store::take_changed() {
+            self.apply(crate::store::current())?;
+        }
+        if let Some(t) = self.unsaved_since
+            && t.elapsed() >= SAVE_DELAY
+        {
+            self.unsaved_since = None;
+            crate::store::save(&self.settings);
+        }
         if DISPLAYS_CHANGED.swap(false, Ordering::Relaxed) {
             crate::log("displays changed, rebuilding overlays");
             self.rebuild(false)?;
@@ -263,22 +294,63 @@ impl App {
             self.last_pause_check = now;
             self.update_pause();
         }
-        if self.options.stats && now.duration_since(self.last_stats) >= STATS_PERIOD {
+        if self.stats_on && now.duration_since(self.last_stats) >= STATS_PERIOD {
             self.print_stats(now);
         }
         Ok(())
     }
 
-    /// Hides the snow on a monitor where a fullscreen window (game, video,
+    /// Applies changed settings live.
+    fn apply(&mut self, s: Settings) -> Result<()> {
+        let old = self.settings;
+        self.settings = s;
+        if s.snow.quality != old.snow.quality {
+            self.gpu.set_quality(s.snow.quality)?;
+        }
+        if s.snow != old.snow {
+            self.field.set_params(s.snow);
+        }
+        if s.wind != old.wind {
+            self.wind.set_params(s.wind);
+        }
+        if s.paused != old.paused || s.pause_on_battery != old.pause_on_battery {
+            self.update_pause();
+        }
+        if self.save {
+            self.unsaved_since = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// Saves settings that changed less than SAVE_DELAY ago (on quit).
+    pub fn flush(&mut self) {
+        if self.unsaved_since.take().is_some() {
+            crate::store::save(&self.settings);
+        }
+    }
+
+    /// Hides the snow everywhere when paused from the tray or on battery (if
+    /// set), on a monitor where a fullscreen window (game, video,
     /// presentation) is in front, and everywhere during exclusive fullscreen
     /// Direct3D or presentation mode.
     fn update_pause(&mut self) {
-        let global = unsafe {
-            matches!(
-                SHQueryUserNotificationState(),
-                Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
-            )
-        };
+        let battery = on_battery();
+        if battery != self.on_battery {
+            self.on_battery = battery;
+            crate::log(if battery {
+                "on battery"
+            } else {
+                "on mains power"
+            });
+        }
+        let global = self.settings.paused
+            || (self.settings.pause_on_battery && battery)
+            || unsafe {
+                matches!(
+                    SHQueryUserNotificationState(),
+                    Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
+                )
+            };
         let fullscreen_on = if global { None } else { fullscreen_monitor() };
         for (i, o) in self.overlays.iter_mut().enumerate() {
             let paused = global || fullscreen_on == Some(o.monitor.handle);
@@ -383,6 +455,12 @@ fn is_shell_window(hwnd: HWND) -> bool {
         class.as_str(),
         "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
     )
+}
+
+/// True when the system runs on battery (false on desktops and when unknown).
+fn on_battery() -> bool {
+    let mut st = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut st).is_ok() && st.ACLineStatus == 0 }
 }
 
 /// User + kernel CPU time of this process, in 100 ns units.

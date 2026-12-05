@@ -6,12 +6,25 @@ screens. It is the Windows sibling of
 [snowdrift-gnome](https://github.com/dsideb/snowdrift-gnome) and follows the
 same behaviour, written natively in Rust on Win32 and Direct3D 11.
 
-Status: milestone 1. Snow with wind on every monitor, drawn on the GPU in a
-click-through overlay; it pauses on a monitor where a fullscreen window is in
-front. A tray icon with Quit. No settings window yet. See
+Status: MVP. Snow with wind on every monitor, drawn on the GPU in a
+click-through overlay. A tray icon (click it for the settings, right-click for
+Pause snow and Quit), a settings window whose changes apply at once, start with
+Windows, and an installer. The snow pauses on a monitor where a fullscreen
+window is in front, and everywhere on battery (can be switched off). See
 [docs/PLAN.md](docs/PLAN.md) and [docs/m1-snow.md](docs/m1-snow.md).
 
-## Options (until the settings window exists)
+## Install
+
+Run `snowdrift-setup-<version>.exe` (built by `scripts\package.ps1`, see below).
+It installs for the current user only, with no administrator prompt, into
+`%LOCALAPPDATA%\Programs\Snowdrift`, and can start Snowdrift at sign-in.
+Settings are kept in `%APPDATA%\Snowdrift\settings.ini` and survive
+reinstalling or uninstalling.
+
+## Command-line options
+
+For measuring. Tuning flags override the saved settings for that run only, and
+nothing is saved while they are in use.
 
 ```powershell
 snowdrift.exe --stats                 # frame, CPU and GPU stats every 10 s in this terminal
@@ -31,6 +44,7 @@ cargo run              # debug build, with a console for logs
 cargo build --release  # optimised build, no console: target\release\snowdrift.exe
 cargo clippy -- -D warnings
 cargo fmt --check
+scripts\package.ps1   # release build + icon + installer in dist\ (needs Inno Setup 6)
 ```
 
 | Path | What lives there |
@@ -41,6 +55,10 @@ cargo fmt --check
 | `src/overlay.rs` | One click-through topmost window and swap chain per monitor |
 | `src/app.rs` | Frame loop, shared wind and snow field, fullscreen pause, stats |
 | `src/tray.rs` | Tray icon and menu |
+| `src/settings_window.rs` | Settings window (Win32 controls), changes apply live |
+| `src/store.rs` | Live settings, `settings.ini`, the start-with-Windows registry value |
+| `src/core/settings.rs`, `src/core/icon.rs` | Settings file format; the snowflake icon, drawn in code |
+| `installer/`, `scripts/` | Inno Setup script and the packaging script |
 
 The `build` workflow on GitHub runs the same checks on a Windows runner. It only
 runs when started by hand from the Actions tab.
