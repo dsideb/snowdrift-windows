@@ -1,82 +1,124 @@
-//! The settings window: plain Win32 controls in five groups over two columns
-//! (Snow, Wind, Behaviour | Snow piles, Santa), short enough for a 768 px
-//! high screen at 100 %. Every change applies at once and is saved; there is
-//! no OK or Apply. One window at a time; opening it again brings it to the
-//! front.
+//! The settings window: six tabs (Snow, Wind, Spindrift, Snow piles, Santa,
+//! Behaviour) in the style of Windows 10, light or dark. Every change applies
+//! at once and is saved; there is no OK or Apply. One window at a time;
+//! opening it again brings it to the front.
 //!
-//! Sliders and drop-down lists get their label as their accessible name
-//! (IAccPropServices), so screen readers say what each one is.
+//! The controls are the standard Win32 ones, so keyboard use and screen
+//! readers work as usual: tabs are radio buttons, switches are check boxes,
+//! each slider has a number box beside it. They are painted by custom draw
+//! (src/ui_draw.rs) to look like Windows 10's own: pivot tabs, toggle
+//! switches, accent-coloured sliders. Sliders, number boxes and drop-down
+//! lists get their label as their accessible name (IAccPropServices).
 //!
 //! Layout is in 96-DPI units, scaled to the window's monitor, and rebuilt when
-//! the window moves to a monitor with another scale.
+//! the window moves to a monitor with another scale, or the theme changes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use snowdrift::core::layers::Placement;
 use snowdrift::core::santa::limits as santa_limits;
-use snowdrift::core::settings::{MAX_DIVISOR, SantaMonitors, Settings, range};
-use snowdrift::core::snowfield::{MAX_LAYERS, Quality};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use snowdrift::core::settings::{
+    MAX_DIVISOR, Monitors, PileSettings, SantaMonitors, Settings, UiTheme, range,
+};
+use snowdrift::core::snowfield::{MAX_LAYERS, Quality, SnowParams};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    COLOR_WINDOW, CreateFontIndirectW, DeleteObject, GetSysColorBrush, HBRUSH, HFONT, HGDIOBJ,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
+    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect, GetDC,
+    GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT,
+    RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY, ScreenToClient,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{CAccPropServices, IAccPropServices, PROPID_ACC_NAME};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Controls::{
-    ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
-    TBM_SETPAGESIZE, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_NOTICKS, TRACKBAR_CLASSW,
+    BST_CHECKED, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
+    CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, ICC_BAR_CLASSES,
+    ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, MEASUREITEMSTRUCT,
+    NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODS_COMBOBOXEDIT, ODS_SELECTED, ODT_COMBOBOX, TBCD_CHANNEL,
+    TBCD_THUMB, TBM_GETTHUMBRECT, TBM_SETPAGESIZE, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN,
+    TBM_SETTHUMBLENGTH, TBS_FIXEDLENGTH, TBS_NOTICKS, TRACKBAR_CLASSW,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetCapture, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, TME_LEAVE,
+    TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DOWN, VK_F4, VK_NEXT, VK_PRIOR, VK_SHIFT,
+    VK_TAB, VK_UP,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_GROUPBOX, BS_PUSHBUTTON,
-    CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CW_USEDEFAULT,
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetDlgCtrlID, HICON, HMENU,
-    ICON_BIG, ICON_SMALL, IsDialogMessageW, MSG, NONCLIENTMETRICSW, RegisterClassW, SM_CXICON,
-    SM_CXSMICON, SPI_GETNONCLIENTMETRICS, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_HSCROLL, WM_SETFONT,
-    WM_SETICON, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_CONTROLPARENT, WS_GROUP, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHBUTTON,
+    CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL,
+    CB_SETITEMHEIGHT, CBN_CLOSEUP, CBN_DROPDOWN, CBN_SELCHANGE, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
+    CBS_OWNERDRAWFIXED, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
+    EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, GetClientRect, GetCursorPos, GetDlgCtrlID,
+    GetForegroundWindow, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL, IsChild,
+    IsDialogMessageW, IsWindowVisible, MSG, NONCLIENTMETRICSW, PostMessageW, RegisterClassW,
+    SM_CXICON, SM_CXSMICON, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DRAWITEM,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENABLE, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY,
+    WM_NOTIFY, WM_PAINT, WM_SETFOCUS, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSKEYDOWN,
+    WM_UPDATEUISTATE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
+    WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use windows::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYUP, WM_RBUTTONDOWN};
+
 use crate::store;
+use crate::ui_draw::{Canvas, Palette, Rgb, set_dark_title_bar, start_gdiplus};
 
 static HWND_OPEN: AtomicIsize = AtomicIsize::new(0);
 
-/// One column's width, 96-DPI px; the client area holds two.
-const COL_W: i32 = 432;
-const MARGIN: i32 = 14;
-/// Width of the client area, 96-DPI px.
-const WIDTH: i32 = 3 * MARGIN + 2 * COL_W;
-const ROW: i32 = 28;
-const LABEL_W: i32 = 150;
-const VALUE_W: i32 = 70;
-/// SS_RIGHT: right-aligned static text.
-const SS_RIGHT: u32 = 2;
+/// Client area width, 96-DPI px.
+const WIDTH: i32 = 580;
+const MARGIN: i32 = 20;
+/// Top of the tab strip, and its height.
+const TABS_Y: i32 = 6;
+const TAB_H: i32 = 40;
+/// Horizontal padding around a tab's text.
+const TAB_PAD: i32 = 12;
+const ROW: i32 = 34;
+const HEADING_H: i32 = 36;
+const NOTE_H: i32 = 26;
+const LABEL_W: i32 = 180;
+const EDIT_W: i32 = 58;
+const EDIT_H: i32 = 26;
+const UNIT_W: i32 = 46;
+const BUTTON_H: i32 = 32;
+/// Slider track width: what the label, number box and unit leave.
+const TRACK_W: i32 = WIDTH - 2 * MARGIN - LABEL_W - 8 - EDIT_W - 6 - UNIT_W;
+
+/// Control id offsets: a slider's number box, unit and label; a drop-down's label.
+const EDIT: i32 = 1000;
+const UNIT: i32 = 2000;
+const LABEL: i32 = 3000;
+const HEADING: i32 = 4000;
+const NOTE: i32 = 4500;
+const ID_TAB0: i32 = 500;
+const ID_RESET: i32 = 400;
+const ID_CLOSE: i32 = 401;
+/// Posted to rebuild the window after the current message (theme change).
+const WM_REBUILD: u32 = WM_APP + 1;
+/// SS_RIGHT: right-aligned static text; SS_LEFT is 0.
+const SS_NOPREFIX: u32 = 0x80;
 /// TBM_GETPOS (WM_USER): the slider's position.
 const TBM_GETPOS: u32 = 0x400;
 
-#[derive(Clone, Copy)]
-struct Slider {
-    id: i32,
-    label: &'static str,
-    min: i32,
-    max: i32,
-    get: fn(&Settings) -> i32,
-    set: fn(&mut Settings, i32),
-    show: fn(i32) -> String,
-}
-
+// Switches (check boxes).
 const ID_WIND: i32 = 200;
 const ID_BATTERY: i32 = 201;
 const ID_AUTOSTART: i32 = 202;
@@ -85,256 +127,708 @@ const ID_WINDOW_PILE: i32 = 204;
 const ID_CRUMBLE: i32 = 205;
 const ID_SANTA: i32 = 206;
 const ID_SANTA_FRONT: i32 = 207;
+const ID_ANIMATIONS: i32 = 208;
+const ID_STATS: i32 = 209;
+// Drop-down lists.
 const ID_RATE: i32 = 300;
 const ID_QUALITY: i32 = 301;
 const ID_PLACEMENT: i32 = 302;
 const ID_SANTA_MONITORS: i32 = 303;
-const ID_RESET: i32 = 400;
-const ID_CLOSE: i32 = 401;
+const ID_MONITORS: i32 = 304;
+const ID_THEME: i32 = 305;
+
+/// A slider with a number box. Positions are integers; the value shown is
+/// `position × step` in `unit`.
+#[derive(Clone, Copy)]
+struct Slider {
+    id: i32,
+    label: &'static str,
+    unit: &'static str,
+    min: i32,
+    max: i32,
+    step: f64,
+    get: fn(&Settings) -> i32,
+    set: fn(&mut Settings, i32),
+}
+
+impl Slider {
+    fn show(&self, pos: i32) -> String {
+        let v = f64::from(pos) * self.step;
+        let digits = if self.step.fract() == 0.0 {
+            0
+        } else if (self.step * 10.0).fract() == 0.0 {
+            1
+        } else {
+            2
+        };
+        let mut s = format!("{v:.digits$}");
+        if s.contains('.') {
+            s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+        }
+        s
+    }
+
+    /// The position for typed text, clamped; None if it is not a number.
+    fn parse(&self, text: &str) -> Option<i32> {
+        let t = text
+            .trim()
+            .trim_end_matches(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+            .replace(',', ".");
+        let v: f64 = t.trim().parse().ok()?;
+        if !v.is_finite() {
+            return None;
+        }
+        Some(((v / self.step).round() as i64).clamp(self.min.into(), self.max.into()) as i32)
+    }
+
+    /// The accessible name of the number box.
+    fn edit_name(&self) -> String {
+        if self.unit.is_empty() {
+            self.label.to_string()
+        } else {
+            format!("{} in {}", self.label, self.unit)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Row {
+    Slider(Slider),
+    Toggle(i32, &'static str),
+    Combo(i32, &'static str),
+    Heading(&'static str),
+    Note(&'static str),
+}
+
+struct Tab {
+    name: &'static str,
+    rows: &'static [Row],
+    /// Puts this tab's settings back to the defaults `d`.
+    reset: fn(&mut Settings, &Settings),
+}
 
 fn pct(v: f64) -> i32 {
     (v * 100.0).round() as i32
 }
 
-const SNOW_SLIDERS: [Slider; 5] = [
-    Slider {
+const SNOW_ROWS: &[Row] = &[
+    Row::Slider(Slider {
         id: 100,
         label: "Amount of snow",
+        unit: "%",
         min: (range::DENSITY.0 * 100.0) as i32,
         max: (range::DENSITY.1 * 100.0) as i32,
+        step: 1.0,
         get: |s| pct(s.snow.density),
         set: |s, v| s.snow.density = f64::from(v) / 100.0,
-        show: |v| format!("{v} %"),
-    },
-    Slider {
+    }),
+    Row::Slider(Slider {
         id: 101,
         label: "Smallest flakes",
+        unit: "px",
         min: range::SIZE.0 as i32,
         max: range::SIZE.1 as i32,
+        step: 1.0,
         get: |s| s.snow.size_min.round() as i32,
         set: |s, v| {
             s.snow.size_min = f64::from(v);
             s.snow.size_max = s.snow.size_max.max(s.snow.size_min);
         },
-        show: |v| format!("{v} px"),
-    },
-    Slider {
+    }),
+    Row::Slider(Slider {
         id: 102,
         label: "Largest flakes",
+        unit: "px",
         min: range::SIZE.0 as i32,
         max: range::SIZE.1 as i32,
+        step: 1.0,
         get: |s| s.snow.size_max.round() as i32,
         set: |s, v| {
             s.snow.size_max = f64::from(v);
             s.snow.size_min = s.snow.size_min.min(s.snow.size_max);
         },
-        show: |v| format!("{v} px"),
-    },
-    Slider {
+    }),
+    Row::Slider(Slider {
         id: 103,
         label: "Fall speed",
+        unit: "%",
         min: (range::FALL_SPEED.0 * 100.0) as i32,
         max: (range::FALL_SPEED.1 * 100.0) as i32,
+        step: 1.0,
         get: |s| pct(s.snow.fall_speed),
         set: |s, v| s.snow.fall_speed = f64::from(v) / 100.0,
-        show: |v| format!("{v} %"),
-    },
-    Slider {
+    }),
+    Row::Slider(Slider {
         id: 104,
         label: "Depth layers",
+        unit: "",
         min: 1,
         max: MAX_LAYERS as i32,
+        step: 1.0,
         get: |s| s.snow.layers as i32,
         set: |s, v| s.snow.layers = v as usize,
-        show: |v| v.to_string(),
-    },
-];
-
-const PLACEMENTS: [&str; 2] = [
-    "Behind windows (default)",
-    "Front layers in front of windows",
-];
-
-const OVER_SLIDERS: [Slider; 1] = [Slider {
-    id: 105,
-    label: "Layers over windows",
-    min: 0,
-    max: MAX_LAYERS as i32,
-    get: |s| s.layers_over_windows as i32,
-    set: |s, v| s.layers_over_windows = v as usize,
-    show: |v| v.to_string(),
-}];
-
-const SANTA_SLIDERS: [Slider; 5] = [
-    Slider {
-        id: 140,
-        label: "Minutes between flights",
-        // Half minutes.
-        min: 1,
-        max: 120,
-        get: |s| (s.santa.params.interval * 2.0).round().max(1.0) as i32,
-        set: |s, v| s.santa.params.interval = f64::from(v) / 2.0,
-        show: |v| {
-            if v % 2 == 0 {
-                format!("{} min", v / 2)
-            } else {
-                format!("{}.5 min", v / 2)
-            }
-        },
-    },
-    Slider {
-        id: 141,
-        label: "Santa's speed",
-        // Tens of px/s.
-        min: (santa_limits::SPEED.0 / 10.0) as i32,
-        max: (santa_limits::SPEED.1 / 10.0) as i32,
-        get: |s| (s.santa.params.speed / 10.0).round() as i32,
-        set: |s, v| s.santa.params.speed = f64::from(v) * 10.0,
-        show: |v| format!("{} px/s", v * 10),
-    },
-    Slider {
-        id: 142,
-        label: "Wind on Santa",
+    }),
+    Row::Combo(ID_PLACEMENT, "Snow falls"),
+    Row::Slider(Slider {
+        id: 105,
+        label: "Layers over windows",
+        unit: "",
         min: 0,
-        max: (santa_limits::WIND.1 * 100.0) as i32,
-        get: |s| pct(s.santa.params.wind),
-        set: |s, v| s.santa.params.wind = f64::from(v) / 100.0,
-        show: |v| format!("{v} %"),
-    },
-    Slider {
-        id: 143,
-        label: "Smallest Santa",
-        min: (santa_limits::SIZE.0 * 100.0) as i32,
-        max: (santa_limits::SIZE.1 * 100.0) as i32,
-        get: |s| pct(s.santa.params.size_min),
-        set: |s, v| {
-            s.santa.params.size_min = f64::from(v) / 100.0;
-            s.santa.params.size_max = s.santa.params.size_max.max(s.santa.params.size_min);
-        },
-        show: |v| format!("{v} %"),
-    },
-    Slider {
-        id: 144,
-        label: "Largest Santa",
-        min: (santa_limits::SIZE.0 * 100.0) as i32,
-        max: (santa_limits::SIZE.1 * 100.0) as i32,
-        get: |s| pct(s.santa.params.size_max),
-        set: |s, v| {
-            s.santa.params.size_max = f64::from(v) / 100.0;
-            s.santa.params.size_min = s.santa.params.size_min.min(s.santa.params.size_max);
-        },
-        show: |v| format!("{v} %"),
-    },
+        max: MAX_LAYERS as i32,
+        step: 1.0,
+        get: |s| s.layers_over_windows as i32,
+        set: |s, v| s.layers_over_windows = v as usize,
+    }),
 ];
 
-const WIND_SLIDERS: [Slider; 2] = [
-    Slider {
+const WIND_ROWS: &[Row] = &[
+    Row::Toggle(ID_WIND, "Wind"),
+    Row::Slider(Slider {
         id: 110,
         label: "Wind strength",
+        unit: "px/s",
         min: range::WIND_STRENGTH.0 as i32,
         max: range::WIND_STRENGTH.1 as i32,
+        step: 1.0,
         get: |s| s.wind.strength.round() as i32,
         set: |s, v| s.wind.strength = f64::from(v),
-        show: |v| format!("{v} px/s"),
-    },
-    Slider {
+    }),
+    Row::Slider(Slider {
         id: 111,
         label: "Gusts per minute",
+        unit: "",
         min: range::GUSTS.0 as i32,
         max: range::GUSTS.1 as i32,
+        step: 1.0,
         get: |s| s.wind.gusts_per_minute.round() as i32,
         set: |s, v| s.wind.gusts_per_minute = f64::from(v),
-        show: |v| v.to_string(),
-    },
+    }),
+    Row::Slider(Slider {
+        id: 112,
+        label: "Gust length",
+        unit: "s",
+        // Half seconds.
+        min: (range::GUST_SECONDS.0 * 2.0) as i32,
+        max: (range::GUST_SECONDS.1 * 2.0) as i32,
+        step: 0.5,
+        get: |s| (s.wind.gust_seconds * 2.0).round() as i32,
+        set: |s, v| s.wind.gust_seconds = f64::from(v) / 2.0,
+    }),
+    Row::Slider(Slider {
+        id: 113,
+        label: "Randomness",
+        unit: "%",
+        min: 0,
+        max: 200,
+        step: 1.0,
+        get: |s| pct(s.wind.randomness),
+        set: |s, v| s.wind.randomness = f64::from(v) / 100.0,
+    }),
 ];
 
-const PILE_SLIDERS: [Slider; 6] = [
-    Slider {
+/// One spindrift layer's four sliders; `first` is the first id.
+macro_rules! drift_rows {
+    ($first:expr, $($layer:ident).+) => {
+        [
+            Row::Slider(Slider {
+                id: $first,
+                label: "Opacity",
+                unit: "%",
+                min: 0,
+                max: 100,
+                step: 1.0,
+                get: |s| (s.$($layer).+.opacity * 100.0).round() as i32,
+                set: |s, v| s.$($layer).+.opacity = v as f32 / 100.0,
+            }),
+            Row::Slider(Slider {
+                id: $first + 1,
+                label: "Height in light wind",
+                unit: "px",
+                min: range::DRIFT_HEIGHT.0 as i32,
+                max: range::DRIFT_HEIGHT.1 as i32,
+                step: 1.0,
+                get: |s| s.$($layer).+.height_min.round() as i32,
+                set: |s, v| {
+                    let l = &mut s.$($layer).+;
+                    l.height_min = v as f32;
+                    l.height_max = l.height_max.max(l.height_min);
+                },
+            }),
+            Row::Slider(Slider {
+                id: $first + 2,
+                label: "Height in a gale",
+                unit: "px",
+                min: range::DRIFT_HEIGHT.0 as i32,
+                max: range::DRIFT_HEIGHT.1 as i32,
+                step: 1.0,
+                get: |s| s.$($layer).+.height_max.round() as i32,
+                set: |s, v| {
+                    let l = &mut s.$($layer).+;
+                    l.height_max = v as f32;
+                    l.height_min = l.height_min.min(l.height_max);
+                },
+            }),
+            Row::Slider(Slider {
+                id: $first + 3,
+                label: "Streak size",
+                unit: "px",
+                min: range::DRIFT_NOISE.0 as i32,
+                max: range::DRIFT_NOISE.1 as i32,
+                step: 1.0,
+                get: |s| s.$($layer).+.noise_height.round() as i32,
+                set: |s, v| s.$($layer).+.noise_height = v as f32,
+            }),
+        ]
+    };
+}
+
+const STREAM_ROWS: [Row; 4] = drift_rows!(150, pile.streams);
+const HAZE_ROWS: [Row; 4] = drift_rows!(154, pile.haze);
+
+const SPINDRIFT_ROWS: &[Row] = &[
+    Row::Note("Snow that wind above about 45 px/s blows off the pile at the bottom of the screen."),
+    Row::Slider(Slider {
+        id: 125,
+        label: "Spindrift",
+        unit: "%",
+        min: 0,
+        max: 300,
+        step: 1.0,
+        get: |s| pct(s.pile.spindrift),
+        set: |s, v| s.pile.spindrift = f64::from(v) / 100.0,
+    }),
+    Row::Heading("Bright streams off the crests"),
+    STREAM_ROWS[0],
+    STREAM_ROWS[1],
+    STREAM_ROWS[2],
+    STREAM_ROWS[3],
+    Row::Heading("Haze rising from the snow"),
+    HAZE_ROWS[0],
+    HAZE_ROWS[1],
+    HAZE_ROWS[2],
+    HAZE_ROWS[3],
+];
+
+const PILE_ROWS: &[Row] = &[
+    Row::Toggle(ID_PILE, "Snow piles up at the bottom of the screen"),
+    Row::Slider(Slider {
         id: 120,
         label: "Deepest snow",
+        unit: "px",
         min: 4,
         max: 200,
+        step: 1.0,
         get: |s| s.pile.params.max_depth.round() as i32,
         set: |s, v| {
             s.pile.params.max_depth = f64::from(v);
             s.pile.min_depth = s.pile.min_depth.min(s.pile.params.max_depth);
         },
-        show: |v| format!("{v} px"),
-    },
-    Slider {
+    }),
+    Row::Slider(Slider {
         id: 124,
         label: "Shallowest snow",
+        unit: "px",
         min: 0,
         max: 200,
+        step: 1.0,
         get: |s| s.pile.min_depth.round() as i32,
         set: |s, v| {
             s.pile.min_depth = f64::from(v);
             s.pile.params.max_depth = s.pile.params.max_depth.max(s.pile.min_depth);
         },
-        show: |v| format!("{v} px"),
-    },
-    Slider {
+    }),
+    Row::Slider(Slider {
         id: 121,
         label: "Pile growth",
+        unit: "×",
         min: 0,
         max: 20,
+        step: 1.0,
         get: |s| s.pile.params.growth.round() as i32,
         set: |s, v| s.pile.params.growth = f64::from(v),
-        show: |v| format!("{v}×"),
-    },
-    Slider {
+    }),
+    Row::Slider(Slider {
         id: 122,
         label: "Melting",
+        unit: "px/min",
         min: 0,
         max: 20,
+        step: 1.0,
         get: |s| s.pile.params.melt_rate.round() as i32,
         set: |s, v| s.pile.params.melt_rate = f64::from(v),
-        show: |v| format!("{v} px/min"),
-    },
-    Slider {
+    }),
+    Row::Slider(Slider {
         id: 123,
         label: "Wind erosion",
+        unit: "×",
         min: 0,
         max: 10,
+        step: 1.0,
         get: |s| s.pile.params.erosion.round() as i32,
         set: |s, v| s.pile.params.erosion = f64::from(v),
-        show: |v| format!("{v}×"),
-    },
-    Slider {
-        id: 125,
-        label: "Spindrift",
+    }),
+    Row::Toggle(ID_WINDOW_PILE, "Snow piles up on top of windows"),
+    Row::Slider(Slider {
+        id: 130,
+        label: "Deepest on windows",
+        unit: "px",
+        min: range::WINDOW_DEPTH.0 as i32,
+        max: range::WINDOW_DEPTH.1 as i32,
+        step: 1.0,
+        get: |s| s.pile.window_max_depth.round() as i32,
+        set: |s, v| s.pile.window_max_depth = f64::from(v),
+    }),
+    Row::Slider(Slider {
+        id: 131,
+        label: "Wind erosion on windows",
+        unit: "×",
         min: 0,
-        max: 300,
-        get: |s| pct(s.pile.spindrift),
-        set: |s, v| s.pile.spindrift = f64::from(v) / 100.0,
-        show: |v| format!("{v} %"),
+        max: 10,
+        step: 1.0,
+        get: |s| s.pile.window_erosion.round() as i32,
+        set: |s, v| s.pile.window_erosion = f64::from(v),
+    }),
+    Row::Toggle(ID_CRUMBLE, "Crumble when windows move"),
+];
+
+const SANTA_ROWS: &[Row] = &[
+    Row::Toggle(ID_SANTA, "Santa flies across the screens every few minutes"),
+    Row::Slider(Slider {
+        id: 140,
+        label: "Minutes between flights",
+        unit: "min",
+        // Half minutes.
+        min: 1,
+        max: 120,
+        step: 0.5,
+        get: |s| (s.santa.params.interval * 2.0).round().max(1.0) as i32,
+        set: |s, v| s.santa.params.interval = f64::from(v) / 2.0,
+    }),
+    Row::Slider(Slider {
+        id: 141,
+        label: "Santa's speed",
+        unit: "px/s",
+        // Tens of px/s.
+        min: (santa_limits::SPEED.0 / 10.0) as i32,
+        max: (santa_limits::SPEED.1 / 10.0) as i32,
+        step: 10.0,
+        get: |s| (s.santa.params.speed / 10.0).round() as i32,
+        set: |s, v| s.santa.params.speed = f64::from(v) * 10.0,
+    }),
+    Row::Slider(Slider {
+        id: 142,
+        label: "Wind on Santa",
+        unit: "%",
+        min: 0,
+        max: (santa_limits::WIND.1 * 100.0) as i32,
+        step: 1.0,
+        get: |s| pct(s.santa.params.wind),
+        set: |s, v| s.santa.params.wind = f64::from(v) / 100.0,
+    }),
+    Row::Slider(Slider {
+        id: 143,
+        label: "Smallest Santa",
+        unit: "%",
+        min: (santa_limits::SIZE.0 * 100.0) as i32,
+        max: (santa_limits::SIZE.1 * 100.0) as i32,
+        step: 1.0,
+        get: |s| pct(s.santa.params.size_min),
+        set: |s, v| {
+            s.santa.params.size_min = f64::from(v) / 100.0;
+            s.santa.params.size_max = s.santa.params.size_max.max(s.santa.params.size_min);
+        },
+    }),
+    Row::Slider(Slider {
+        id: 144,
+        label: "Largest Santa",
+        unit: "%",
+        min: (santa_limits::SIZE.0 * 100.0) as i32,
+        max: (santa_limits::SIZE.1 * 100.0) as i32,
+        step: 1.0,
+        get: |s| pct(s.santa.params.size_max),
+        set: |s, v| {
+            s.santa.params.size_max = f64::from(v) / 100.0;
+            s.santa.params.size_min = s.santa.params.size_min.min(s.santa.params.size_max);
+        },
+    }),
+    Row::Toggle(ID_SANTA_FRONT, "The nearest snow falls in front of Santa"),
+    Row::Combo(ID_SANTA_MONITORS, "Santa flies over"),
+];
+
+const BEHAVIOUR_ROWS: &[Row] = &[
+    Row::Combo(ID_MONITORS, "Snow on"),
+    Row::Combo(ID_RATE, "Frame rate"),
+    Row::Combo(ID_QUALITY, "Flake quality"),
+    Row::Toggle(ID_BATTERY, "Pause the snow on battery"),
+    Row::Toggle(
+        ID_ANIMATIONS,
+        "Pause the snow while Windows animations are off",
+    ),
+    Row::Toggle(ID_AUTOSTART, "Start with Windows"),
+    Row::Combo(ID_THEME, "Settings theme"),
+    Row::Toggle(ID_STATS, "Log frame statistics every 10 seconds"),
+    Row::Note("To %LOCALAPPDATA%\\Snowdrift\\snowdrift.log, for troubleshooting."),
+];
+
+static TABS: [Tab; 6] = [
+    Tab {
+        name: "Snow",
+        rows: SNOW_ROWS,
+        reset: |s, d| {
+            s.snow = SnowParams {
+                quality: s.snow.quality,
+                ..d.snow
+            };
+            s.placement = d.placement;
+            s.layers_over_windows = d.layers_over_windows;
+        },
+    },
+    Tab {
+        name: "Wind",
+        rows: WIND_ROWS,
+        reset: |s, d| s.wind = d.wind,
+    },
+    Tab {
+        name: "Spindrift",
+        rows: SPINDRIFT_ROWS,
+        reset: |s, d| {
+            s.pile.spindrift = d.pile.spindrift;
+            s.pile.streams = d.pile.streams;
+            s.pile.haze = d.pile.haze;
+        },
+    },
+    Tab {
+        name: "Snow piles",
+        rows: PILE_ROWS,
+        reset: |s, d| {
+            s.pile = PileSettings {
+                spindrift: s.pile.spindrift,
+                streams: s.pile.streams,
+                haze: s.pile.haze,
+                ..d.pile
+            }
+        },
+    },
+    Tab {
+        name: "Santa",
+        rows: SANTA_ROWS,
+        reset: |s, d| s.santa = d.santa,
+    },
+    Tab {
+        name: "Behaviour",
+        rows: BEHAVIOUR_ROWS,
+        reset: |s, d| {
+            s.monitors = d.monitors;
+            s.frame_divisor = d.frame_divisor;
+            s.snow.quality = d.snow.quality;
+            s.pause_on_battery = d.pause_on_battery;
+            s.pause_without_animations = d.pause_without_animations;
+            s.ui_theme = d.ui_theme;
+            s.debug_stats = d.debug_stats;
+        },
     },
 ];
 
-const WINDOW_SLIDERS: [Slider; 1] = [Slider {
-    id: 130,
-    label: "Deepest on windows",
-    min: range::WINDOW_DEPTH.0 as i32,
-    max: range::WINDOW_DEPTH.1 as i32,
-    get: |s| s.pile.window_max_depth.round() as i32,
-    set: |s, v| s.pile.window_max_depth = f64::from(v),
-    show: |v| format!("{v} px"),
-}];
+fn sliders() -> impl Iterator<Item = &'static Slider> {
+    TABS.iter().flat_map(|t| t.rows).filter_map(|r| match r {
+        Row::Slider(sl) => Some(sl),
+        _ => None,
+    })
+}
 
-const RATES: [&str; MAX_DIVISOR as usize] = [
+fn slider(id: i32) -> Option<&'static Slider> {
+    sliders().find(|s| s.id == id)
+}
+
+fn toggle_get(id: i32, s: &Settings) -> bool {
+    match id {
+        ID_WIND => s.wind.enabled,
+        ID_BATTERY => s.pause_on_battery,
+        ID_AUTOSTART => store::autostart(),
+        ID_PILE => s.pile.bottom,
+        ID_WINDOW_PILE => s.pile.windows,
+        ID_CRUMBLE => s.pile.window_crumble,
+        ID_SANTA => s.santa.enabled,
+        ID_SANTA_FRONT => s.santa.front_snow,
+        ID_ANIMATIONS => s.pause_without_animations,
+        ID_STATS => s.debug_stats,
+        _ => false,
+    }
+}
+
+fn toggle_set(id: i32, on: bool) {
+    if id == ID_AUTOSTART {
+        store::set_autostart(on);
+        return;
+    }
+    store::update(|s| match id {
+        ID_WIND => s.wind.enabled = on,
+        ID_BATTERY => s.pause_on_battery = on,
+        ID_PILE => s.pile.bottom = on,
+        ID_WINDOW_PILE => s.pile.windows = on,
+        ID_CRUMBLE => s.pile.window_crumble = on,
+        ID_SANTA => s.santa.enabled = on,
+        ID_SANTA_FRONT => s.santa.front_snow = on,
+        ID_ANIMATIONS => s.pause_without_animations = on,
+        ID_STATS => s.debug_stats = on,
+        _ => {}
+    });
+}
+
+const RATE_NAMES: [&str; MAX_DIVISOR as usize] = [
     "Every screen refresh",
-    "Half the refresh rate (default)",
+    "Half the refresh rate",
     "A third of the refresh rate",
     "A quarter of the refresh rate",
 ];
 
-struct State {
-    dpi: u32,
-    font: HFONT,
-    icons: [HICON; 2],
-    children: Vec<HWND>,
-    /// Keeps the accessible names' service alive while the controls live.
-    _names: AccNames,
+/// The rates a divisor gives on the connected monitors, e.g. " (30 fps)" or
+/// " (30 / 72 fps)"; empty if unknown.
+fn fps_note(divisor: u32, rates: &[u32]) -> String {
+    let mut fps: Vec<u32> = rates
+        .iter()
+        .map(|&hz| (f64::from(hz) / f64::from(divisor)).round() as u32)
+        .collect();
+    fps.sort_unstable();
+    fps.dedup();
+    if fps.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = fps.iter().map(u32::to_string).collect();
+    format!(" ({} fps)", list.join(" / "))
+}
+
+/// The "Snow on" choices: all, the main one, each connected display, and the
+/// saved choice if it is none of these (a list typed into settings.ini).
+fn monitor_choices(current: Monitors) -> Vec<(String, Monitors)> {
+    let mut list = vec![
+        ("All monitors".to_string(), Monitors::ALL),
+        ("The main monitor only".to_string(), Monitors::PRIMARY),
+    ];
+    let mut mons = crate::app::monitors();
+    mons.sort_by_key(|m| m.number);
+    if mons.len() > 1 {
+        for m in mons.iter().filter(|m| m.number > 0) {
+            let r = m.rect;
+            list.push((
+                format!(
+                    "Display {} only ({}×{}{})",
+                    m.number,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    if m.primary { ", main" } else { "" }
+                ),
+                Monitors::display(m.number),
+            ));
+        }
+    }
+    if !list.iter().any(|(_, m)| *m == current) {
+        list.push((format!("Displays {}", current.to_text()), current));
+    }
+    list
+}
+
+fn combo_items(id: i32, s: &Settings) -> Vec<String> {
+    let owned = |items: &[&str]| items.iter().map(|t| t.to_string()).collect();
+    match id {
+        ID_PLACEMENT => owned(&["Behind windows", "In front of windows"]),
+        ID_SANTA_MONITORS => owned(&["All monitors", "The main monitor only"]),
+        ID_QUALITY => owned(&["Smooth", "Fast (less GPU work)"]),
+        ID_THEME => owned(&["Same as system", "Light", "Dark"]),
+        ID_RATE => {
+            let rates: Vec<u32> = crate::app::monitors()
+                .iter()
+                .map(|m| m.hz)
+                .filter(|&hz| hz > 0)
+                .collect();
+            RATE_NAMES
+                .iter()
+                .enumerate()
+                .map(|(i, name)| format!("{name}{}", fps_note(i as u32 + 1, &rates)))
+                .collect()
+        }
+        ID_MONITORS => {
+            let choices = monitor_choices(s.monitors);
+            MONITOR_CHOICES.with(|c| *c.borrow_mut() = choices.iter().map(|x| x.1).collect());
+            choices.into_iter().map(|(t, _)| t).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn combo_get(id: i32, s: &Settings) -> usize {
+    match id {
+        ID_PLACEMENT => usize::from(s.placement == Placement::AboveWindows),
+        ID_SANTA_MONITORS => usize::from(s.santa.monitors == SantaMonitors::Primary),
+        ID_QUALITY => usize::from(s.snow.quality == Quality::Fast),
+        ID_THEME => match s.ui_theme {
+            UiTheme::System => 0,
+            UiTheme::Light => 1,
+            UiTheme::Dark => 2,
+        },
+        ID_RATE => s.frame_divisor as usize - 1,
+        ID_MONITORS => MONITOR_CHOICES
+            .with(|c| c.borrow().iter().position(|m| *m == s.monitors))
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn combo_set(id: i32, i: usize) {
+    let choice = MONITOR_CHOICES.with(|c| c.borrow().get(i).copied());
+    store::update(|s| match id {
+        ID_PLACEMENT => {
+            s.placement = if i == 1 {
+                Placement::AboveWindows
+            } else {
+                Placement::Desktop
+            }
+        }
+        ID_SANTA_MONITORS => {
+            s.santa.monitors = if i == 1 {
+                SantaMonitors::Primary
+            } else {
+                SantaMonitors::All
+            }
+        }
+        ID_QUALITY => {
+            s.snow.quality = if i == 1 {
+                Quality::Fast
+            } else {
+                Quality::Smooth
+            }
+        }
+        ID_THEME => {
+            s.ui_theme = match i {
+                1 => UiTheme::Light,
+                2 => UiTheme::Dark,
+                _ => UiTheme::System,
+            }
+        }
+        ID_RATE => s.frame_divisor = i as u32 + 1,
+        ID_MONITORS => s.monitors = choice.unwrap_or(Monitors::ALL),
+        _ => {}
+    });
+}
+
+/// Whether a control is usable with these settings (rows grey out while the
+/// switch they depend on is off, as in GNOME's preferences).
+fn enabled(id: i32, s: &Settings) -> bool {
+    let wind = s.wind.enabled;
+    let bottom = s.pile.bottom;
+    match id {
+        110..=113 => wind,
+        125 => wind && bottom,
+        150..=157 => wind && bottom && s.pile.spindrift > 0.0,
+        120..=122 | 124 => bottom,
+        123 => bottom && wind,
+        130 | ID_CRUMBLE => s.pile.windows,
+        131 => s.pile.windows && wind,
+        105 => s.placement == Placement::AboveWindows,
+        142 => s.santa.enabled && wind,
+        140..=144 | ID_SANTA_FRONT | ID_SANTA_MONITORS => s.santa.enabled,
+        _ => true,
+    }
 }
 
 /// Accessible names for controls whose label is a separate static text.
@@ -347,10 +841,6 @@ impl AccNames {
         let service =
             unsafe { CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER).ok() };
         Self { service }
-    }
-
-    fn none() -> Self {
-        Self { service: None }
     }
 
     fn set(&self, hwnd: HWND, name: &str) {
@@ -368,18 +858,41 @@ impl AccNames {
     }
 }
 
-thread_local! {
-    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+struct State {
+    dpi: u32,
+    palette: Palette,
+    font: HFONT,
+    tab_font: HFONT,
+    heading_font: HFONT,
+    bg_brush: HBRUSH,
+    field_brush: HBRUSH,
+    list_brush: HBRUSH,
+    /// Segoe MDL2 Assets, for the drop-down lists' chevron.
+    glyph_font: HFONT,
+    icons: [HICON; 2],
+    /// Every child, and the tab it belongs to (None: always shown).
+    children: Vec<(HWND, Option<usize>)>,
+    /// The frame drawn around each number box: slider id, rectangle (px), tab.
+    boxes: Vec<(i32, RECT, usize)>,
+    /// Bottom of the tab strip, px.
+    tabs_bottom: i32,
+    names: AccNames,
 }
 
-fn all_sliders() -> impl Iterator<Item = &'static Slider> {
-    SNOW_SLIDERS
-        .iter()
-        .chain(OVER_SLIDERS.iter())
-        .chain(SANTA_SLIDERS.iter())
-        .chain(WIND_SLIDERS.iter())
-        .chain(PILE_SLIDERS.iter())
-        .chain(WINDOW_SLIDERS.iter())
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// The last input in the window was the keyboard: focus outlines show
+    /// (Windows 10 shows them after Tab or arrows, never after a click).
+    static KEYBOARD: Cell<bool> = const { Cell::new(false) };
+    /// The tab shown; kept across rebuilds.
+    static TAB: Cell<usize> = const { Cell::new(0) };
+    /// The "Snow on" list's choices, from when the window was built (listing
+    /// the monitors is too slow to repeat on every slider move).
+    static MONITOR_CHOICES: RefCell<Vec<Monitors>> = const { RefCell::new(Vec::new()) };
+}
+
+fn with_state<R>(f: impl FnOnce(&State) -> R) -> Option<R> {
+    STATE.with(|st| st.borrow().as_ref().map(f))
 }
 
 /// Opens the window, or brings it to the front if it is open.
@@ -398,13 +911,15 @@ pub fn open() -> Result<()> {
         let _ = InitCommonControlsEx(&icc);
         // For the accessible names (IAccPropServices); fine if already done.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        start_gdiplus();
 
         let instance = GetModuleHandleW(None)?;
         let class = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
             lpszClassName: w!("SnowdriftSettings"),
-            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+            // Painted in WM_ERASEBKGND with the theme's colour.
+            hbrBackground: HBRUSH::default(),
             hCursor: windows::Win32::UI::WindowsAndMessaging::LoadCursorW(
                 None,
                 windows::Win32::UI::WindowsAndMessaging::IDC_ARROW,
@@ -416,7 +931,7 @@ pub fn open() -> Result<()> {
             WS_EX_CONTROLPARENT,
             w!("SnowdriftSettings"),
             w!("Snowdrift settings"),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            window_style(),
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             100,
@@ -434,21 +949,97 @@ pub fn open() -> Result<()> {
     Ok(())
 }
 
-/// Lets Tab, arrows and Enter move between controls. Call from the message
-/// loop before translating; true means the message was handled.
+fn window_style() -> WINDOW_STYLE {
+    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
+}
+
+/// Lets Tab, arrows and Enter move between controls, and Ctrl+Tab /
+/// Ctrl+Page Down switch tabs. Call from the message loop before
+/// translating; true means the message was handled.
 pub fn dialog_message(msg: &MSG) -> bool {
     let hwnd = HWND(HWND_OPEN.load(Ordering::Relaxed) as *mut _);
-    !hwnd.is_invalid() && unsafe { IsDialogMessageW(hwnd, msg).as_bool() }
+    if hwnd.is_invalid() {
+        return false;
+    }
+    if crate::dropdown::key(msg) {
+        return true;
+    }
+    unsafe {
+        if msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd).as_bool() {
+            let keys = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let mouse = matches!(
+                msg.message,
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONDBLCLK
+            );
+            if (keys || mouse) && KEYBOARD.get() != keys {
+                KEYBOARD.set(keys);
+                // Redraw the focused control with or without its outline.
+                let f = GetFocus();
+                if !f.is_invalid() {
+                    let _ = InvalidateRect(Some(f), None, true);
+                }
+            }
+        }
+        // F4, Alt+Down or Alt+Up on a drop-down opens our list, not the native one.
+        if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
+            let k = msg.wParam.0 as u16;
+            let id = GetDlgCtrlID(msg.hwnd);
+            let alt = msg.message == WM_SYSKEYDOWN;
+            if (300..400).contains(&id)
+                && IsChild(hwnd, msg.hwnd).as_bool()
+                && ((k == VK_F4.0 && !alt) || (alt && (k == VK_DOWN.0 || k == VK_UP.0)))
+            {
+                open_list(msg.hwnd, false);
+                return true;
+            }
+        }
+        if msg.message == WM_KEYDOWN
+            && (msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd).as_bool())
+            && GetKeyState(i32::from(VK_CONTROL.0)) < 0
+        {
+            let key = msg.wParam.0 as u16;
+            let shift = GetKeyState(i32::from(VK_SHIFT.0)) < 0;
+            let step = if key == VK_TAB.0 {
+                Some(if shift { TABS.len() - 1 } else { 1 })
+            } else if key == VK_NEXT.0 {
+                Some(1)
+            } else if key == VK_PRIOR.0 {
+                Some(TABS.len() - 1)
+            } else {
+                None
+            };
+            if let Some(step) = step {
+                let next = (TAB.get() + step) % TABS.len();
+                show_tab(hwnd, next);
+                let _ = SetFocus(Some(item(hwnd, ID_TAB0 + next as i32)));
+                return true;
+            }
+        }
+        IsDialogMessageW(hwnd, msg).as_bool()
+    }
 }
 
 fn scale(v: i32, dpi: u32) -> i32 {
     (v as i64 * dpi as i64 / 96) as i32
 }
 
-/// Creates every control for `dpi` and sizes the window to fit.
+/// Creates every control for `dpi` and the current theme, and sizes the
+/// window to fit the tallest tab.
 unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
     unsafe {
+        let focus_id = {
+            let f = GetFocus();
+            if !f.is_invalid() && IsChild(hwnd, f).as_bool() {
+                GetDlgCtrlID(f)
+            } else {
+                0
+            }
+        };
         teardown();
+        let s = store::current();
+        let palette = Palette::for_theme(s.ui_theme);
+        set_dark_title_bar(hwnd, palette.dark);
+
         let mut metrics = NONCLIENTMETRICSW {
             cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
             ..Default::default()
@@ -460,7 +1051,23 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0).0,
             dpi,
         )?;
-        let font = CreateFontIndirectW(&metrics.lfMessageFont);
+        let body = metrics.lfMessageFont;
+        let font = CreateFontIndirectW(&body);
+        let mut lf = body;
+        // The message font is 9 pt (12 px at 96 DPI); tabs 15 px, headings 14 px semibold.
+        lf.lfHeight = body.lfHeight * 15 / 12;
+        let tab_font = CreateFontIndirectW(&lf);
+        lf.lfHeight = body.lfHeight * 14 / 12;
+        lf.lfWeight = 600;
+        let heading_font = CreateFontIndirectW(&lf);
+        let mut glyph = body;
+        glyph.lfWeight = 400;
+        glyph.lfHeight = body.lfHeight * 10 / 12;
+        let face: Vec<u16> = "Segoe MDL2 Assets".encode_utf16().collect();
+        glyph.lfFaceName = [0; 32];
+        glyph.lfFaceName[..face.len()].copy_from_slice(&face);
+        let glyph_font = CreateFontIndirectW(&glyph);
+
         let icons = [
             crate::winicon::snowflake_icon(GetSystemMetricsForDpi(SM_CXSMICON, dpi) as u32)?,
             crate::winicon::snowflake_icon(GetSystemMetricsForDpi(SM_CXICON, dpi) as u32)?,
@@ -483,122 +1090,120 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             dpi,
             font,
             children: Vec::new(),
-            y: MARGIN,
-            x0: MARGIN,
+            boxes: Vec::new(),
+            y: 0,
+            tab: None,
             names: AccNames::new(),
         };
-        let s = store::current();
 
-        // Left column.
-        b.group("Snow", (SNOW_SLIDERS.len() + 2) as i32 * ROW, |b| {
-            for sl in &SNOW_SLIDERS {
-                b.slider(sl, &s);
-            }
-            let placement = b.combo(ID_PLACEMENT, "Snow falls", &PLACEMENTS);
-            set_combo(
-                placement,
-                usize::from(s.placement == Placement::AboveWindows),
+        // The tab strip: radio buttons, one tab stop, arrows move between them.
+        let dc = GetDC(Some(hwnd));
+        let old = SelectObject(dc, HGDIOBJ(tab_font.0));
+        let mut x = MARGIN - TAB_PAD;
+        for (i, t) in TABS.iter().enumerate() {
+            let text: Vec<u16> = t.name.encode_utf16().collect();
+            let mut size = SIZE::default();
+            let _ = GetTextExtentPoint32W(dc, &text, &mut size);
+            // Text width in 96-DPI px.
+            let w = size.cx * 96 / dpi as i32 + 2 * TAB_PAD;
+            let style =
+                BS_AUTORADIOBUTTON as u32 | if i == 0 { WS_GROUP.0 | WS_TABSTOP.0 } else { 0 };
+            let tb = b.child(
+                w!("BUTTON"),
+                t.name,
+                style,
+                ID_TAB0 + i as i32,
+                (x, TABS_Y, w, TAB_H),
             );
-            for sl in &OVER_SLIDERS {
-                b.slider(sl, &s);
-            }
-        });
-        b.group("Wind", ROW + WIND_SLIDERS.len() as i32 * ROW, |b| {
-            b.check(ID_WIND, "Wind", s.wind.enabled);
-            for sl in &WIND_SLIDERS {
-                b.slider(sl, &s);
-            }
-        });
-        b.group("Behaviour", 4 * ROW, |b| {
-            let rate = b.combo(ID_RATE, "Frame rate", &RATES);
-            set_combo(rate, s.frame_divisor as usize - 1);
-            let quality = b.combo(
-                ID_QUALITY,
-                "Flake quality",
-                &["Smooth (default)", "Fast (less GPU work)"],
+            SendMessageW(
+                tb,
+                WM_SETFONT,
+                Some(WPARAM(tab_font.0 as usize)),
+                Some(LPARAM(1)),
             );
-            set_combo(
-                quality,
-                if s.snow.quality == Quality::Fast {
-                    1
-                } else {
-                    0
-                },
-            );
-            b.check(ID_BATTERY, "Pause the snow on battery", s.pause_on_battery);
-            b.check(ID_AUTOSTART, "Start with Windows", store::autostart());
-        });
-        let left_bottom = b.y;
+            x += w;
+        }
+        SelectObject(dc, old);
+        ReleaseDC(Some(hwnd), dc);
 
-        // Right column.
-        b.x0 = 2 * MARGIN + COL_W;
-        b.y = MARGIN;
-        let pile_rows = 3 + PILE_SLIDERS.len() + WINDOW_SLIDERS.len();
-        b.group("Snow piles", pile_rows as i32 * ROW, |b| {
-            b.check(
-                ID_PILE,
-                "Snow piles up at the bottom of the screen",
-                s.pile.bottom,
-            );
-            for sl in &PILE_SLIDERS {
-                b.slider(sl, &s);
+        // The tabs' rows, all at the same place; only one tab shows.
+        let top = TABS_Y + TAB_H + 14;
+        let mut bottom = top;
+        for (i, t) in TABS.iter().enumerate() {
+            b.y = top;
+            b.tab = Some(i);
+            let mut headings = 0;
+            let mut notes = 0;
+            for row in t.rows {
+                match row {
+                    Row::Slider(sl) => b.slider(sl, &s),
+                    Row::Toggle(id, text) => b.toggle(*id, text, toggle_get(*id, &s)),
+                    Row::Combo(id, label) => {
+                        let cb = b.combo(*id, label, &combo_items(*id, &s));
+                        set_combo(cb, combo_get(*id, &s));
+                    }
+                    Row::Heading(text) => {
+                        let h = b.child(
+                            w!("STATIC"),
+                            text,
+                            SS_NOPREFIX,
+                            HEADING + i as i32 * 10 + headings,
+                            (MARGIN, b.y + 12, WIDTH - 2 * MARGIN, 22),
+                        );
+                        SendMessageW(
+                            h,
+                            WM_SETFONT,
+                            Some(WPARAM(heading_font.0 as usize)),
+                            Some(LPARAM(1)),
+                        );
+                        headings += 1;
+                        b.y += HEADING_H;
+                    }
+                    Row::Note(text) => {
+                        b.child(
+                            w!("STATIC"),
+                            text,
+                            SS_NOPREFIX,
+                            NOTE + i as i32 * 10 + notes,
+                            (MARGIN, b.y + 2, WIDTH - 2 * MARGIN, 20),
+                        );
+                        notes += 1;
+                        b.y += NOTE_H;
+                    }
+                }
             }
-            b.check(
-                ID_WINDOW_PILE,
-                "Snow piles up on top of windows",
-                s.pile.windows,
-            );
-            for sl in &WINDOW_SLIDERS {
-                b.slider(sl, &s);
-            }
-            b.check(
-                ID_CRUMBLE,
-                "Crumble when windows move",
-                s.pile.window_crumble,
-            );
-        });
-        b.group("Santa", (3 + SANTA_SLIDERS.len()) as i32 * ROW, |b| {
-            b.check(
-                ID_SANTA,
-                "Santa flies across the screens every few minutes",
-                s.santa.enabled,
-            );
-            for sl in &SANTA_SLIDERS {
-                b.slider(sl, &s);
-            }
-            b.check(
-                ID_SANTA_FRONT,
-                "The nearest snow falls in front of Santa",
-                s.santa.front_snow,
-            );
-            let monitors = b.combo(
-                ID_SANTA_MONITORS,
-                "Santa flies over",
-                &["All monitors", "The main monitor only"],
-            );
-            set_combo(
-                monitors,
-                usize::from(s.santa.monitors == SantaMonitors::Primary),
-            );
-        });
-        let by = b.y.max(left_bottom) + 4;
-        b.x0 = MARGIN;
+            bottom = bottom.max(b.y);
+        }
+
+        b.tab = None;
+        let by = bottom + 16;
         b.button(ID_RESET, "Reset to defaults", MARGIN, by, 150);
-        b.button(ID_CLOSE, "Close", WIDTH - MARGIN - 100, by, 100);
-        let height = by + 28 + MARGIN;
+        b.button(ID_CLOSE, "Close", WIDTH - MARGIN - 110, by, 110);
+        let height = by + BUTTON_H + MARGIN;
 
         let children = std::mem::take(&mut b.children);
-        let names = std::mem::replace(&mut b.names, AccNames::none());
+        let boxes = std::mem::take(&mut b.boxes);
+        let names = std::mem::replace(&mut b.names, AccNames { service: None });
         STATE.with(|st| {
             *st.borrow_mut() = Some(State {
                 dpi,
+                palette,
                 font,
+                tab_font,
+                heading_font,
+                bg_brush: CreateSolidBrush(palette.bg.colorref()),
+                field_brush: CreateSolidBrush(palette.field.colorref()),
+                list_brush: CreateSolidBrush(palette.list.colorref()),
+                glyph_font,
                 icons,
                 children,
-                _names: names,
+                boxes,
+                tabs_bottom: scale(TABS_Y + TAB_H, dpi),
+                names,
             })
         });
         sync_enabled(hwnd, &s);
+        show_tab(hwnd, TAB.get());
 
         let mut rect = RECT {
             left: 0,
@@ -606,8 +1211,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             right: scale(WIDTH, dpi),
             bottom: scale(height, dpi),
         };
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-        AdjustWindowRectExForDpi(&mut rect, style, false, WS_EX_CONTROLPARENT, dpi)?;
+        AdjustWindowRectExForDpi(&mut rect, window_style(), false, WS_EX_CONTROLPARENT, dpi)?;
         SetWindowPos(
             hwnd,
             None,
@@ -617,18 +1221,31 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             rect.bottom - rect.top,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
         )?;
+        if focus_id != 0 {
+            let f = item(hwnd, focus_id);
+            if !f.is_invalid() && IsWindowVisible(f).as_bool() {
+                let _ = SetFocus(Some(f));
+            }
+        }
+        let _ = InvalidateRect(Some(hwnd), None, true);
     }
     Ok(())
 }
 
 /// Destroys the controls and GDI objects of the current layout.
 unsafe fn teardown() {
+    crate::dropdown::close(false);
     if let Some(st) = STATE.with(|st| st.borrow_mut().take()) {
         unsafe {
-            for c in st.children {
+            for (c, _) in st.children {
                 let _ = DestroyWindow(c);
             }
-            let _ = DeleteObject(HGDIOBJ(st.font.0));
+            for f in [st.font, st.tab_font, st.heading_font, st.glyph_font] {
+                let _ = DeleteObject(HGDIOBJ(f.0));
+            }
+            for b in [st.bg_brush, st.field_brush, st.list_brush] {
+                let _ = DeleteObject(HGDIOBJ(b.0));
+            }
             for i in st.icons {
                 let _ = DestroyIcon(i);
             }
@@ -640,12 +1257,228 @@ struct Builder {
     hwnd: HWND,
     dpi: u32,
     font: HFONT,
-    children: Vec<HWND>,
+    children: Vec<(HWND, Option<usize>)>,
+    boxes: Vec<(i32, RECT, usize)>,
     /// Next row's top, 96-DPI px.
     y: i32,
-    /// The current column's left edge, 96-DPI px.
-    x0: i32,
+    /// The tab the controls go on (None: always shown).
+    tab: Option<usize>,
     names: AccNames,
+}
+
+/// Drop-down list heights, 96-DPI px: the closed field (the control is 6 px
+/// more), and each item of the open list.
+const COMBO_FIELD_H: i32 = 26;
+const LIST_ITEM_H: i32 = 32;
+
+thread_local! {
+    /// The drop-down list under the pointer, for its darker border.
+    static HOT_COMBO: Cell<isize> = const { Cell::new(0) };
+}
+
+pub(crate) fn combo_text(cb: HWND, index: isize) -> String {
+    if index < 0 {
+        return String::new();
+    }
+    unsafe {
+        let len = SendMessageW(cb, CB_GETLBTEXTLEN, Some(WPARAM(index as usize)), None).0;
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let n = SendMessageW(
+            cb,
+            CB_GETLBTEXT,
+            Some(WPARAM(index as usize)),
+            Some(LPARAM(buf.as_mut_ptr() as isize)),
+        )
+        .0;
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+}
+
+/// Paints a closed drop-down list like Windows 10's: a white (dark: black)
+/// field with a grey border, darker when hovered, grey while open; the value
+/// and a chevron.
+unsafe extern "system" fn combo_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let screen = BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                // Drawn off screen, then copied in one go: no flash of the face colour.
+                let hdc = CreateCompatibleDC(Some(screen));
+                let bitmap = CreateCompatibleBitmap(screen, rc.right, rc.bottom);
+                let old_bitmap = SelectObject(hdc, HGDIOBJ(bitmap.0));
+                if let Some((p, dpi, font, glyph)) =
+                    with_state(|st| (st.palette, st.dpi, st.font, st.glyph_font))
+                {
+                    let on = IsWindowEnabled(hwnd).as_bool();
+                    let open = crate::dropdown::open_for() == Some(hwnd)
+                        || SendMessageW(hwnd, CB_GETDROPPEDSTATE, None, None).0 != 0;
+                    // Keyboard focus only (not after a click), as Windows does.
+                    let focus = KEYBOARD.get() && GetFocus() == hwnd && !open;
+                    let hot = HOT_COMBO.get() == hwnd.0 as isize;
+                    fill(hdc, &rc, if open { p.combo_pressed } else { p.combo });
+                    let edge = if !on {
+                        p.disabled
+                    } else if focus {
+                        p.text
+                    } else if hot || open {
+                        p.combo_border_hot
+                    } else {
+                        p.combo_border
+                    };
+                    if let Some(c) = Canvas::new(hdc) {
+                        c.stroke_round(
+                            rc.left as f32,
+                            rc.top as f32,
+                            (rc.right - rc.left) as f32,
+                            (rc.bottom - rc.top) as f32,
+                            0.0,
+                            2.0 * dpi as f32 / 96.0,
+                            edge,
+                        );
+                    }
+                    let color = if on { p.text } else { p.disabled };
+                    let sel = SendMessageW(hwnd, CB_GETCURSEL, None, None).0;
+                    let old = SelectObject(hdc, HGDIOBJ(font.0));
+                    let tr = RECT {
+                        left: rc.left + scale(12, dpi),
+                        right: rc.right - scale(34, dpi),
+                        ..rc
+                    };
+                    draw_text(hdc, &combo_text(hwnd, sel), &tr, color, false);
+                    SelectObject(hdc, HGDIOBJ(glyph.0));
+                    let cr = RECT {
+                        left: rc.right - scale(34, dpi),
+                        right: rc.right - scale(4, dpi),
+                        ..rc
+                    };
+                    // U+E70D: ChevronDown.
+                    draw_text(hdc, "\u{e70d}", &cr, color, true);
+                    SelectObject(hdc, old);
+                }
+                let _ = BitBlt(screen, 0, 0, rc.right, rc.bottom, Some(hdc), 0, 0, SRCCOPY);
+                SelectObject(hdc, old_bitmap);
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                let _ = DeleteDC(hdc);
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            // Our own list instead of the native one (see dropdown.rs).
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                if IsWindowEnabled(hwnd).as_bool() {
+                    let _ = SetFocus(Some(hwnd));
+                    open_list(hwnd, true);
+                }
+                LRESULT(0)
+            }
+            WM_UPDATEUISTATE => {
+                let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let _ = RedrawWindow(
+                    Some(hwnd),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE,
+                );
+                r
+            }
+            WM_MOUSEMOVE => {
+                if HOT_COMBO.get() != hwnd.0 as isize {
+                    HOT_COMBO.set(hwnd.0 as isize);
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut t);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                // Not passed on: the themed combo box's own hover tracking
+                // repaints its native look (and fades it) straight onto the
+                // screen when the pointer leaves, which flickered.
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                if HOT_COMBO.get() == hwnd.0 as isize {
+                    HOT_COMBO.set(0);
+                }
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
+            // The combo box draws its field (and a dotted focus box) straight
+            // onto the screen on these, outside WM_PAINT: paint over it at once.
+            WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | CB_SETCURSEL | WM_KEYDOWN | WM_CHAR
+            | WM_KEYUP => {
+                let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let _ = RedrawWindow(
+                    Some(hwnd),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE,
+                );
+                r
+            }
+            WM_NCDESTROY => {
+                if HOT_COMBO.get() == hwnd.0 as isize {
+                    HOT_COMBO.set(0);
+                }
+                let _ = RemoveWindowSubclass(hwnd, Some(combo_proc), 1);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Opens a drop-down's list (dropdown.rs) with the window's colours and font.
+fn open_list(combo: HWND, by_press: bool) {
+    if let Some((p, dpi, font)) = with_state(|st| (st.palette, st.dpi, st.font)) {
+        crate::dropdown::open(combo, p, dpi, font, by_press);
+    }
+}
+
+/// An item of an open drop-down list.
+unsafe fn draw_list_item(d: &DRAWITEMSTRUCT) {
+    if d.itemID == u32::MAX {
+        return;
+    }
+    let Some((p, dpi, font)) = with_state(|st| (st.palette, st.dpi, st.font)) else {
+        return;
+    };
+    let selected = d.itemState.0 & ODS_SELECTED.0 != 0;
+    fill(
+        d.hDC,
+        &d.rcItem,
+        if selected { p.list_selected } else { p.list },
+    );
+    unsafe {
+        let old = SelectObject(d.hDC, HGDIOBJ(font.0));
+        let tr = RECT {
+            left: d.rcItem.left + scale(12, dpi),
+            ..d.rcItem
+        };
+        draw_text(
+            d.hDC,
+            &combo_text(d.hwndItem, d.itemID as isize),
+            &tr,
+            p.text,
+            false,
+        );
+        SelectObject(d.hDC, old);
+    }
 }
 
 impl Builder {
@@ -665,7 +1498,8 @@ impl Builder {
                 WINDOW_EX_STYLE(0),
                 class,
                 &HSTRING::from(text),
-                WINDOW_STYLE(style) | WS_CHILD | WS_VISIBLE,
+                // Hidden until show_tab() picks its tab.
+                WINDOW_STYLE(style) | WS_CHILD,
                 scale(x, d),
                 scale(y, d),
                 scale(w, d),
@@ -682,49 +1516,40 @@ impl Builder {
                 Some(WPARAM(self.font.0 as usize)),
                 Some(LPARAM(1)),
             );
-            self.children.push(hwnd);
+            self.children.push((hwnd, self.tab));
             hwnd
         }
     }
 
-    fn group(&mut self, title: &str, inner: i32, body: impl FnOnce(&mut Self)) {
-        let top = self.y;
-        self.child(
-            w!("BUTTON"),
-            title,
-            BS_GROUPBOX as u32,
-            -1,
-            (self.x0, top, COL_W, inner + 34),
-        );
-        self.y = top + 24;
-        body(self);
-        self.y = top + inner + 34 + 8;
-    }
-
-    fn label(&mut self, text: &str) {
+    fn label(&mut self, id: i32, text: &str) {
         self.child(
             w!("STATIC"),
             text,
-            0,
-            -1,
-            (self.x0 + 12, self.y + 4, LABEL_W, 20),
+            SS_NOPREFIX,
+            id,
+            (MARGIN, self.y + (ROW - 20) / 2 + 1, LABEL_W - 8, 20),
         );
     }
 
     fn slider(&mut self, sl: &Slider, s: &Settings) {
-        self.label(sl.label);
-        let x = self.x0 + 12 + LABEL_W;
-        let w = COL_W - 24 - LABEL_W - VALUE_W;
+        self.label(LABEL + sl.id, sl.label);
+        let x = MARGIN + LABEL_W;
         let tb = self.child(
             TRACKBAR_CLASSW,
             "",
-            TBS_NOTICKS | WS_TABSTOP.0,
+            TBS_NOTICKS | TBS_FIXEDLENGTH | WS_TABSTOP.0 | WS_GROUP.0,
             sl.id,
-            (x, self.y, w, 26),
+            (x, self.y + 2, TRACK_W, ROW - 4),
         );
         self.names.set(tb, sl.label);
         let value = (sl.get)(s);
         unsafe {
+            SendMessageW(
+                tb,
+                TBM_SETTHUMBLENGTH,
+                Some(WPARAM(scale(22, self.dpi) as usize)),
+                None,
+            );
             SendMessageW(
                 tb,
                 TBM_SETRANGEMIN,
@@ -750,23 +1575,46 @@ impl Builder {
                 Some(LPARAM(value as isize)),
             );
         }
-        self.child(
-            w!("STATIC"),
-            &(sl.show)(value),
-            SS_RIGHT,
-            sl.id + 1000,
-            (x + w, self.y + 4, VALUE_W, 20),
+        // The number box: a borderless edit inside a frame painted by the window.
+        let bx = x + TRACK_W + 8;
+        let by = self.y + (ROW - EDIT_H) / 2;
+        let d = self.dpi;
+        let frame = RECT {
+            left: scale(bx, d),
+            top: scale(by, d),
+            right: scale(bx + EDIT_W, d),
+            bottom: scale(by + EDIT_H, d),
+        };
+        if let Some(tab) = self.tab {
+            self.boxes.push((sl.id, frame, tab));
+        }
+        let edit = self.child(
+            w!("EDIT"),
+            &sl.show(value),
+            ES_AUTOHSCROLL as u32 | WS_TABSTOP.0 | WS_GROUP.0,
+            EDIT + sl.id,
+            (bx + 6, by + 4, EDIT_W - 12, EDIT_H - 8),
         );
+        self.names.set(edit, &sl.edit_name());
+        if !sl.unit.is_empty() {
+            self.child(
+                w!("STATIC"),
+                sl.unit,
+                SS_NOPREFIX,
+                UNIT + sl.id,
+                (bx + EDIT_W + 6, self.y + (ROW - 20) / 2 + 1, UNIT_W, 20),
+            );
+        }
         self.y += ROW;
     }
 
-    fn check(&mut self, id: i32, text: &str, on: bool) {
+    fn toggle(&mut self, id: i32, text: &str, on: bool) {
         let cb = self.child(
             w!("BUTTON"),
             text,
             BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0 | WS_GROUP.0,
             id,
-            (self.x0 + 12, self.y + 3, COL_W - 24, 22),
+            (MARGIN, self.y + 2, WIDTH - 2 * MARGIN, ROW - 4),
         );
         unsafe {
             SendMessageW(cb, BM_SETCHECK, Some(WPARAM(on as usize)), None);
@@ -774,19 +1622,38 @@ impl Builder {
         self.y += ROW;
     }
 
-    fn combo(&mut self, id: i32, label: &str, items: &[&str]) -> HWND {
-        self.label(label);
-        let x = self.x0 + 12 + LABEL_W;
+    fn combo(&mut self, id: i32, label: &str, items: &[String]) -> HWND {
+        self.label(LABEL + id, label);
+        let x = MARGIN + LABEL_W;
         let cb = self.child(
             w!("COMBOBOX"),
             "",
-            CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0,
+            (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32
+                | WS_TABSTOP.0
+                | WS_VSCROLL.0
+                | WS_GROUP.0,
             id,
-            (x, self.y, COL_W - 24 - LABEL_W, 200),
+            (x, self.y + 1, WIDTH - MARGIN - x, 300),
         );
         self.names.set(cb, label);
+        unsafe {
+            // The closed list is painted by combo_proc; the open list's items by WM_DRAWITEM.
+            let _ = SetWindowSubclass(cb, Some(combo_proc), 1, 0);
+            SendMessageW(
+                cb,
+                CB_SETITEMHEIGHT,
+                Some(WPARAM(usize::MAX)),
+                Some(LPARAM(scale(COMBO_FIELD_H, self.dpi) as isize)),
+            );
+            SendMessageW(
+                cb,
+                CB_SETITEMHEIGHT,
+                Some(WPARAM(0)),
+                Some(LPARAM(scale(LIST_ITEM_H, self.dpi) as isize)),
+            );
+        }
         for item in items {
-            let text = HSTRING::from(*item);
+            let text = HSTRING::from(item.as_str());
             unsafe {
                 SendMessageW(cb, CB_ADDSTRING, None, Some(LPARAM(text.as_ptr() as isize)));
             }
@@ -799,9 +1666,9 @@ impl Builder {
         self.child(
             w!("BUTTON"),
             text,
-            BS_PUSHBUTTON as u32 | WS_TABSTOP.0,
+            BS_PUSHBUTTON as u32 | WS_TABSTOP.0 | WS_GROUP.0,
             id,
-            (x, y, w, 28),
+            (x, y, w, BUTTON_H),
         );
     }
 }
@@ -818,107 +1685,434 @@ fn item(hwnd: HWND, id: i32) -> HWND {
     }
 }
 
-/// Puts every control back in line with the settings (after reset, or when a
-/// min/max pair pushed its partner).
+/// Shows tab `i` and hides the others' controls.
+fn show_tab(hwnd: HWND, i: usize) {
+    let i = i.min(TABS.len() - 1);
+    TAB.set(i);
+    with_state(|st| unsafe {
+        for &(h, tab) in &st.children {
+            if let Some(t) = tab {
+                let _ = ShowWindow(h, if t == i { SW_SHOW } else { SW_HIDE });
+            } else {
+                let _ = ShowWindow(h, SW_SHOW);
+            }
+        }
+        st.names.set(
+            item(hwnd, ID_RESET),
+            &format!("Reset the {} settings to their defaults", TABS[i].name),
+        );
+    });
+    unsafe {
+        for t in 0..TABS.len() {
+            SendMessageW(
+                item(hwnd, ID_TAB0 + t as i32),
+                BM_SETCHECK,
+                Some(WPARAM(usize::from(t == i))),
+                None,
+            );
+        }
+        // Focus on a control that was just hidden goes to the tab.
+        let f = GetFocus();
+        if (f.is_invalid() || (IsChild(hwnd, f).as_bool() && !IsWindowVisible(f).as_bool()))
+            && GetForegroundWindow() == hwnd
+        {
+            let _ = SetFocus(Some(item(hwnd, ID_TAB0 + i as i32)));
+        }
+        let _ = InvalidateRect(Some(hwnd), None, true);
+    }
+}
+
+/// Puts every control back in line with the settings (after a reset, a typed
+/// value, or when a min/max pair pushed its partner).
 fn refresh(hwnd: HWND) {
     let s = store::current();
     unsafe {
-        for sl in all_sliders() {
+        for sl in sliders() {
             let v = (sl.get)(&s);
-            SendMessageW(
-                item(hwnd, sl.id),
-                TBM_SETPOS,
-                Some(WPARAM(1)),
-                Some(LPARAM(v as isize)),
-            );
-            let _ = SetWindowTextW(item(hwnd, sl.id + 1000), &HSTRING::from((sl.show)(v)));
+            let tb = item(hwnd, sl.id);
+            if SendMessageW(tb, TBM_GETPOS, None, None).0 as i32 != v {
+                SendMessageW(tb, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(v as isize)));
+                let _ = InvalidateRect(Some(tb), None, true);
+            }
+            set_text_if_changed(item(hwnd, EDIT + sl.id), &sl.show(v));
         }
-        SendMessageW(
-            item(hwnd, ID_WIND),
-            BM_SETCHECK,
-            Some(WPARAM(s.wind.enabled as usize)),
-            None,
-        );
-        SendMessageW(
-            item(hwnd, ID_PILE),
-            BM_SETCHECK,
-            Some(WPARAM(s.pile.bottom as usize)),
-            None,
-        );
-        SendMessageW(
-            item(hwnd, ID_WINDOW_PILE),
-            BM_SETCHECK,
-            Some(WPARAM(s.pile.windows as usize)),
-            None,
-        );
-        SendMessageW(
-            item(hwnd, ID_CRUMBLE),
-            BM_SETCHECK,
-            Some(WPARAM(s.pile.window_crumble as usize)),
-            None,
-        );
-        SendMessageW(
-            item(hwnd, ID_SANTA),
-            BM_SETCHECK,
-            Some(WPARAM(s.santa.enabled as usize)),
-            None,
-        );
-        SendMessageW(
-            item(hwnd, ID_SANTA_FRONT),
-            BM_SETCHECK,
-            Some(WPARAM(s.santa.front_snow as usize)),
-            None,
-        );
-        SendMessageW(
-            item(hwnd, ID_BATTERY),
-            BM_SETCHECK,
-            Some(WPARAM(s.pause_on_battery as usize)),
-            None,
-        );
+        for row in TABS.iter().flat_map(|t| t.rows) {
+            match row {
+                Row::Toggle(id, _) => {
+                    SendMessageW(
+                        item(hwnd, *id),
+                        BM_SETCHECK,
+                        Some(WPARAM(toggle_get(*id, &s) as usize)),
+                        None,
+                    );
+                }
+                Row::Combo(id, _) => set_combo(item(hwnd, *id), combo_get(*id, &s)),
+                _ => {}
+            }
+        }
     }
-    set_combo(item(hwnd, ID_RATE), s.frame_divisor as usize - 1);
-    set_combo(
-        item(hwnd, ID_QUALITY),
-        usize::from(s.snow.quality == Quality::Fast),
-    );
-    set_combo(
-        item(hwnd, ID_PLACEMENT),
-        usize::from(s.placement == Placement::AboveWindows),
-    );
-    set_combo(
-        item(hwnd, ID_SANTA_MONITORS),
-        usize::from(s.santa.monitors == SantaMonitors::Primary),
-    );
     sync_enabled(hwnd, &s);
 }
 
-/// Wind and pile rows grey out while the wind or the piles are off.
-fn sync_enabled(hwnd: HWND, s: &Settings) {
-    let rows = WIND_SLIDERS
-        .iter()
-        .map(|sl| (sl, s.wind.enabled))
-        .chain(PILE_SLIDERS.iter().map(|sl| (sl, s.pile.bottom)))
-        .chain(WINDOW_SLIDERS.iter().map(|sl| (sl, s.pile.windows)))
-        .chain(
-            OVER_SLIDERS
-                .iter()
-                .map(|sl| (sl, s.placement == Placement::AboveWindows)),
-        )
-        .chain(SANTA_SLIDERS.iter().map(|sl| (sl, s.santa.enabled)));
-    for (sl, on) in rows {
+fn set_text_if_changed(hwnd: HWND, text: &str) {
+    if window_text(hwnd) != text {
         unsafe {
-            let _ = EnableWindow(item(hwnd, sl.id), on);
+            let _ = SetWindowTextW(hwnd, &HSTRING::from(text));
         }
-    }
-    unsafe {
-        let _ = EnableWindow(item(hwnd, ID_CRUMBLE), s.pile.windows);
-        let _ = EnableWindow(item(hwnd, ID_SANTA_FRONT), s.santa.enabled);
-        let _ = EnableWindow(item(hwnd, ID_SANTA_MONITORS), s.santa.enabled);
     }
 }
 
-fn checked(hwnd: HWND, id: i32) -> bool {
-    unsafe { SendMessageW(item(hwnd, id), BM_GETCHECK, None, None).0 == 1 }
+fn window_text(hwnd: HWND) -> String {
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Greys out the rows whose switch is off.
+fn sync_enabled(hwnd: HWND, s: &Settings) {
+    for row in TABS.iter().flat_map(|t| t.rows) {
+        let id = match row {
+            Row::Slider(sl) => sl.id,
+            Row::Toggle(id, _) | Row::Combo(id, _) => *id,
+            _ => continue,
+        };
+        let on = enabled(id, s);
+        let ctrl = item(hwnd, id);
+        unsafe {
+            if IsWindowEnabled(ctrl).as_bool() == on {
+                continue;
+            }
+            let _ = EnableWindow(ctrl, on);
+            for extra in [EDIT + id, UNIT + id, LABEL + id] {
+                let h = item(hwnd, extra);
+                if !h.is_invalid() {
+                    if extra == EDIT + id {
+                        let _ = EnableWindow(h, on);
+                    }
+                    let _ = InvalidateRect(Some(h), None, true);
+                }
+            }
+        }
+        // The number box's frame changes colour too.
+        with_state(|st| {
+            for (bid, r, _) in &st.boxes {
+                if *bid == id {
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), Some(r), true);
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn checked(hwnd: HWND) -> bool {
+    unsafe { SendMessageW(hwnd, BM_GETCHECK, None, None).0 == BST_CHECKED.0 as isize }
+}
+
+/// Applies the number typed in a slider's box (on Enter or leaving it).
+fn commit_edit(hwnd: HWND, slider_id: i32) {
+    let Some(sl) = slider(slider_id) else { return };
+    let edit = item(hwnd, EDIT + slider_id);
+    match sl.parse(&window_text(edit)) {
+        Some(v) if v != (sl.get)(&store::current()) => {
+            store::update(|s| (sl.set)(s, v));
+        }
+        _ => {}
+    }
+    // Shows the value as stored (clamped, or the old one if not a number).
+    refresh(hwnd);
+}
+
+pub(crate) fn fill(hdc: HDC, r: &RECT, color: Rgb) {
+    unsafe {
+        let b = CreateSolidBrush(color.colorref());
+        FillRect(hdc, r, b);
+        let _ = DeleteObject(HGDIOBJ(b.0));
+    }
+}
+
+pub(crate) fn draw_text(hdc: HDC, text: &str, r: &RECT, color: Rgb, centre: bool) {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut r = *r;
+    unsafe {
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, color.colorref());
+        DrawTextW(
+            hdc,
+            &mut wide,
+            &mut r,
+            DT_SINGLELINE
+                | DT_VCENTER
+                | DT_NOPREFIX
+                | DT_END_ELLIPSIS
+                | if centre { DT_CENTER } else { DT_LEFT },
+        );
+    }
+}
+
+/// Custom draw for the tabs, switches, buttons and sliders.
+unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
+    let id = cd.hdr.idFrom as i32;
+    let ctrl = cd.hdr.hwndFrom;
+    let Some((p, dpi, font, tab_font)) =
+        with_state(|st| (st.palette, st.dpi, st.font, st.tab_font))
+    else {
+        return LRESULT(CDRF_DODEFAULT as isize);
+    };
+    let k = dpi as f32 / 96.0;
+    let state = cd.uItemState.0;
+    let hot = state & CDIS_HOT.0 != 0;
+    let pressed = state & CDIS_SELECTED.0 != 0;
+    let focus = state & CDIS_FOCUS.0 != 0 && KEYBOARD.get();
+    let on = unsafe { IsWindowEnabled(ctrl).as_bool() };
+    let hdc = cd.hdc;
+    let rc = cd.rc;
+    unsafe {
+        if slider(id).is_some() {
+            if cd.dwDrawStage == CDDS_PREPAINT {
+                return LRESULT(CDRF_NOTIFYITEMDRAW as isize);
+            }
+            if cd.dwDrawStage != CDDS_ITEMPREPAINT {
+                return LRESULT(CDRF_DODEFAULT as isize);
+            }
+            let fill_color = if on { p.accent } else { p.disabled };
+            match cd.dwItemSpec as u32 {
+                TBCD_CHANNEL => {
+                    let mut thumb = RECT::default();
+                    SendMessageW(
+                        ctrl,
+                        TBM_GETTHUMBRECT,
+                        None,
+                        Some(LPARAM(&mut thumb as *mut RECT as isize)),
+                    );
+                    // Centred on the thumb, which need not be on the channel's centre.
+                    let cy = (thumb.top + thumb.bottom) as f32 / 2.0;
+                    let tx = (thumb.left + thumb.right) as f32 / 2.0;
+                    let h = 2.0 * k;
+                    if let Some(c) = Canvas::new(hdc) {
+                        let left = rc.left as f32;
+                        let right = rc.right as f32;
+                        c.fill_round(tx, cy - h / 2.0, right - tx, h, h / 2.0, p.track);
+                        c.fill_round(left, cy - h / 2.0, tx - left, h, h / 2.0, fill_color);
+                    }
+                }
+                TBCD_THUMB => {
+                    // Windows 10: accent at rest, black (dark: white) when
+                    // hovered, grey while dragged.
+                    let dragging = pressed || GetCapture() == ctrl;
+                    let mut cursor = Default::default();
+                    let over = GetCursorPos(&mut cursor).is_ok()
+                        && ScreenToClient(ctrl, &mut cursor).as_bool()
+                        && cursor.x >= rc.left
+                        && cursor.x < rc.right
+                        && cursor.y >= rc.top
+                        && cursor.y < rc.bottom;
+                    let color = if !on {
+                        p.disabled
+                    } else if dragging {
+                        p.thumb_pressed
+                    } else if hot || over {
+                        p.thumb_hot
+                    } else {
+                        p.accent
+                    };
+                    let (w, h) = (8.0 * k, (24.0 * k).min((rc.bottom - rc.top) as f32));
+                    let cx = (rc.left + rc.right) as f32 / 2.0;
+                    let cy = (rc.top + rc.bottom) as f32 / 2.0;
+                    if let Some(c) = Canvas::new(hdc) {
+                        c.fill_round(cx - w / 2.0, cy - h / 2.0, w, h, 4.0 * k, color);
+                    }
+                }
+                _ => {}
+            }
+            return LRESULT(CDRF_SKIPDEFAULT as isize);
+        }
+        if cd.dwDrawStage != CDDS_PREPAINT {
+            return LRESULT(CDRF_DODEFAULT as isize);
+        }
+        let text = window_text(ctrl);
+        fill(hdc, &rc, p.bg);
+        if (ID_TAB0..ID_TAB0 + TABS.len() as i32).contains(&id) {
+            // A pivot header: text, and an accent bar under the selected one.
+            let selected = checked(ctrl);
+            let old = SelectObject(hdc, HGDIOBJ(tab_font.0));
+            let color = if selected || hot { p.text } else { p.secondary };
+            let mut tr = rc;
+            tr.bottom -= scale(4, dpi);
+            draw_text(hdc, &text, &tr, color, true);
+            SelectObject(hdc, old);
+            if selected {
+                let pad = scale(TAB_PAD, dpi);
+                let bar = RECT {
+                    left: rc.left + pad,
+                    right: rc.right - pad,
+                    top: rc.bottom - scale(3, dpi),
+                    bottom: rc.bottom,
+                };
+                fill(hdc, &bar, p.accent);
+            }
+            if focus {
+                let mut fr = rc;
+                fr.left += scale(4, dpi);
+                fr.right -= scale(4, dpi);
+                fr.top += scale(4, dpi);
+                fr.bottom -= scale(5, dpi);
+                SetTextColor(hdc, p.text.colorref());
+                SetBkColor(hdc, p.bg.colorref());
+                let _ = DrawFocusRect(hdc, &fr);
+            }
+        } else if id == ID_RESET || id == ID_CLOSE {
+            let face = if pressed { p.button_pressed } else { p.button };
+            fill(hdc, &rc, face);
+            let edge = if focus {
+                Some(p.text)
+            } else if hot && on {
+                Some(p.secondary)
+            } else {
+                None
+            };
+            if let Some(edge) = edge
+                && let Some(c) = Canvas::new(hdc)
+            {
+                c.stroke_round(
+                    rc.left as f32,
+                    rc.top as f32,
+                    (rc.right - rc.left) as f32,
+                    (rc.bottom - rc.top) as f32,
+                    0.0,
+                    2.0 * k,
+                    edge,
+                );
+            }
+            let old = SelectObject(hdc, HGDIOBJ(font.0));
+            draw_text(hdc, &text, &rc, if on { p.text } else { p.disabled }, true);
+            SelectObject(hdc, old);
+        } else {
+            // A toggle switch (check box): 40 × 20 pill, then its text.
+            let is_on = checked(ctrl);
+            let (sw, sh) = (40.0 * k, 20.0 * k);
+            let x = rc.left as f32 + 1.0;
+            let y = (rc.top + rc.bottom) as f32 / 2.0 - sh / 2.0;
+            let cy = y + sh / 2.0;
+            if let Some(c) = Canvas::new(hdc) {
+                if is_on {
+                    let face = if !on {
+                        p.disabled
+                    } else if pressed {
+                        p.accent.mix(p.text, 0.3)
+                    } else if hot {
+                        p.accent.mix(p.text, 0.15)
+                    } else {
+                        p.accent
+                    };
+                    c.fill_round(x, y, sw, sh, sh / 2.0, face);
+                    let knob = if on { Rgb(0xff, 0xff, 0xff) } else { p.bg };
+                    c.fill_circle(x + sw - 10.0 * k, cy, 5.0 * k, knob);
+                } else {
+                    let edge = if !on {
+                        p.disabled
+                    } else if hot || pressed {
+                        p.text
+                    } else {
+                        p.border
+                    };
+                    c.stroke_round(x, y, sw, sh, sh / 2.0, 2.0 * k, edge);
+                    c.fill_circle(x + 10.0 * k, cy, 5.0 * k, edge);
+                }
+            }
+            let old = SelectObject(hdc, HGDIOBJ(font.0));
+            let tr = RECT {
+                left: rc.left + scale(52, dpi),
+                ..rc
+            };
+            draw_text(hdc, &text, &tr, if on { p.text } else { p.disabled }, false);
+            if focus {
+                SetTextColor(hdc, p.text.colorref());
+                SetBkColor(hdc, p.bg.colorref());
+                let _ = DrawFocusRect(hdc, &rc);
+            }
+            SelectObject(hdc, old);
+        }
+        LRESULT(CDRF_SKIPDEFAULT as isize)
+    }
+}
+
+/// The window's own painting: the line under the tabs and the number boxes' frames.
+unsafe fn paint(hwnd: HWND) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let focused = GetDlgCtrlID(GetFocus());
+        let tab = TAB.get();
+        let s = store::current();
+        with_state(|st| {
+            let p = st.palette;
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            let line = RECT {
+                left: 0,
+                right: client.right,
+                top: st.tabs_bottom,
+                bottom: st.tabs_bottom + scale(1, st.dpi).max(1),
+            };
+            fill(hdc, &line, p.divider);
+            if let Some(c) = Canvas::new(hdc) {
+                for (id, r, t) in &st.boxes {
+                    if *t != tab {
+                        continue;
+                    }
+                    let edge = if !enabled(*id, &s) {
+                        p.disabled
+                    } else if focused == EDIT + id {
+                        p.accent
+                    } else {
+                        p.track
+                    };
+                    let (x, y) = (r.left as f32, r.top as f32);
+                    let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+                    c.fill_round(x, y, w, h, 0.0, p.field);
+                    // 1 px (scaled), finer than Windows 10's 2 px text boxes.
+                    let width = (st.dpi as f32 / 96.0).round().max(1.0);
+                    c.stroke_round(x, y, w, h, 0.0, width, edge);
+                }
+            }
+        });
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+/// Colours for static texts, number boxes and drop-down lists.
+unsafe fn control_colour(msg: u32, hdc: HDC, ctrl: HWND) -> LRESULT {
+    let Some((p, bg, field, list)) =
+        with_state(|st| (st.palette, st.bg_brush, st.field_brush, st.list_brush))
+    else {
+        return LRESULT(0);
+    };
+    let id = unsafe { GetDlgCtrlID(ctrl) };
+    let s = store::current();
+    let (text, back, brush) = match msg {
+        WM_CTLCOLOREDIT => (p.text, p.field, field),
+        WM_CTLCOLORLISTBOX => (p.text, p.list, list),
+        // A disabled number box.
+        _ if (EDIT..UNIT).contains(&id) => (p.disabled, p.field, field),
+        _ if (UNIT..HEADING).contains(&id) => {
+            let owner = if id >= LABEL { id - LABEL } else { id - UNIT };
+            let c = if enabled(owner, &s) {
+                p.text
+            } else {
+                p.disabled
+            };
+            (c, p.bg, bg)
+        }
+        _ if (NOTE..NOTE + 100).contains(&id) => (p.secondary, p.bg, bg),
+        _ => (p.text, p.bg, bg),
+    };
+    unsafe {
+        SetTextColor(hdc, text.colorref());
+        SetBkColor(hdc, back.colorref());
+    }
+    LRESULT(brush.0 as isize)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -927,108 +2121,79 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_HSCROLL => {
                 let tb = HWND(lparam.0 as *mut _);
                 let id = GetDlgCtrlID(tb);
-                if let Some(sl) = all_sliders().find(|s| s.id == id) {
+                if let Some(sl) = slider(id) {
                     let v = SendMessageW(tb, TBM_GETPOS, None, None).0 as i32;
-                    let before = store::current();
                     store::update(|s| (sl.set)(s, v));
-                    let _ = SetWindowTextW(item(hwnd, sl.id + 1000), &HSTRING::from((sl.show)(v)));
-                    // A min/max pair may have moved its partner.
-                    let after = store::current();
-                    if before.snow.size_min != after.snow.size_min
-                        || before.snow.size_max != after.snow.size_max
-                        || before.pile.min_depth != after.pile.min_depth
-                        || before.pile.params.max_depth != after.pile.params.max_depth
-                        || before.santa.params.size_min != after.santa.params.size_min
-                        || before.santa.params.size_max != after.santa.params.size_max
-                    {
-                        refresh(hwnd);
-                    }
+                    // The trackbar repaints only the thumb's old and new places;
+                    // the accent fill between needs the whole track (big steps).
+                    let _ = InvalidateRect(Some(tb), None, true);
+                    // Also moves a min/max partner, and greys rows out (spindrift 0).
+                    refresh(hwnd);
                 }
                 LRESULT(0)
             }
             WM_COMMAND => {
                 let id = (wparam.0 & 0xffff) as i32;
                 let code = ((wparam.0 >> 16) & 0xffff) as u32;
+                let ctrl = HWND(lparam.0 as *mut _);
                 match (id, code) {
-                    (ID_WIND, BN_CLICKED) => {
-                        let on = checked(hwnd, ID_WIND);
-                        store::update(|s| s.wind.enabled = on);
+                    (t, BN_CLICKED) if (ID_TAB0..ID_TAB0 + TABS.len() as i32).contains(&t) => {
+                        show_tab(hwnd, (t - ID_TAB0) as usize);
+                    }
+                    (200..300, BN_CLICKED) => {
+                        toggle_set(id, checked(ctrl));
                         sync_enabled(hwnd, &store::current());
                     }
-                    (ID_WINDOW_PILE, BN_CLICKED) => {
-                        let on = checked(hwnd, ID_WINDOW_PILE);
-                        store::update(|s| s.pile.windows = on);
-                        sync_enabled(hwnd, &store::current());
-                    }
-                    (ID_CRUMBLE, BN_CLICKED) => {
-                        let on = checked(hwnd, ID_CRUMBLE);
-                        store::update(|s| s.pile.window_crumble = on);
-                    }
-                    (ID_PILE, BN_CLICKED) => {
-                        let on = checked(hwnd, ID_PILE);
-                        store::update(|s| s.pile.bottom = on);
-                        sync_enabled(hwnd, &store::current());
-                    }
-                    (ID_SANTA, BN_CLICKED) => {
-                        let on = checked(hwnd, ID_SANTA);
-                        store::update(|s| s.santa.enabled = on);
-                        sync_enabled(hwnd, &store::current());
-                    }
-                    (ID_SANTA_FRONT, BN_CLICKED) => {
-                        let on = checked(hwnd, ID_SANTA_FRONT);
-                        store::update(|s| s.santa.front_snow = on);
-                    }
-                    (ID_PLACEMENT, CBN_SELCHANGE) => {
-                        let i = SendMessageW(item(hwnd, ID_PLACEMENT), CB_GETCURSEL, None, None).0;
-                        store::update(|s| {
-                            s.placement = if i == 1 {
-                                Placement::AboveWindows
-                            } else {
-                                Placement::Desktop
-                            }
-                        });
-                        sync_enabled(hwnd, &store::current());
-                    }
-                    (ID_SANTA_MONITORS, CBN_SELCHANGE) => {
-                        let i =
-                            SendMessageW(item(hwnd, ID_SANTA_MONITORS), CB_GETCURSEL, None, None).0;
-                        store::update(|s| {
-                            s.santa.monitors = if i == 1 {
-                                SantaMonitors::Primary
-                            } else {
-                                SantaMonitors::All
-                            }
-                        });
-                    }
-                    (ID_BATTERY, BN_CLICKED) => {
-                        let on = checked(hwnd, ID_BATTERY);
-                        store::update(|s| s.pause_on_battery = on);
-                    }
-                    (ID_AUTOSTART, BN_CLICKED) => store::set_autostart(checked(hwnd, ID_AUTOSTART)),
-                    (ID_RATE, CBN_SELCHANGE) => {
-                        let i = SendMessageW(item(hwnd, ID_RATE), CB_GETCURSEL, None, None).0;
+                    (300..400, CBN_SELCHANGE) => {
+                        let i = SendMessageW(ctrl, CB_GETCURSEL, None, None).0;
                         if i >= 0 {
-                            store::update(|s| s.frame_divisor = i as u32 + 1);
+                            let theme = store::current().ui_theme;
+                            combo_set(id, i as usize);
+                            sync_enabled(hwnd, &store::current());
+                            if store::current().ui_theme != theme {
+                                // Not while the list is still in its own notification.
+                                let _ = PostMessageW(Some(hwnd), WM_REBUILD, WPARAM(0), LPARAM(0));
+                            }
                         }
                     }
-                    (ID_QUALITY, CBN_SELCHANGE) => {
-                        let i = SendMessageW(item(hwnd, ID_QUALITY), CB_GETCURSEL, None, None).0;
-                        store::update(|s| {
-                            s.snow.quality = if i == 1 {
-                                Quality::Fast
-                            } else {
-                                Quality::Smooth
-                            }
-                        });
+                    (300..400, CBN_DROPDOWN | CBN_CLOSEUP) => {
+                        let _ = InvalidateRect(Some(ctrl), None, false);
+                    }
+                    (e, EN_KILLFOCUS) if (EDIT..UNIT).contains(&e) => {
+                        commit_edit(hwnd, e - EDIT);
+                        if let Some(r) =
+                            with_state(|st| st.boxes.iter().find(|b| b.0 == e - EDIT).map(|b| b.1))
+                                .flatten()
+                        {
+                            let _ = InvalidateRect(Some(hwnd), Some(&r), true);
+                        }
+                    }
+                    (e, EN_SETFOCUS) if (EDIT..UNIT).contains(&e) => {
+                        if let Some(r) =
+                            with_state(|st| st.boxes.iter().find(|b| b.0 == e - EDIT).map(|b| b.1))
+                                .flatten()
+                        {
+                            let _ = InvalidateRect(Some(hwnd), Some(&r), true);
+                        }
+                        // Select all, so typing replaces the value.
+                        SendMessageW(ctrl, 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1))); // EM_SETSEL
+                    }
+                    // IDOK (1): Enter. In a number box, apply what was typed.
+                    (1, _) => {
+                        let f = GetDlgCtrlID(GetFocus());
+                        if (EDIT..UNIT).contains(&f) {
+                            commit_edit(hwnd, f - EDIT);
+                            SendMessageW(item(hwnd, f), 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1)));
+                        }
                     }
                     (ID_RESET, BN_CLICKED) => {
-                        store::update(|s| {
-                            *s = Settings {
-                                paused: s.paused,
-                                ..Settings::default()
-                            }
-                        });
+                        let theme = store::current().ui_theme;
+                        let tab = &TABS[TAB.get()];
+                        store::update(|s| (tab.reset)(s, &Settings::default()));
                         refresh(hwnd);
+                        if store::current().ui_theme != theme {
+                            let _ = PostMessageW(Some(hwnd), WM_REBUILD, WPARAM(0), LPARAM(0));
+                        }
                     }
                     // IDCANCEL (2) comes from Esc through IsDialogMessage.
                     (ID_CLOSE, BN_CLICKED) | (2, _) => {
@@ -1038,10 +2203,78 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 LRESULT(0)
             }
-            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
-                // Labels, checkboxes and sliders on the window's own background.
-                let brush: HBRUSH = GetSysColorBrush(COLOR_WINDOW);
-                LRESULT(brush.0 as isize)
+            WM_ACTIVATE | WM_MOVE => {
+                // Deactivated (wparam low word 0) or moved: the open list goes.
+                if msg == WM_MOVE || wparam.0 & 0xffff == 0 {
+                    crate::dropdown::close(false);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_MEASUREITEM => {
+                let m = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
+                if m.CtlType == ODT_COMBOBOX {
+                    let dpi = GetDpiForWindow(hwnd);
+                    let h = if m.itemID == u32::MAX {
+                        COMBO_FIELD_H
+                    } else {
+                        LIST_ITEM_H
+                    };
+                    m.itemHeight = scale(h, dpi) as u32;
+                }
+                LRESULT(1)
+            }
+            WM_DRAWITEM => {
+                let d = &*(lparam.0 as *const DRAWITEMSTRUCT);
+                // The closed field is painted by combo_proc, never here.
+                if d.CtlType == ODT_COMBOBOX && d.itemState.0 & ODS_COMBOBOXEDIT.0 == 0 {
+                    draw_list_item(d);
+                }
+                LRESULT(1)
+            }
+            WM_NOTIFY => {
+                let hdr = &*(lparam.0 as *const NMHDR);
+                if hdr.code == NM_CUSTOMDRAW {
+                    custom_draw(&*(lparam.0 as *const NMCUSTOMDRAW))
+                } else {
+                    LRESULT(0)
+                }
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
+                control_colour(msg, HDC(wparam.0 as *mut _), HWND(lparam.0 as *mut _))
+            }
+            WM_ERASEBKGND => {
+                let hdc = HDC(wparam.0 as *mut _);
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let bg = with_state(|st| st.palette.bg).unwrap_or(Rgb(0xff, 0xff, 0xff));
+                fill(hdc, &r, bg);
+                LRESULT(1)
+            }
+            WM_PAINT => {
+                paint(hwnd);
+                LRESULT(0)
+            }
+            WM_REBUILD => {
+                let dpi = GetDpiForWindow(hwnd);
+                let _ = build(hwnd, dpi);
+                LRESULT(0)
+            }
+            WM_SETTINGCHANGE => {
+                // "ImmersiveColorSet": the light/dark app mode changed.
+                if lparam.0 != 0 && store::current().ui_theme == UiTheme::System {
+                    let name = PCWSTR(lparam.0 as *const u16)
+                        .to_string()
+                        .unwrap_or_default();
+                    if name == "ImmersiveColorSet" {
+                        let _ = PostMessageW(Some(hwnd), WM_REBUILD, WPARAM(0), LPARAM(0));
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            // The accent colour, or the monitors (Snow on, frame rates) changed.
+            WM_DWMCOLORIZATIONCOLORCHANGED | WM_DISPLAYCHANGE => {
+                let _ = PostMessageW(Some(hwnd), WM_REBUILD, WPARAM(0), LPARAM(0));
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_DPICHANGED => {
                 let dpi = (wparam.0 & 0xffff) as u32;
@@ -1055,7 +2288,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     r.bottom - r.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
-                if STATE.with(|st| st.borrow().as_ref().map(|s| s.dpi)) != Some(dpi) {
+                if with_state(|s| s.dpi) != Some(dpi) {
                     let _ = build(hwnd, dpi);
                 }
                 LRESULT(0)
@@ -1071,5 +2304,65 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_text_round_trips() {
+        let interval = slider(140).unwrap();
+        assert_eq!(interval.show(5), "2.5");
+        assert_eq!(interval.show(4), "2");
+        assert_eq!(interval.parse("2.5"), Some(5));
+        assert_eq!(interval.parse("2,5 min"), Some(5));
+        assert_eq!(interval.parse("999"), Some(120));
+        assert_eq!(interval.parse("lots"), None);
+        let speed = slider(141).unwrap();
+        assert_eq!(speed.show(20), "200");
+        assert_eq!(speed.parse("204"), Some(20));
+    }
+
+    #[test]
+    fn ids_are_unique() {
+        let mut ids: Vec<i32> = TABS
+            .iter()
+            .flat_map(|t| t.rows)
+            .filter_map(|r| match r {
+                Row::Slider(s) => Some(s.id),
+                Row::Toggle(id, _) | Row::Combo(id, _) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let n = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), n);
+        assert!(
+            ids.iter()
+                .all(|&id| id > 2 && id < EDIT && !(ID_TAB0..ID_TAB0 + 10).contains(&id))
+        );
+    }
+
+    #[test]
+    fn every_slider_matches_its_default() {
+        let d = Settings::default();
+        for sl in sliders() {
+            let v = (sl.get)(&d);
+            assert!(
+                (sl.min..=sl.max).contains(&v),
+                "{} default {v} out of range",
+                sl.label
+            );
+        }
+    }
+
+    #[test]
+    fn fps_notes() {
+        assert_eq!(fps_note(2, &[59, 60]), " (30 fps)");
+        assert_eq!(fps_note(2, &[60, 144]), " (30 / 72 fps)");
+        assert_eq!(fps_note(1, &[]), "");
     }
 }

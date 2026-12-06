@@ -10,6 +10,8 @@ mod app;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod dropdown;
+#[cfg(windows)]
 mod gpu;
 #[cfg(windows)]
 mod ledge_window;
@@ -24,6 +26,8 @@ mod store;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
+mod ui_draw;
+#[cfg(windows)]
 mod winicon;
 #[cfg(windows)]
 mod wintrack;
@@ -35,10 +39,51 @@ fn main() {
 }
 
 /// Logs a line to stderr: the console in debug builds, or the console the app
-/// was started from with `--stats`. Release builds started otherwise drop it.
+/// was started from with `--stats`. Release builds started otherwise drop it,
+/// unless the "Log frame statistics" setting is on: then every line also goes
+/// to `%LOCALAPPDATA%\Snowdrift\snowdrift.log`.
 #[cfg(windows)]
 pub fn log(line: &str) {
     eprintln!("[snowdrift] {line}");
+    let mut file = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = file.as_mut() {
+        use std::io::Write;
+        let t = LOG_START.elapsed().as_secs_f64();
+        if writeln!(f, "[{t:9.1}] {line}").is_err() {
+            *file = None;
+        }
+    }
+}
+
+#[cfg(windows)]
+static LOG_FILE: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
+#[cfg(windows)]
+static LOG_START: std::sync::LazyLock<std::time::Instant> =
+    std::sync::LazyLock::new(std::time::Instant::now);
+
+/// Where the log file goes while frame statistics are on.
+#[cfg(windows)]
+pub fn log_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| {
+        std::path::PathBuf::from(d)
+            .join("Snowdrift")
+            .join("snowdrift.log")
+    })
+}
+
+/// Starts (emptying the file) or stops writing the log file.
+#[cfg(windows)]
+pub fn set_log_file(on: bool) {
+    let file = on.then(log_path).flatten().and_then(|p| {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::File::create(p).ok()
+    });
+    *LOG_FILE.lock().unwrap_or_else(|e| e.into_inner()) = file;
+    if on {
+        log(&format!("snowdrift {} log", env!("CARGO_PKG_VERSION")));
+    }
 }
 
 #[cfg(windows)]
@@ -80,6 +125,9 @@ fn run() -> windows::core::Result<()> {
         });
     }
     store::init(options.settings);
+    if options.settings.debug_stats {
+        set_log_file(true);
+    }
     unsafe {
         if options.stats {
             // Release builds have no console of their own: print to the
