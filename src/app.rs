@@ -226,6 +226,10 @@ pub struct App {
     drag: Option<Drag>,
     /// Each ledge's own window, stacked right above the window it lies on.
     ledge_windows: Vec<(u64, LedgeWindow)>,
+    /// Windows whose snow window could not be made or placed: no snow drawn
+    /// on them (instead of all snow windows failing every frame) until they
+    /// go away.
+    ledge_failed: Vec<u64>,
     /// Snow crumbling off windows.
     falls: Vec<Fall>,
     /// Falls started since the last stats line.
@@ -289,6 +293,7 @@ impl App {
             ledge_version: 0,
             drag: None,
             ledge_windows: Vec::new(),
+            ledge_failed: Vec::new(),
             falls: Vec::new(),
             crumbled: 0,
             pile_rate: 0.0,
@@ -636,9 +641,16 @@ impl App {
         let version = self.ledge_version;
         let mut keep: Vec<(u64, LedgeWindow)> = Vec::with_capacity(self.ledges.len());
         let mut old = std::mem::take(&mut self.ledge_windows);
+        let ledges = &self.ledges;
+        self.ledge_failed
+            .retain(|id| ledges.iter().any(|l| l.id == *id));
         for l in self.ledges.iter() {
             let top = l.pile.top();
-            if l.parked || top <= 0.0 || l.pile.peak() <= snowdrift::core::ledges::EMPTY {
+            if l.parked
+                || top <= 0.0
+                || l.pile.peak() <= snowdrift::core::ledges::EMPTY
+                || self.ledge_failed.contains(&l.id)
+            {
                 continue;
             }
             let scale = l.scale.max(0.1);
@@ -652,12 +664,25 @@ impl App {
                 width: l.rect.width + 2 * pad_x,
                 height: height + pad_y,
             };
-            let mut w = match old.iter().position(|(id, _)| *id == l.id) {
-                Some(k) => old.swap_remove(k).1,
-                None => LedgeWindow::new(&self.gpu, rect)?,
-            };
             let owner = HWND(l.id as usize as *mut std::ffi::c_void);
-            w.place(&self.gpu, owner, l.rect, rect, follow)?;
+            // One window's failure (an elevated app refusing a step) leaves
+            // it bare; the others go on.
+            let w = match old.iter().position(|(id, _)| *id == l.id) {
+                Some(k) => Ok(old.swap_remove(k).1),
+                None => LedgeWindow::new(&self.gpu, rect, owner),
+            };
+            let w = w.and_then(|mut w| {
+                w.place(&self.gpu, owner, l.rect, rect, follow)?;
+                Ok(w)
+            });
+            let mut w = match w {
+                Ok(w) => w,
+                Err(e) => {
+                    crate::log(&format!("window snow: none on window {:#x}: {e}", l.id));
+                    self.ledge_failed.push(l.id);
+                    continue;
+                }
+            };
             let progress = l.pile.blend_progress(time);
             let blending = progress < 1.0;
             // Redrawn when the snow changed, while it eases in, and a few

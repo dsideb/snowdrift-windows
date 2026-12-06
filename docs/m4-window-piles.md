@@ -48,6 +48,19 @@ Port of the lying part of snowdrift-gnome's window piles
   stacked right above the window it lies on, as GNOME stacks an actor above
   each window. Windows above it then hide it exactly, in the same
   composition, with no lag when another window is dragged over it. It is
+  owned by that window (0.9.1), so when the window comes to the front
+  Windows raises the snow with it in the same frame (restacking it at the
+  next snow frame showed the window bare for a couple of frames). An owner
+  in another thread shares its input queue with the owned window's thread,
+  so each snow window has a small thread of its own that only pumps
+  messages, and the snow thread moves it with asynchronous calls only: a
+  hung app holds up nothing but its own snow window. If Windows refuses the
+  owner (an elevated app), the window has none. If a snow window can't be
+  made at all, that one window stays bare and the others go on (0.9.2; up to
+  0.9.1 the failure cleared every snow window each frame, so with Task
+  Manager open all window snow flickered). The reason is logged.
+  Windows also refuses to stack it right below an elevated app's window
+  (Access denied); it then goes below the next window up (0.9.3). It is still
   re-stacked each frame if something came between, and redrawn only when its
   snow changes or eases in after a pile step. When its window moves, the
   window event hook moves it (snow riding along) or hides it (snow crumbling
