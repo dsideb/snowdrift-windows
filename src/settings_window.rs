@@ -1673,9 +1673,13 @@ impl Builder {
     }
 }
 
+/// Selects `index`, only when it changes: CB_SETCURSEL repaints the combo
+/// every time, which flickered it on each step of a slider drag.
 fn set_combo(cb: HWND, index: usize) {
     unsafe {
-        SendMessageW(cb, CB_SETCURSEL, Some(WPARAM(index)), None);
+        if SendMessageW(cb, CB_GETCURSEL, None, None).0 != index as isize {
+            SendMessageW(cb, CB_SETCURSEL, Some(WPARAM(index)), None);
+        }
     }
 }
 
@@ -1732,7 +1736,9 @@ fn refresh(hwnd: HWND) {
             let tb = item(hwnd, sl.id);
             if SendMessageW(tb, TBM_GETPOS, None, None).0 as i32 != v {
                 SendMessageW(tb, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(v as isize)));
-                let _ = InvalidateRect(Some(tb), None, true);
+                // No erase: the trackbar paints its own background, and an
+                // erase fills it with the class's grey first (a flash).
+                let _ = InvalidateRect(Some(tb), None, false);
             }
             set_text_if_changed(item(hwnd, EDIT + sl.id), &sl.show(v));
         }
@@ -1917,9 +1923,14 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                     } else {
                         p.accent
                     };
-                    let (w, h) = (8.0 * k, (24.0 * k).min((rc.bottom - rc.top) as f32));
-                    let cx = (rc.left + rc.right) as f32 / 2.0;
-                    let cy = (rc.top + rc.bottom) as f32 / 2.0;
+                    // GDI+ puts pixel centres on whole coordinates, so a shape
+                    // from rc.top to rc.bottom half-covers the row below the
+                    // thumb rect. The trackbar only repaints that rect while
+                    // dragging, which left a 1 px trail. Stay inside it: centre
+                    // on the middle pixel and keep the height a pixel short.
+                    let (w, h) = (8.0 * k, (24.0 * k).min((rc.bottom - rc.top - 1) as f32));
+                    let cx = (rc.left + rc.right - 1) as f32 / 2.0;
+                    let cy = (rc.top + rc.bottom - 1) as f32 / 2.0;
                     if let Some(c) = Canvas::new(hdc) {
                         c.fill_round(cx - w / 2.0, cy - h / 2.0, w, h, 4.0 * k, color);
                     }
@@ -2126,7 +2137,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     store::update(|s| (sl.set)(s, v));
                     // The trackbar repaints only the thumb's old and new places;
                     // the accent fill between needs the whole track (big steps).
-                    let _ = InvalidateRect(Some(tb), None, true);
+                    // No erase, or the grey class background flashes.
+                    let _ = InvalidateRect(Some(tb), None, false);
                     // Also moves a min/max partner, and greys rows out (spindrift 0).
                     refresh(hwnd);
                 }
