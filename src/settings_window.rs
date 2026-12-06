@@ -1917,9 +1917,14 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                     } else {
                         p.accent
                     };
-                    let (w, h) = (8.0 * k, (24.0 * k).min((rc.bottom - rc.top) as f32));
-                    let cx = (rc.left + rc.right) as f32 / 2.0;
-                    let cy = (rc.top + rc.bottom) as f32 / 2.0;
+                    // GDI+ puts pixel centres on whole coordinates, so a shape
+                    // from rc.top to rc.bottom half-covers the row below the
+                    // thumb rect. The trackbar only repaints that rect while
+                    // dragging, which left a 1 px trail. Stay inside it: centre
+                    // on the middle pixel and keep the height a pixel short.
+                    let (w, h) = (8.0 * k, (24.0 * k).min((rc.bottom - rc.top - 1) as f32));
+                    let cx = (rc.left + rc.right - 1) as f32 / 2.0;
+                    let cy = (rc.top + rc.bottom - 1) as f32 / 2.0;
                     if let Some(c) = Canvas::new(hdc) {
                         c.fill_round(cx - w / 2.0, cy - h / 2.0, w, h, 4.0 * k, color);
                     }
