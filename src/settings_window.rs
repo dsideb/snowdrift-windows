@@ -1383,8 +1383,10 @@ unsafe extern "system" fn combo_proc(
             // Our own list instead of the native one (see dropdown.rs).
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 if IsWindowEnabled(hwnd).as_bool() {
-                    let _ = SetFocus(Some(hwnd));
+                    // Open first: Narrator, reading the drop-down as it takes
+                    // the focus, then says "expanded", not "collapsed".
                     open_list(hwnd, true);
+                    let _ = SetFocus(Some(hwnd));
                 }
                 LRESULT(0)
             }
@@ -1642,6 +1644,7 @@ impl Builder {
             (x, self.y + 1, WIDTH - MARGIN - x, 300),
         );
         self.names.set(cb, label);
+        uia::attach_combo(cb);
         unsafe {
             // The closed list is painted by combo_proc; the open list's items by WM_DRAWITEM.
             let _ = SetWindowSubclass(cb, Some(combo_proc), 1, 0);

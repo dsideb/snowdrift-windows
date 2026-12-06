@@ -21,6 +21,11 @@ use std::collections::HashMap;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
+    ExpandCollapseState, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded,
+    IExpandCollapseProvider, IExpandCollapseProvider_Impl,
+    UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ExpandCollapsePatternId,
+};
+use windows::Win32::UI::Accessibility::{
     IRangeValueProvider, IRangeValueProvider_Impl, IRawElementProviderSimple,
     IRawElementProviderSimple_Impl, ISelectionItemProvider, ISelectionItemProvider_Impl,
     IValueProvider, IValueProvider_Impl, NotificationKind_ActionCompleted,
@@ -40,7 +45,9 @@ use windows::Win32::UI::Accessibility::{
     UIA_ToggleToggleStatePropertyId,
 };
 use windows::Win32::UI::Controls::{TBM_GETPAGESIZE, TBM_SETPOS};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F4};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, BM_GETCHECK, EVENT_OBJECT_VALUECHANGE, GetDlgCtrlID, GetParent, OBJID_CLIENT,
     PostMessageW, SendMessageW, WM_GETOBJECT, WM_HSCROLL, WM_NCDESTROY,
@@ -62,6 +69,8 @@ enum Kind {
     Tab(usize),
     /// An on/off switch (a check box underneath).
     Switch,
+    /// A drop-down list (a combo box underneath, with our own open list).
+    Combo,
 }
 
 thread_local! {
@@ -80,6 +89,12 @@ pub(super) fn attach_slider(tb: HWND) {
 /// Windows 10's "toggle switch, on/off", not "check box, checked".
 pub(super) fn attach_switch(button: HWND) {
     attach(button);
+}
+
+/// Gives a drop-down (combo box) its own provider: it reads as expanded
+/// while our own list (dropdown.rs) is open, which the combo box can't know.
+pub(super) fn attach_combo(combo: HWND) {
+    attach(combo);
 }
 
 /// Gives a tab (radio button) its own provider.
@@ -101,6 +116,8 @@ fn kind_of(hwnd: HWND) -> Option<Kind> {
         Some(Kind::Tab((id - ID_TAB0) as usize))
     } else if (200..300).contains(&id) {
         Some(Kind::Switch)
+    } else if (300..400).contains(&id) {
+        Some(Kind::Combo)
     } else {
         None
     }
@@ -236,6 +253,29 @@ pub(super) fn switch_changed(button: HWND, on: bool) {
     }
 }
 
+/// Our list of `combo` opened or closed.
+pub(crate) fn combo_expanded(combo: HWND, open: bool) {
+    let Some(p) = provider(combo) else { return };
+    if !listening() {
+        return;
+    }
+    let state = |open: bool| {
+        VARIANT::from(if open {
+            ExpandCollapseState_Expanded.0
+        } else {
+            ExpandCollapseState_Collapsed.0
+        })
+    };
+    unsafe {
+        let _ = UiaRaiseAutomationPropertyChangedEvent(
+            &p,
+            UIA_ExpandCollapseExpandCollapseStatePropertyId,
+            &state(!open),
+            &state(open),
+        );
+    }
+}
+
 /// The tab shown changed from `old` to `new`.
 pub(super) fn tab_changed(parent: HWND, old: usize, new: usize) {
     if old == new || !listening() {
@@ -302,7 +342,8 @@ fn listening() -> bool {
     IValueProvider,
     IRangeValueProvider,
     ISelectionItemProvider,
-    IToggleProvider
+    IToggleProvider,
+    IExpandCollapseProvider
 )]
 struct Element {
     /// The window, as a number (COM objects must be Send and Sync).
@@ -361,6 +402,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
             Kind::Slider(_) => pattern == UIA_ValuePatternId || pattern == UIA_RangeValuePatternId,
             Kind::Tab(_) => pattern == UIA_SelectionItemPatternId,
             Kind::Switch => pattern == UIA_TogglePatternId,
+            Kind::Combo => pattern == UIA_ExpandCollapsePatternId,
         };
         if !wanted {
             // None: the standard control's own provider answers.
@@ -371,6 +413,8 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
             me.cast::<IValueProvider>()?.cast()
         } else if pattern == UIA_RangeValuePatternId {
             me.cast::<IRangeValueProvider>()?.cast()
+        } else if pattern == UIA_ExpandCollapsePatternId {
+            me.cast::<IExpandCollapseProvider>()?.cast()
         } else if pattern == UIA_TogglePatternId {
             me.cast::<IToggleProvider>()?.cast()
         } else {
@@ -510,5 +554,45 @@ impl IToggleProvider_Impl for Element_Impl {
     fn ToggleState(&self) -> Result<ToggleState> {
         let on = unsafe { SendMessageW(self.hwnd(), BM_GETCHECK, None, None).0 } != 0;
         Ok(if on { ToggleState_On } else { ToggleState_Off })
+    }
+}
+
+impl IExpandCollapseProvider_Impl for Element_Impl {
+    // Posted as keys: the settings window's message loop opens and closes
+    // our list on F4 and Esc (and not inside UI Automation's call).
+    fn Expand(&self) -> Result<()> {
+        if crate::dropdown::open_for() != Some(self.hwnd()) {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(self.hwnd()),
+                    WM_KEYDOWN,
+                    WPARAM(VK_F4.0.into()),
+                    LPARAM(0),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn Collapse(&self) -> Result<()> {
+        if crate::dropdown::open_for() == Some(self.hwnd()) {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(self.hwnd()),
+                    WM_KEYDOWN,
+                    WPARAM(VK_ESCAPE.0.into()),
+                    LPARAM(0),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn ExpandCollapseState(&self) -> Result<ExpandCollapseState> {
+        Ok(if crate::dropdown::open_for() == Some(self.hwnd()) {
+            ExpandCollapseState_Expanded
+        } else {
+            ExpandCollapseState_Collapsed
+        })
     }
 }

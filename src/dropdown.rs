@@ -169,6 +169,7 @@ pub fn open(combo: HWND, palette: Palette, dpi: u32, font: HFONT, by_press: bool
         }
         SetCapture(hwnd);
     }
+    crate::settings_window::uia::combo_expanded(combo, true);
     announce_hot();
 }
 
@@ -201,6 +202,7 @@ pub fn close(pick: bool) {
         }
         let _ = InvalidateRect(Some(p.combo), None, false);
     }
+    crate::settings_window::uia::combo_expanded(p.combo, false);
 }
 
 /// Keys for the open list, from the settings window's message loop; true
