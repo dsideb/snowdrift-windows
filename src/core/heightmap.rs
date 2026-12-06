@@ -78,7 +78,29 @@ const LEE_CATCH: f64 = 0.5;
 const SHELTER_DEPTH: f64 = 4.0;
 const SETTLE: f64 = 0.02;
 const UPWIND_RAMP: usize = 12;
-const WALL_RAMP_SLOPE: f64 = 0.5;
+/// Slope of a drift against the wall where it falls fastest, before the
+/// cap rounds its top: MAX_SLOPE, so with the per-pair limits (65-100 % of
+/// it) the slope limit trims only the steepest stretches.
+const DRIFT_SLOPE: f64 = MAX_SLOPE;
+/// A wall drift stops where it would be thinner than this, px.
+const DRIFT_TOE: f64 = 0.05;
+/// Share of max_depth above which a drift's top is squeezed (soft_cap).
+const CAP_KNEE: f64 = 0.7;
+/// Tallest wall drift before soft_cap, as a share of max_depth: its top
+/// ends up at about 98 % of max_depth, still rounded.
+const DRIFT_TOP: f64 = 1.2;
+/// Smoothing over a wall drift, each time snow lands on it: share of the
+/// difference that each neighbour pair evens out per pass, passes, and how
+/// many samples past the drift's toe it reaches.
+const DRIFT_SMOOTH: f32 = 0.2;
+const DRIFT_SMOOTH_PASSES: usize = 2;
+const DRIFT_SMOOTH_MARGIN: usize = 4;
+/// Snow handed in from a neighbouring monitor thins out by a factor e every
+/// this many samples from the seam.
+const INBOUND_SPREAD: f64 = 5.0;
+/// Most rounds of Heightmap::join per call; each moves the seam to the slope
+/// limit and lets both piles relax behind it.
+const SEAM_ROUNDS: usize = 24;
 const DUNE_AMPLITUDE: f64 = 0.35;
 const JITTER: f64 = 0.6;
 const CAP_VARIATION: f64 = 0.3;
@@ -89,6 +111,46 @@ const CAP_VARIATION: f64 = 0.3;
 const SLOPE_VARIATION: f64 = 0.35;
 const SLOPE_JITTER: f64 = 0.25;
 const DUNE_WAVELENGTHS: [f64; 3] = [640.0, 230.0, 97.0];
+
+/// `level` unchanged below CAP_KNEE × `max`, then bending smoothly towards
+/// `max` (never reaching it): a rounded shoulder instead of a flat cut.
+fn soft_cap(level: f64, max: f64) -> f64 {
+    let knee = CAP_KNEE * max;
+    if level <= knee {
+        level
+    } else {
+        let room = max - knee;
+        knee + room * ((level - knee) / room).tanh()
+    }
+}
+
+/// `here` raised by `add` on soft_cap's curve: exactly `here + add` below
+/// CAP_KNEE × `max`, then less and less, never reaching `max`. Adding a then
+/// b gives the same as adding a + b.
+fn fill_towards(here: f64, add: f64, max: f64) -> f64 {
+    let knee = CAP_KNEE * max;
+    let room = max - knee;
+    let uncapped = if here <= knee {
+        here
+    } else if here >= max {
+        return here;
+    } else {
+        knee + room * ((here - knee) / room).atanh()
+    };
+    soft_cap(uncapped + add, max).max(here)
+}
+
+/// One mass-conserving smoothing pass over `h` (each neighbour pair evens out
+/// by DRIFT_SMOOTH): rounds corners, leaves straight stretches alone, and
+/// moves nothing past the ends. `scratch` is as long as `h`.
+fn smooth(h: &mut [f32], scratch: &mut [f32]) {
+    scratch.copy_from_slice(h);
+    for i in 0..h.len().saturating_sub(1) {
+        let flow = DRIFT_SMOOTH * (scratch[i] - scratch[i + 1]);
+        h[i] -= flow;
+        h[i + 1] += flow;
+    }
+}
 
 /// Clamps user-supplied parameters. Never panics.
 pub fn sanitize_pile(p: PileParams) -> PileParams {
@@ -133,10 +195,27 @@ pub struct Heightmap {
     /// monitor. Snow blown past them is handed to that monitor's pile
     /// (`take_spill`, `receive`) instead of drifting against a wall.
     seams: [bool; 2],
-    /// Snow blown out past each seam since `take_spill`, px².
-    spill: [f64; 2],
-    /// Snow handed in at each end, px², laid down at the next step.
-    inbound: [f64; 2],
+    /// Snow blown out past each seam since `take_spill`.
+    spill: [Spill; 2],
+    /// Snow handed in at each end, used at the next step.
+    inbound: [Spill; 2],
+}
+
+/// Snow blown past a seam, px², by how it travelled. Windows port
+/// (2026-12-06): kept apart so the neighbour can carry on as if the two piles
+/// were one, instead of heaping all of it at its end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spill {
+    /// Rolled along the surface (step 2): lands on the neighbour's end sample.
+    pub ground: f64,
+    /// Lifted by the wind (step 2b): stays in the air over the neighbour.
+    pub air: f64,
+}
+
+impl Spill {
+    pub fn total(&self) -> f64 {
+        self.ground + self.air
+    }
 }
 
 impl Heightmap {
@@ -178,8 +257,8 @@ impl Heightmap {
             rng,
             edges,
             seams: [false; 2],
-            spill: [0.0; 2],
-            inbound: [0.0; 2],
+            spill: [Spill::default(); 2],
+            inbound: [Spill::default(); 2],
         };
         m.fill_capacity();
         m.slope = (0..count - 1)
@@ -261,33 +340,49 @@ impl Heightmap {
         self.seams = [left, right];
     }
 
-    /// Snow blown out past the left and right seams since the last call, px².
-    pub fn take_spill(&mut self) -> [f64; 2] {
+    /// Snow blown out past the left and right seams since the last call.
+    pub fn take_spill(&mut self) -> [Spill; 2] {
         std::mem::take(&mut self.spill)
     }
 
-    /// Snow blown in from a neighbour at the left (0) or right (1) end, px².
-    pub fn receive(&mut self, side: usize, volume: f64) {
-        if side < 2 && volume.is_finite() && volume > 0.0 {
-            self.inbound[side] += volume;
+    /// Snow blown in from a neighbour at the left (0) or right (1) end.
+    pub fn receive(&mut self, side: usize, spill: Spill) {
+        if side >= 2 {
+            return;
         }
+        let ok = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        self.inbound[side].ground += ok(spill.ground);
+        self.inbound[side].air += ok(spill.air);
     }
 
-    /// Lays snow handed in by a neighbour along the first samples of that
-    /// end, thinning out inwards (the slope limit smooths the rest).
+    /// Lays snow handed in by a neighbour: what rolled in lands on the end
+    /// sample, what was still in the air thins out inwards over about
+    /// INBOUND_SPREAD samples. Windows port (2026-12-06): all of it used to go
+    /// down as a straight wedge cut flat at the maximum, which made a shelf
+    /// and a straight slope at the seam. Both ease into the maximum
+    /// (fill_towards); snow that does not fit blows away.
     fn lay_inbound(&mut self) {
         let n = self.count();
-        let k_max = UPWIND_RAMP.min(n);
-        let weights: f64 = (1..=k_max).map(|w| w as f64).sum();
+        let max = self.params.max_depth;
+        let decay = (-1.0 / INBOUND_SPREAD).exp();
+        // Sum of the weights over the whole pile: 1 + decay + decay² + ...
+        let weights = (1.0 - decay.powi(n as i32)) / (1.0 - decay);
         for side in 0..2 {
-            let volume = std::mem::take(&mut self.inbound[side]);
-            if volume <= 0.0 {
+            let Spill { ground, air } = std::mem::take(&mut self.inbound[side]);
+            let end = if side == 0 { 0 } else { n - 1 };
+            if ground <= 0.0 && air <= 0.0 {
                 continue;
             }
-            let height = volume / self.spacing;
-            for k in 0..k_max {
+            let mut add = ground / self.spacing + air / self.spacing / weights;
+            for k in 0..n {
                 let i = if side == 0 { k } else { n - 1 - k };
-                self.heights[i] += (height * (k_max - k) as f64 / weights) as f32;
+                let here = f64::from(self.heights[i]);
+                self.heights[i] = fill_towards(here, add, max) as f32;
+                add = if i == end {
+                    air / self.spacing / weights * decay
+                } else {
+                    add * decay
+                };
             }
         }
     }
@@ -319,7 +414,16 @@ impl Heightmap {
             }
         }
 
-        // 1b. Snow blown in from the neighbouring monitors.
+        // 1b. Snow blown in from the neighbouring monitors. While the wind
+        // scours, what comes in upwind joins the snow it carries (step 2b),
+        // as if the two piles were one; the rest is laid at its end.
+        let scouring = wind.abs() > EROSION_THRESHOLD && self.params.erosion > 0.0;
+        let upwind = usize::from(wind < 0.0);
+        let blown_in = if scouring {
+            std::mem::take(&mut self.inbound[upwind].air) / self.spacing
+        } else {
+            0.0
+        };
         self.lay_inbound();
 
         // 2. Wind moves loose surface snow one sample downwind.
@@ -347,13 +451,13 @@ impl Heightmap {
                 if j >= 0 && j < n as isize {
                     self.heights[j as usize] += v;
                 } else if self.seams[downwind] {
-                    self.spill[downwind] += f64::from(v) * self.spacing;
+                    self.spill[downwind].ground += f64::from(v) * self.spacing;
                 }
             }
         }
 
         // 2b. Erosion.
-        self.erode(dt, wind);
+        self.erode(dt, wind, blown_in);
         // 3. Slope limit.
         self.relax();
         // 4. Melt, and keep within [0, max_depth].
@@ -361,6 +465,32 @@ impl Heightmap {
         let max = max_depth as f32;
         for h in &mut self.heights {
             *h = (*h - melt).clamp(0.0, max);
+        }
+    }
+
+    /// Windows port (Nicolas, 2026-12-06: a hard drop where two monitors
+    /// meet): lets snow slide across the seam between `left`'s right end and
+    /// `right`'s left end, as if the two piles were one. The slope limit acts
+    /// across the seam like between any two samples, then inside each pile.
+    /// Mass is conserved (in px², the spacings may differ). Call after both
+    /// have stepped, only when both run.
+    pub fn join(left: &mut Heightmap, right: &mut Heightmap) {
+        let a = left.count() - 1;
+        let (sa, sb) = (left.spacing as f32, right.spacing as f32);
+        let share = left.slope[a - 1].min(right.slope[0]);
+        let limit = (MAX_SLOPE as f32) * (sa + sb) / 2.0 * share;
+        for _ in 0..SEAM_ROUNDS {
+            let d = left.heights[a] - right.heights[0];
+            if d.abs() <= limit * 1.01 {
+                break;
+            }
+            // Volume that leaves the pair exactly at the limit.
+            let excess = d - limit.copysign(d);
+            let volume = excess / (1.0 / sa + 1.0 / sb);
+            left.heights[a] -= volume / sa;
+            right.heights[0] += volume / sb;
+            left.relax();
+            right.relax();
         }
     }
 
@@ -387,7 +517,8 @@ impl Heightmap {
         self.heights.iter().copied().fold(0.0, f32::max)
     }
 
-    fn erode(&mut self, dt: f64, wind: f64) {
+    /// `carry`: snow already in the air at the upwind end, px of height.
+    fn erode(&mut self, dt: f64, wind: f64, mut carry: f64) {
         let excess = wind.abs() - EROSION_THRESHOLD;
         let strength = self.params.erosion;
         if excess <= 0.0 || strength <= 0.0 {
@@ -401,7 +532,6 @@ impl Heightmap {
         let upwind_wall = self.edges == Edges::Walls && !self.seams[usize::from(!right)];
         let mask = &self.mask;
         let h = &mut self.heights;
-        let mut carry = 0.0f64;
         let mut shadow = f64::NEG_INFINITY;
         let mut upwind = f64::from(if right { h[0] } else { h[n - 1] });
         for k in 0..n {
@@ -442,47 +572,82 @@ impl Heightmap {
         let downwind = usize::from(right);
         if carry > 0.0 {
             if self.seams[downwind] {
-                self.spill[downwind] += carry * spacing;
+                self.spill[downwind].air += carry * spacing;
             } else if self.edges == Edges::Walls {
                 self.fill_against_wall(carry, right);
             }
         }
     }
 
-    /// Drops `amount` against the downwind wall as a ramp rising at WALL_RAMP_SLOPE.
+    /// Drops `amount` against the downwind wall as a drift: a rounded top at
+    /// the wall, steepest a little way out, then a long tail that eases into
+    /// the pile. Windows port (Nicolas, 2026-12-06): the old straight ramp at
+    /// WALL_RAMP_SLOPE, cut flat at the maximum depth, read as a flat shelf
+    /// and a ruler-straight 27° line. The tail decays exponentially from the
+    /// wall, faster where this stretch of pile holds a steeper slope, and
+    /// the top is squeezed smoothly into the maximum instead of cut.
     fn fill_against_wall(&mut self, amount: f64, right: bool) {
         let n = self.count();
-        let fall = WALL_RAMP_SLOPE * self.spacing;
+        let spacing = self.spacing;
+        let max = self.params.max_depth;
         let h = &mut self.heights;
+        let shares = &self.slope;
         let index = |k: usize| if right { n - 1 - k } else { k };
-        let fill_under = |h: &mut [f32], top: f64, apply: bool| -> f64 {
+        // Height `top` would reach at the wall without the cap; walks
+        // outwards. Returns the snow it adds and the last sample it reaches.
+        let fill_under = |h: &mut [f32], top: f64, apply: bool| -> (f64, usize) {
             let mut sum = 0.0;
+            let mut run = 0.0;
+            let mut last = 0;
             for k in 0..n {
-                let level = top - k as f64 * fall;
-                if level <= 0.0 {
+                let i = index(k);
+                if k > 0 {
+                    let pair = if right { i } else { i - 1 };
+                    run += spacing * f64::from(shares[pair]);
+                }
+                let drift = top * (-DRIFT_SLOPE * run / top).exp();
+                if drift < DRIFT_TOE {
                     break;
                 }
-                let i = index(k);
+                let level = soft_cap(drift, max);
                 let d = level - f64::from(h[i]);
                 if d > 0.0 {
                     sum += d;
+                    last = k;
                     if apply {
                         h[i] = level as f32;
                     }
                 }
             }
-            sum
+            (sum, last)
         };
-        let (mut lo, mut hi) = (0.0, f64::from(h[index(0)]) + amount);
-        for _ in 0..30 {
-            let mid = (lo + hi) / 2.0;
-            if fill_under(h, mid, false) < amount {
-                lo = mid;
-            } else {
-                hi = mid;
+        // A drift grows no taller than DRIFT_TOP × max (before the cap);
+        // snow beyond that blows away, as it did when the cap cut it off.
+        let tallest = DRIFT_TOP * max;
+        let reach = if fill_under(h, tallest, false).0 <= amount {
+            fill_under(h, tallest, true).1
+        } else {
+            let (mut lo, mut hi) = (0.0, tallest);
+            for _ in 0..40 {
+                let mid = (lo + hi) / 2.0;
+                if fill_under(h, mid, false).0 < amount {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
             }
+            fill_under(h, hi, true).1
+        };
+        // Round off the corner where the drift meets the pile, and its top.
+        let end = (reach + DRIFT_SMOOTH_MARGIN).min(n - 1);
+        let (from, to) = if right {
+            (n - 1 - end, n - 1)
+        } else {
+            (0, end)
+        };
+        for _ in 0..DRIFT_SMOOTH_PASSES {
+            smooth(&mut self.heights[from..=to], &mut self.moved[from..=to]);
         }
-        fill_under(h, lo, true);
     }
 
     fn relax(&mut self) {
@@ -667,14 +832,14 @@ mod tests {
         let before = seamed.total();
         run(&mut seamed, 120.0, 0.0, 150.0);
         let spill = seamed.take_spill();
-        assert_eq!(spill[0], 0.0);
-        assert!(spill[1] > 0.0);
+        assert_eq!(spill[0].total(), 0.0);
+        assert!(spill[1].air > 0.0);
         // Nothing lost: what left is what is missing.
         assert!(
-            (before - seamed.total() - spill[1]).abs() < 1e-3 * before,
+            (before - seamed.total() - spill[1].total()).abs() < 1e-3 * before,
             "{before} {} {}",
             seamed.total(),
-            spill[1]
+            spill[1].total()
         );
         // No ramp against the seam: the last samples stay lower than at the wall.
         let tail = |m: &Heightmap| {
@@ -692,10 +857,19 @@ mod tests {
         // The neighbour gets it at its left end.
         let mut next = map(1920.0, p, 10);
         next.set_seams(true, false);
-        let handed = spill[1].min(500.0); // within the depth limit near the edge
+        // Within the depth limit near the edge.
+        let handed = Spill {
+            ground: spill[1].ground.min(50.0),
+            air: spill[1].air.min(400.0),
+        };
         next.receive(0, handed);
         next.step(STEP, 0.0, 0.0);
-        assert!((next.total() - handed).abs() < 1e-3 * handed);
+        assert!(
+            (next.total() - handed.total()).abs() < 1e-3 * handed.total(),
+            "{} {:?}",
+            next.total(),
+            handed
+        );
         assert!(next.heights()[0] > next.heights()[PILE_SAMPLES / 2]);
     }
 
@@ -721,5 +895,55 @@ mod tests {
         let hi = steep.iter().copied().fold(0.0, f64::max);
         assert!(hi <= MAX_SLOPE + 1e-6);
         assert!(hi - lo > 0.1 * MAX_SLOPE, "{lo} {hi}");
+    }
+
+    #[test]
+    fn wall_drifts_are_rounded_not_a_shelf_and_a_ramp() {
+        let p = PileParams {
+            max_depth: 80.0,
+            melt_rate: 0.0,
+            erosion: 2.0,
+            ..Default::default()
+        };
+        let mut m = map(1920.0, p, 13);
+        run(&mut m, 1200.0, 0.1, 0.0);
+        let before = m.total();
+        // A long gale to the left drifts snow against the left wall.
+        run(&mut m, 600.0, 0.0, -150.0);
+        assert!(m.total() <= before * (1.0 + 1e-3));
+        let h: Vec<f64> = m.heights()[..30].iter().map(|&v| f64::from(v)).collect();
+        assert!(h[0] > h[20], "{h:?}");
+        // No flat shelf at the maximum.
+        let at_max = h.iter().filter(|&&v| v > p.max_depth - 0.5).count();
+        assert!(at_max <= 1, "{h:?}");
+        // No straight ramp: the slope keeps changing down the drift.
+        let straight = h
+            .windows(3)
+            .filter(|w| (w[0] - w[1]) > 0.5 && ((w[0] - w[1]) - (w[1] - w[2])).abs() < 0.02)
+            .count();
+        assert!(straight <= 2, "{h:?}");
+    }
+
+    #[test]
+    fn joined_seams_have_no_hard_drop() {
+        let p = PileParams {
+            melt_rate: 0.0,
+            ..Default::default()
+        };
+        let mut a = map(1920.0, p, 14);
+        let mut b = Heightmap::new(1280.0, p, Rng::new(15), PILE_SAMPLES, Edges::Walls);
+        a.set_seams(false, true);
+        b.set_seams(true, false);
+        // A deep pile meets a bare one (as after a pause).
+        run(&mut a, 1200.0, 0.1, 0.0);
+        let before = a.total() + b.total();
+        assert!(a.heights()[PILE_SAMPLES - 1] > 20.0);
+        Heightmap::join(&mut a, &mut b);
+        let after = a.total() + b.total();
+        assert!((after - before).abs() < 1e-3 * before, "{before} {after}");
+        let drop = f64::from(a.heights()[PILE_SAMPLES - 1] - b.heights()[0]);
+        let spacing = (a.spacing + b.spacing) / 2.0;
+        assert!(drop <= MAX_SLOPE * spacing * 1.02, "{drop}");
+        assert!(b.heights()[0] > 0.0);
     }
 }
