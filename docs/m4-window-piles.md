@@ -55,7 +55,10 @@ Port of the lying part of snowdrift-gnome's window piles
   so each snow window has a small thread of its own that only pumps
   messages, and the snow thread moves it with asynchronous calls only: a
   hung app holds up nothing but its own snow window. If Windows refuses the
-  owner (an elevated app), the window has none. It is still
+  owner (an elevated app), the window has none. If a snow window can't be
+  made at all, that one window stays bare and the others go on (0.9.2; up to
+  0.9.1 the failure cleared every snow window each frame, so with Task
+  Manager open all window snow flickered). The reason is logged. It is still
   re-stacked each frame if something came between, and redrawn only when its
   snow changes or eases in after a pile step. When its window moves, the
   window event hook moves it (snow riding along) or hides it (snow crumbling

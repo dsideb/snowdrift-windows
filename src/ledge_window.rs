@@ -124,9 +124,32 @@ pub fn owner_moved(owner: HWND, frame: Rect) {
 
 impl LedgeWindow {
     /// A snow window for the window `owner`, at `rect` (physical px), hidden.
+    /// Owned by `owner` if Windows allows it all the way (an elevated owner
+    /// may refuse a step), else with no owner.
     pub fn new(gpu: &Gpu, rect: Rect, owner: HWND) -> Result<Self> {
+        Self::build(gpu, rect, owner, true).or_else(|e| {
+            crate::log(&format!(
+                "window snow: can't own it by window {:#x} ({e}), making it unowned",
+                owner.0 as usize
+            ));
+            Self::build(gpu, rect, owner, false)
+        })
+    }
+
+    fn build(gpu: &Gpu, rect: Rect, owner: HWND, owned: bool) -> Result<Self> {
+        let hwnd = spawn_window(rect, owned.then_some(owner))?;
+        let made = Self::attach(gpu, hwnd, rect, owner);
+        if made.is_err() {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        made
+    }
+
+    /// Gives the new window `hwnd` its swap chain.
+    fn attach(gpu: &Gpu, hwnd: HWND, rect: Rect, owner: HWND) -> Result<Self> {
         unsafe {
-            let hwnd = spawn_window(rect, owner)?;
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: rect.width.max(1) as u32,
                 Height: rect.height.max(1) as u32,
@@ -303,18 +326,17 @@ impl Drop for LedgeWindow {
     }
 }
 
-/// Makes a snow window owned by `owner` (or by nobody, when Windows refuses
-/// that owner) on a new thread that pumps its messages until it is destroyed.
-fn spawn_window(rect: Rect, owner: HWND) -> Result<HWND> {
+/// Makes a snow window owned by `owner` (or by nobody) on a new thread that
+/// pumps its messages until it is destroyed.
+fn spawn_window(rect: Rect, owner: Option<HWND>) -> Result<HWND> {
     let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<usize, HRESULT>>();
-    let owner_id = owner.0 as usize;
+    let owner_id = owner.map(|o| o.0 as usize);
     std::thread::Builder::new()
         .name("snow-window".into())
         .stack_size(64 * 1024)
         .spawn(move || unsafe {
-            let owner = HWND(owner_id as *mut std::ffi::c_void);
-            let made = create_window(rect, Some(owner)).or_else(|_| create_window(rect, None));
-            let hwnd = match made {
+            let owner = owner_id.map(|o| HWND(o as *mut std::ffi::c_void));
+            let hwnd = match create_window(rect, owner) {
                 Ok(h) => h,
                 Err(e) => {
                     let _ = tx.send(Err(e.code()));
