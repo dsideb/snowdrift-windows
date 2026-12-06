@@ -8,16 +8,25 @@
 //! The snow thread then enumerates the windows again, at most once a frame:
 //! no polling while nothing changes.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use snowdrift::core::ledges::WindowInfo;
 use snowdrift::core::spans::Rect;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
+};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -223,6 +232,7 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
             }
             let holds_snow = !own
                 && app_window
+                && !is_system_window(hwnd, &class, pid)
                 && !IsZoomed(hwnd).as_bool()
                 && r.width >= MIN_WIDTH
                 && r.height >= MIN_HEIGHT;
@@ -246,6 +256,7 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
     }
     let mut windows = ctx.top_first;
     windows.reverse();
+    forget_gone(&windows, &ctx.hidden);
     Snapshot {
         windows,
         hidden: ctx.hidden,
@@ -301,4 +312,103 @@ fn is_shell(class: &str) -> bool {
         class,
         "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
     )
+}
+
+/// Windows that hold no snow (they still hide the snow behind them): system
+/// windows that Windows handles in its own way, where window snow can't be
+/// made to behave like it does on ordinary windows (Nicolas, 2026-12-06).
+///
+/// - Store (UWP) apps, Settings among them: their frame is an
+///   ApplicationFrameWindow that hosts the app's CoreWindow from another
+///   process. Closing or minimising one often only cloaks it (it stays
+///   "visible", just not drawn), which reads like a move to another virtual
+///   desktop, so its snow sometimes crumbled and sometimes stayed.
+/// - Shell pop-ups that are CoreWindows of their own (Start, search, Action
+///   Center, the volume and network flyouts) and the task view / Alt+Tab.
+/// - Windows of apps that run with more rights than snowdrift (elevated, as
+///   Task Manager, Registry Editor or an admin console are by default, or
+///   protected system processes). Windows won't let snowdrift tie a snow
+///   window to them or stack one right below them, so their snow can't rise,
+///   fall and hide with them.
+fn is_system_window(hwnd: HWND, class: &str, pid: u32) -> bool {
+    if matches!(
+        class,
+        "ApplicationFrameWindow"
+            | "Windows.UI.Core.CoreWindow"
+            | "MultitaskingViewFrame"
+            | "XamlExplorerHostIslandWindow"
+            | "ForegroundStaging"
+            | "Shell_LightDismissOverlay"
+    ) {
+        return true;
+    }
+    let id = hwnd.0 as usize as u64;
+    RIGHTS.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some(&(p, above)) = c.get(&id)
+            && p == pid
+        {
+            return above;
+        }
+        let above = runs_above_us(pid);
+        c.insert(id, (pid, above));
+        above
+    })
+}
+
+thread_local! {
+    /// Window id -> (its process, whether that process runs with more rights
+    /// than ours). Looked up once per window, not every scan.
+    static RIGHTS: RefCell<HashMap<u64, (u32, bool)>> = RefCell::new(HashMap::new());
+}
+
+/// Drops the windows that are gone from `RIGHTS`.
+fn forget_gone(windows: &[WindowInfo], hidden: &[u64]) {
+    RIGHTS.with(|c| {
+        c.borrow_mut()
+            .retain(|id, _| windows.iter().any(|w| w.id == *id) || hidden.contains(id))
+    });
+}
+
+/// True when process `pid` has a higher integrity level than ours (elevated
+/// or system), or won't even let us read it (protected processes).
+fn runs_above_us(pid: u32) -> bool {
+    let Some(ours) = integrity(unsafe { GetCurrentProcess() }) else {
+        return false;
+    };
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return true;
+    };
+    let theirs = integrity(process);
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    theirs.is_none_or(|t| t > ours)
+}
+
+/// The integrity level of a process (0x2000 medium, 0x3000 high, ...).
+fn integrity(process: HANDLE) -> Option<u32> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let mut buf = [0u64; 16];
+        let mut len = 0u32;
+        let got = GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            size_of_val(&buf) as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(token);
+        got.ok()?;
+        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let sid = label.Label.Sid;
+        let n = *GetSidSubAuthorityCount(sid);
+        if n == 0 {
+            return None;
+        }
+        Some(*GetSidSubAuthority(sid, u32::from(n - 1)))
+    }
 }
