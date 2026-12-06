@@ -27,8 +27,8 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW, EndPaint,
     FillRect, GetDC, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
-    PAINTSTRUCT, ReleaseDC, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    PAINTSTRUCT, RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow, ReleaseDC,
+    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -38,11 +38,11 @@ use windows::Win32::UI::Accessibility::{CAccPropServices, IAccPropServices, PROP
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Controls::{
     BST_CHECKED, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
-    CDIS_SHOWKEYBOARDCUES, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT,
-    ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
-    MEASUREITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODS_SELECTED, ODT_COMBOBOX,
-    TBCD_CHANNEL, TBCD_THUMB, TBM_GETTHUMBRECT, TBM_SETPAGESIZE, TBM_SETPOS, TBM_SETRANGEMAX,
-    TBM_SETRANGEMIN, TBM_SETTHUMBLENGTH, TBS_FIXEDLENGTH, TBS_NOTICKS, TRACKBAR_CLASSW,
+    CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, ICC_BAR_CLASSES,
+    ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, MEASUREITEMSTRUCT,
+    NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODS_COMBOBOXEDIT, ODS_SELECTED, ODT_COMBOBOX, TBCD_CHANNEL,
+    TBCD_THUMB, TBM_GETTHUMBRECT, TBM_SETPAGESIZE, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN,
+    TBM_SETTHUMBLENGTH, TBS_FIXEDLENGTH, TBS_NOTICKS, TRACKBAR_CLASSW,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
@@ -68,13 +68,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DRAWITEM,
     WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENABLE, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY,
-    WM_NOTIFY, WM_PAINT, WM_QUERYUISTATE, WM_SETFOCUS, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE,
-    WM_SYSKEYDOWN, WM_UPDATEUISTATE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_CONTROLPARENT, WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-    WS_VSCROLL,
+    WM_NOTIFY, WM_PAINT, WM_SETFOCUS, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSKEYDOWN,
+    WM_UPDATEUISTATE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
+    WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 use windows::core::{HSTRING, PCWSTR, Result, w};
+
+use windows::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYUP, WM_RBUTTONDOWN};
 
 use crate::store;
 use crate::ui_draw::{Canvas, Palette, Rgb, set_dark_title_bar, start_gdiplus};
@@ -563,7 +564,7 @@ const BEHAVIOUR_ROWS: &[Row] = &[
         "Pause the snow while Windows animations are off",
     ),
     Row::Toggle(ID_AUTOSTART, "Start with Windows"),
-    Row::Combo(ID_THEME, "Settings window"),
+    Row::Combo(ID_THEME, "Settings theme"),
     Row::Toggle(ID_STATS, "Log frame statistics every 10 seconds"),
     Row::Note("To %LOCALAPPDATA%\\Snowdrift\\snowdrift.log, for troubleshooting."),
 ];
@@ -732,7 +733,7 @@ fn combo_items(id: i32, s: &Settings) -> Vec<String> {
         ID_PLACEMENT => owned(&["Behind windows", "In front of windows"]),
         ID_SANTA_MONITORS => owned(&["All monitors", "The main monitor only"]),
         ID_QUALITY => owned(&["Smooth", "Fast (less GPU work)"]),
-        ID_THEME => owned(&["Same as Windows", "Light", "Dark"]),
+        ID_THEME => owned(&["Same as system", "Light", "Dark"]),
         ID_RATE => {
             let rates: Vec<u32> = crate::app::monitors()
                 .iter()
@@ -879,6 +880,9 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// The last input in the window was the keyboard: focus outlines show
+    /// (Windows 10 shows them after Tab or arrows, never after a click).
+    static KEYBOARD: Cell<bool> = const { Cell::new(false) };
     /// The tab shown; kept across rebuilds.
     static TAB: Cell<usize> = const { Cell::new(0) };
     /// The "Snow on" list's choices, from when the window was built (listing
@@ -960,6 +964,21 @@ pub fn dialog_message(msg: &MSG) -> bool {
         return true;
     }
     unsafe {
+        if msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd).as_bool() {
+            let keys = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let mouse = matches!(
+                msg.message,
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONDBLCLK
+            );
+            if (keys || mouse) && KEYBOARD.get() != keys {
+                KEYBOARD.set(keys);
+                // Redraw the focused control with or without its outline.
+                let f = GetFocus();
+                if !f.is_invalid() {
+                    let _ = InvalidateRect(Some(f), None, true);
+                }
+            }
+        }
         // F4, Alt+Down or Alt+Up on a drop-down opens our list, not the native one.
         if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
             let k = msg.wParam.0 as u16;
@@ -1302,8 +1321,7 @@ unsafe extern "system" fn combo_proc(
                     let open = crate::dropdown::open_for() == Some(hwnd)
                         || SendMessageW(hwnd, CB_GETDROPPEDSTATE, None, None).0 != 0;
                     // Keyboard focus only (not after a click), as Windows does.
-                    let cues = SendMessageW(hwnd, WM_QUERYUISTATE, None, None).0 & 1 == 0;
-                    let focus = cues && GetFocus() == hwnd && !open;
+                    let focus = KEYBOARD.get() && GetFocus() == hwnd && !open;
                     let hot = HOT_COMBO.get() == hwnd.0 as isize;
                     fill(hdc, &rc, if open { p.combo_pressed } else { p.combo });
                     let edge = if !on {
@@ -1373,7 +1391,12 @@ unsafe extern "system" fn combo_proc(
             }
             WM_UPDATEUISTATE => {
                 let r = DefSubclassProc(hwnd, msg, wparam, lparam);
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                let _ = RedrawWindow(
+                    Some(hwnd),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE,
+                );
                 r
             }
             WM_MOUSEMOVE => {
@@ -1397,9 +1420,17 @@ unsafe extern "system" fn combo_proc(
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 DefSubclassProc(hwnd, msg, wparam, lparam)
             }
-            WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | CB_SETCURSEL => {
+            // The combo box draws its field (and a dotted focus box) straight
+            // onto the screen on these, outside WM_PAINT: paint over it at once.
+            WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | CB_SETCURSEL | WM_KEYDOWN | WM_CHAR
+            | WM_KEYUP => {
                 let r = DefSubclassProc(hwnd, msg, wparam, lparam);
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                let _ = RedrawWindow(
+                    Some(hwnd),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE,
+                );
                 r
             }
             WM_NCDESTROY => {
@@ -1835,7 +1866,7 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
     let state = cd.uItemState.0;
     let hot = state & CDIS_HOT.0 != 0;
     let pressed = state & CDIS_SELECTED.0 != 0;
-    let focus = state & CDIS_FOCUS.0 != 0 && state & CDIS_SHOWKEYBOARDCUES.0 != 0;
+    let focus = state & CDIS_FOCUS.0 != 0 && KEYBOARD.get();
     let on = unsafe { IsWindowEnabled(ctrl).as_bool() };
     let hdc = cd.hdc;
     let rc = cd.rc;
@@ -2196,7 +2227,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_DRAWITEM => {
                 let d = &*(lparam.0 as *const DRAWITEMSTRUCT);
-                if d.CtlType == ODT_COMBOBOX {
+                // The closed field is painted by combo_proc, never here.
+                if d.CtlType == ODT_COMBOBOX && d.itemState.0 & ODS_COMBOBOXEDIT.0 == 0 {
                     draw_list_item(d);
                 }
                 LRESULT(1)

@@ -23,11 +23,13 @@ screen-reader behaviour:
 | Accent slider (thin track, 8 × 24 thumb: accent at rest, black/white hovered, grey dragged) | Trackbar, `TBS_FIXEDLENGTH` |
 | Number box with unit | Borderless edit; the window paints its 1 px frame (accent when focused) |
 | Drop-down list (white field, grey 2 px border, darker hovered, grey while open) | Owner-draw combo box (`CBS_OWNERDRAWFIXED`, `CBS_HASSTRINGS`), closed field painted by a subclass |
-| Its open list: laid over the field with the chosen item on it, fades in, 32 px items, chosen item accent-tinted, hovered item grey, drop shadow | Our own popup (`src/dropdown.rs`), opened by a click, F4 or Alt+Down instead of the native list; never takes the focus, captures the mouse, gets the keys from the message loop |
+| Its open list: laid over the field with the chosen item on it, fades in, 32 px items, chosen item in the accent (as the slider thumb) with white text, hovered item grey, drop shadow | Our own popup (`src/dropdown.rs`), opened by a click, F4 or Alt+Down instead of the native list; never takes the focus, captures the mouse, gets the keys from the message loop |
 | Grey button | Push button |
 
-Focus rectangles show only after keyboard use (Windows' keyboard cues), not
-after a click. Colours of the open list were sampled from Windows 10 Settings
+Focus outlines show only while the keyboard was the last input in the window
+(Tab, arrows), never after a click. The combo box draws its own field and a
+dotted focus box outside WM_PAINT on focus, selection and key messages; the
+subclass repaints over it at once. Colours of the open list were sampled from Windows 10 Settings
 (Nicolas's GIF of the taskbar page, 2026-12-06).
 
 Shapes are drawn anti-aliased with GDI+ (`src/ui_draw.rs`); text with GDI.
@@ -36,7 +38,7 @@ so typing "120" never applies "1" on the way); a value out of range is
 clamped, anything else puts the old value back. Min/max pairs push each other
 (flake sizes, pile depths, Santa sizes, spindrift heights).
 
-Theme: "Settings window" on the Behaviour tab: Same as Windows (default,
+Theme: "Settings theme" on the Behaviour tab: Same as system (default,
 "Choose your default app mode"), Light or Dark. The accent colour is the
 user's (`HKCU\Software\Microsoft\Windows\DWM\AccentColor`, lighter on dark);
 the title bar follows the theme (`DWMWA_USE_IMMERSIVE_DARK_MODE`). The window
@@ -55,7 +57,7 @@ Labels changed: "Snow falls" is "Behind windows" or "In front of windows";
 | Behaviour | Snow on: all monitors, the main one, or one display | `enabled-on-monitors` |
 | Behaviour | Pause the snow while Windows animations are off | `pause-without-animations` |
 | Behaviour | Log frame statistics every 10 seconds | `debug-stats` |
-| Behaviour | Settings window: Same as Windows, Light, Dark | `settings-theme` (Windows only) |
+| Behaviour | Settings theme: Same as system, Light, Dark | `settings-theme` (Windows only) |
 
 - `enabled-on-monitors` takes `all`, `primary`, display numbers or a mix
   (`primary, 3`). Numbers are the n of Windows' `\\.\DISPLAYn` device names,

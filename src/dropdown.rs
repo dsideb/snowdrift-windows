@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-use crate::ui_draw::Palette;
+use crate::ui_draw::{Palette, Rgb};
 
 /// Item height and the list's top and bottom padding, 96-DPI px.
 const ITEM_H: i32 = 32;
@@ -294,9 +294,10 @@ unsafe fn draw(hwnd: HWND, hdc: HDC) {
                 top: pad + i as i32 * item_h,
                 bottom: pad + (i as i32 + 1) * item_h,
             };
-            let back = if i == p.chosen {
+            let chosen = i == p.chosen;
+            let back = if chosen {
                 if p.hot == Some(i) {
-                    c.list_selected.mix(c.text, 0.06)
+                    c.list_selected.mix(Rgb(0, 0, 0), 0.12)
                 } else {
                     c.list_selected
                 }
@@ -311,7 +312,12 @@ unsafe fn draw(hwnd: HWND, hdc: HDC) {
                 right: r.right - scale(8, p.dpi),
                 ..r
             };
-            crate::settings_window::draw_text(hdc, text, &tr, c.text, false);
+            let ink = if chosen {
+                Rgb(0xff, 0xff, 0xff)
+            } else {
+                c.text
+            };
+            crate::settings_window::draw_text(hdc, text, &tr, ink, false);
         }
         unsafe {
             SelectObject(hdc, old);

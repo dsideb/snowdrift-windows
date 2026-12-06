@@ -36,24 +36,6 @@ impl Rgb {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_accent_gives_the_sampled_selection() {
-        let s = list_selected(
-            Rgb(0xe0, 0xe6, 0xeb),
-            Rgb(0x00, 0x78, 0xd7),
-            Rgb(0xb4, 0xb4, 0xb4),
-        );
-        // Windows 10 Settings shows (169, 190, 207).
-        assert!((i32::from(s.0) - 169).abs() <= 3, "{s:?}");
-        assert!((i32::from(s.1) - 190).abs() <= 3, "{s:?}");
-        assert!((i32::from(s.2) - 207).abs() <= 4, "{s:?}");
-    }
-}
-
 /// The window's colours (Windows 10 light and dark app modes).
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -84,17 +66,12 @@ pub struct Palette {
     pub combo_pressed: Rgb,
     pub combo_border: Rgb,
     pub combo_border_hot: Rgb,
-    /// The open list: background, border, the chosen item and the item under the pointer.
+    /// The open list: background, border, the chosen item (the slider thumb's
+    /// accent, Nicolas 2026-12-06, with white text) and the item under the pointer.
     pub list: Rgb,
     pub list_border: Rgb,
     pub list_selected: Rgb,
     pub list_hover: Rgb,
-}
-
-/// The open list's chosen item: a soft, greyed tint of the accent (as in
-/// Windows 10 Settings, where it sits on acrylic).
-fn list_selected(list: Rgb, accent: Rgb, grey: Rgb) -> Rgb {
-    list.mix(accent, 0.3).mix(grey, 0.5)
 }
 
 impl Palette {
@@ -128,7 +105,7 @@ impl Palette {
                 combo_border_hot: Rgb(0xcc, 0xcc, 0xcc),
                 list: Rgb(0x2b, 0x2b, 0x2b),
                 list_border: Rgb(0x47, 0x47, 0x47),
-                list_selected: list_selected(Rgb(0x2b, 0x2b, 0x2b), accent, Rgb(0x50, 0x50, 0x50)),
+                list_selected: accent.mix(Rgb(0xff, 0xff, 0xff), 0.25),
                 list_hover: Rgb(0x41, 0x41, 0x41),
             }
         } else {
@@ -154,7 +131,7 @@ impl Palette {
                 // Sampled from Windows 10 Settings (Nicolas's GIF, 2026-12-06).
                 list: Rgb(0xe0, 0xe6, 0xeb),
                 list_border: Rgb(0xc8, 0xcc, 0xd0),
-                list_selected: list_selected(Rgb(0xe0, 0xe6, 0xeb), accent, Rgb(0xb4, 0xb4, 0xb4)),
+                list_selected: accent,
                 list_hover: Rgb(0xd2, 0xd2, 0xd2),
             }
         }
