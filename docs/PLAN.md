@@ -32,4 +32,6 @@ GPU does the drawing and the desktop stays usable underneath.
 - 4b snow on window tops, crumbling: [m4-window-piles.md](m4-window-piles.md).
 - 4c Santa, and snow behind windows (front and back layers):
   [m5-santa-layers.md](m5-santa-layers.md).
+- 4d settings window in tabs, light and dark, and the rest of the GNOME
+  settings: [m6-settings.md](m6-settings.md).
 - Still open: pile persistence, GPU power, screen-reader check.

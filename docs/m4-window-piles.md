@@ -48,7 +48,7 @@ Port of the lying part of snowdrift-gnome's window piles
   stacked right above the window it lies on, as GNOME stacks an actor above
   each window. Windows above it then hide it exactly, in the same
   composition, with no lag when another window is dragged over it. It is
-  owned by that window (0.8.2), so when the window comes to the front
+  owned by that window (0.9.1), so when the window comes to the front
   Windows raises the snow with it in the same frame (restacking it at the
   next snow frame showed the window bare for a couple of frames). An owner
   in another thread shares its input queue with the owned window's thread,

@@ -15,11 +15,14 @@ piles up along the bottom of each monitor, behind the taskbar, and the wind
 reshapes it and blows spindrift off it. Snow also settles on top of windows
 and crumbles off when they move, resize, minimise or close. The snow falls
 behind windows by default, or with its front layers in front of them, and
-Santa's sleigh crosses the screens every few minutes.
+Santa's sleigh crosses the screens every few minutes. The settings window
+has six tabs in the Windows 10 style, light or dark, with every setting of
+the GNOME extension.
 See [docs/PLAN.md](docs/PLAN.md), [docs/m1-snow.md](docs/m1-snow.md),
 [docs/m4-bottom-pile.md](docs/m4-bottom-pile.md),
-[docs/m4-window-piles.md](docs/m4-window-piles.md) and
-[docs/m5-santa-layers.md](docs/m5-santa-layers.md).
+[docs/m4-window-piles.md](docs/m4-window-piles.md),
+[docs/m5-santa-layers.md](docs/m5-santa-layers.md) and
+[docs/m6-settings.md](docs/m6-settings.md).
 
 ## Install
 
@@ -64,7 +67,8 @@ scripts\package.ps1   # release build + icon + installer in dist\ (needs Inno Se
 | `src/overlay.rs` | Per monitor: the topmost overlay and the desktop layer under the icons, click-through, each with its swap chain |
 | `src/app.rs` | Frame loop, shared wind and snow field, fullscreen pause, stats |
 | `src/tray.rs` | Tray icon and menu |
-| `src/settings_window.rs` | Settings window (Win32 controls), changes apply live |
+| `src/settings_window.rs` | Settings window (Win32 controls in tabs, custom drawn), changes apply live |
+| `src/ui_draw.rs` | Light and dark palettes, accent colour, GDI+ shapes for the settings window |
 | `src/store.rs` | Live settings, `settings.ini`, the start-with-Windows registry value |
 | `src/core/settings.rs`, `src/core/icon.rs` | Settings file format; the snowflake icon, drawn in code |
 | `assets/` | Santa's sprite sheet (from snowdrift-gnome), embedded in the exe |

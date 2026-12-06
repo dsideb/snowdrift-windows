@@ -20,13 +20,13 @@ use snowdrift::core::santa::{Area, Pose, SANTA_SHEET, Santa};
 use snowdrift::core::settings::{SantaMonitors, Settings};
 use snowdrift::core::snowfield::{Quality, SnowField, expected_flakes};
 use snowdrift::core::spans::Rect;
-use snowdrift::core::spindrift::{HAZE, MAX_INTENSITY, Spindrift};
+use snowdrift::core::spindrift::{MAX_INTENSITY, Spindrift};
 use snowdrift::core::wind::Wind;
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO,
-    MonitorFromWindow,
+    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
+    HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
@@ -35,7 +35,8 @@ use windows::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowRect, IsWindowVisible,
+    GetClassNameW, GetForegroundWindow, GetWindowRect, IsWindowVisible, MONITORINFOF_PRIMARY,
+    SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{BOOL, Result};
 
@@ -169,11 +170,16 @@ pub struct App {
     settings: Settings,
     render_scale: f32,
     empty: bool,
+    /// Frame stats on: `--stats`, or the debug-stats setting.
     stats_on: bool,
+    /// Started with `--stats` (always on, printed to the console).
+    stats_arg: bool,
     save: bool,
     /// When settings last changed and are not saved yet.
     unsaved_since: Option<Instant>,
     on_battery: bool,
+    /// Windows animations were off at the last pause check.
+    animations_off: bool,
     gpu: Gpu,
     overlays: Vec<Overlay>,
     stats: Vec<FrameStats>,
@@ -245,10 +251,12 @@ impl App {
             settings,
             render_scale: options.render_scale,
             empty: options.empty,
-            stats_on: options.stats,
+            stats_on: options.stats || settings.debug_stats,
+            stats_arg: options.stats,
             save: options.save,
             unsaved_since: None,
             on_battery: false,
+            animations_off: false,
             gpu,
             overlays: Vec::new(),
             stats: Vec::new(),
@@ -301,7 +309,33 @@ impl App {
         // Piles carry over to a monitor of the same width at the same place
         // in the list (a monitor change elsewhere, a GPU reset).
         let mut old_piles = std::mem::take(&mut self.piles);
-        for m in monitors() {
+        let all = monitors();
+        let chosen = self.settings.monitors;
+        let mut shown: Vec<Monitor> = Vec::new();
+        let mut rest: Vec<Monitor> = Vec::new();
+        for m in all {
+            if chosen.includes(m.number, m.primary) {
+                shown.push(m);
+            } else {
+                rest.push(m);
+            }
+        }
+        if shown.is_empty() {
+            // The chosen monitors are not connected: snow everywhere rather than nowhere.
+            crate::log(&format!(
+                "no connected monitor matches enabled-on-monitors = {}, using all",
+                chosen.to_text()
+            ));
+            shown = rest;
+        } else {
+            for m in &rest {
+                crate::log(&format!(
+                    "display {}: no snow (enabled-on-monitors)",
+                    m.number
+                ));
+            }
+        }
+        for m in shown {
             let r = m.rect;
             crate::log(&format!(
                 "monitor {}: {}x{} at {},{}, scale {:.2}, ~{:.0} flakes",
@@ -445,7 +479,7 @@ impl App {
         let logical = if p.bottom {
             p.params.max_depth.max(p.min_depth)
                 + 2.0
-                + f64::from(HAZE.height_max) * MAX_INTENSITY.sqrt()
+                + f64::from(p.haze.height_max.max(p.streams.height_max)) * MAX_INTENSITY.sqrt()
                 + 2.0
         } else {
             0.0
@@ -928,6 +962,8 @@ impl App {
             constants.pile_geom[1] = pile.top();
             constants.drift = self.drift.uniform();
             constants.haze_size = self.drift.haze_size();
+            constants.stream = self.settings.pile.streams.uniform();
+            constants.haze = self.settings.pile.haze.uniform();
             constants.pile_geom[2] = pile.blend_start();
         }
         // The overlay: the layers in front of windows and the falls. When the
@@ -1095,7 +1131,20 @@ impl App {
             self.masks = masks;
             self.update_pile_layers()?;
         }
-        if s.paused != old.paused || s.pause_on_battery != old.pause_on_battery {
+        if s.debug_stats != old.debug_stats {
+            crate::set_log_file(s.debug_stats);
+        }
+        let stats_on = self.stats_arg || s.debug_stats;
+        if s.monitors != old.monitors || stats_on != self.stats_on {
+            // The overlays take the monitor list and GPU timing when made.
+            self.stats_on = stats_on;
+            crate::log(&format!("snow on monitors: {}", s.monitors.to_text()));
+            self.rebuild(false)?;
+        }
+        if s.paused != old.paused
+            || s.pause_on_battery != old.pause_on_battery
+            || s.pause_without_animations != old.pause_without_animations
+        {
             self.update_pause();
         }
         if self.save {
@@ -1129,8 +1178,18 @@ impl App {
                 "on mains power"
             });
         }
+        let animations_off = animations_off();
+        if animations_off != self.animations_off {
+            self.animations_off = animations_off;
+            crate::log(if animations_off {
+                "Windows animations off"
+            } else {
+                "Windows animations on"
+            });
+        }
         let global = self.settings.paused
             || (self.settings.pause_on_battery && battery)
+            || (self.settings.pause_without_animations && animations_off)
             || unsafe {
                 matches!(
                     SHQueryUserNotificationState(),
@@ -1250,22 +1309,41 @@ fn neighbours(overlays: &[Overlay]) -> Vec<[Option<usize>; 2]> {
         .collect()
 }
 
-fn monitors() -> Vec<Monitor> {
+/// The connected monitors, in Windows' order.
+pub fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn collect(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
         unsafe {
             let list = &mut *(data.0 as *mut Vec<Monitor>);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(h, &mut info).as_bool() {
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(h, &mut info as *mut _ as *mut MONITORINFO).as_bool() {
                 let (mut dx, mut dy) = (96u32, 96u32);
                 let _ = GetDpiForMonitor(h, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+                let mut mode = DEVMODEW {
+                    dmSize: size_of::<DEVMODEW>() as u16,
+                    ..Default::default()
+                };
+                let hz = if EnumDisplaySettingsW(
+                    windows::core::PCWSTR(info.szDevice.as_ptr()),
+                    ENUM_CURRENT_SETTINGS,
+                    &mut mode,
+                )
+                .as_bool()
+                {
+                    mode.dmDisplayFrequency
+                } else {
+                    0
+                };
+                let m = &info.monitorInfo;
                 list.push(Monitor {
                     handle: h,
-                    rect: info.rcMonitor,
-                    work: info.rcWork,
+                    rect: m.rcMonitor,
+                    work: m.rcWork,
                     scale: dx as f32 / 96.0,
+                    number: display_number(&info.szDevice),
+                    primary: m.dwFlags & MONITORINFOF_PRIMARY != 0,
+                    // 0 and 1 mean "the hardware default".
+                    hz: if hz > 1 { hz } else { 0 },
                 });
             }
             BOOL(1)
@@ -1281,6 +1359,30 @@ fn monitors() -> Vec<Monitor> {
         );
     }
     list
+}
+
+/// The n of a `\\.\DISPLAYn` device name; 0 if it is not one.
+fn display_number(device: &[u16]) -> u32 {
+    let len = device.iter().position(|&c| c == 0).unwrap_or(device.len());
+    let name = String::from_utf16_lossy(&device[..len]);
+    name.strip_prefix("\\\\.\\DISPLAY")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// True while "Show animations in Windows" is off.
+fn animations_off() -> bool {
+    let mut on = windows::core::BOOL(1);
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut on as *mut _ as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+            && !on.as_bool()
+    }
 }
 
 /// The monitor that the foreground window fills completely, if any.
