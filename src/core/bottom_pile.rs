@@ -93,6 +93,12 @@ impl BottomPile {
         self.map.take_spill()
     }
 
+    /// Lets snow slide across the seam where `left`'s right end meets
+    /// `right`'s left end (Heightmap::join). Shows at their next step.
+    pub fn join(left: &mut BottomPile, right: &mut BottomPile) {
+        Heightmap::join(&mut left.map, &mut right.map);
+    }
+
     /// Snow blown in at the left (0) or right (1) end.
     pub fn receive(&mut self, side: usize, spill: Spill) {
         self.map.receive(side, spill);

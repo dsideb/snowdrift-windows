@@ -539,6 +539,26 @@ impl App {
         let t0 = Instant::now();
         let time = self.field.uniforms().time;
         let wind = self.wind.speed();
+        // Piles of running monitors that meet run on into each other: no
+        // hard drop at the seam (it shows from this step on).
+        for i in 0..self.piles.len() {
+            let Some(j) = self.neighbours[i][1] else {
+                continue;
+            };
+            if i == j || !self.overlays[i].visible || !self.overlays[j].visible {
+                continue;
+            }
+            let (left, right) = if i < j {
+                let (a, b) = self.piles.split_at_mut(j);
+                (&mut a[i], &mut b[0])
+            } else {
+                let (a, b) = self.piles.split_at_mut(i);
+                (&mut b[0], &mut a[j])
+            };
+            if let (Some(left), Some(right)) = (left, right) {
+                BottomPile::join(left, right);
+            }
+        }
         for (o, pile) in self.overlays.iter().zip(&mut self.piles) {
             if let Some(pile) = pile
                 && o.visible

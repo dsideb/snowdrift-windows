@@ -53,6 +53,9 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
   odd slant in the middle of the desk). Snow that was rolling along the
   surface lands on the neighbour's end; snow the wind had lifted stays in
   the air over the neighbour's pile, as if the two were one (0.9.5).
+  Before each step, the slope limit also acts across the seam of two
+  running monitors (`Heightmap::join`), so there is no hard drop there
+  (Nicolas 2026-12-06); a paused monitor's pile stays as it is.
 - **Natural drift shapes** (0.9.5, Nicolas 2026-12-06: the pile's ends made
   a flat shelf at the deepest-snow setting and a ruler-straight 27° slope).
   Snow blown against a screen edge now forms a drift that decays

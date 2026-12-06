@@ -98,6 +98,9 @@ const DRIFT_SMOOTH_MARGIN: usize = 4;
 /// Snow handed in from a neighbouring monitor thins out by a factor e every
 /// this many samples from the seam.
 const INBOUND_SPREAD: f64 = 5.0;
+/// Most rounds of Heightmap::join per call; each moves the seam to the slope
+/// limit and lets both piles relax behind it.
+const SEAM_ROUNDS: usize = 24;
 const DUNE_AMPLITUDE: f64 = 0.35;
 const JITTER: f64 = 0.6;
 const CAP_VARIATION: f64 = 0.3;
@@ -462,6 +465,32 @@ impl Heightmap {
         let max = max_depth as f32;
         for h in &mut self.heights {
             *h = (*h - melt).clamp(0.0, max);
+        }
+    }
+
+    /// Windows port (Nicolas, 2026-12-06: a hard drop where two monitors
+    /// meet): lets snow slide across the seam between `left`'s right end and
+    /// `right`'s left end, as if the two piles were one. The slope limit acts
+    /// across the seam like between any two samples, then inside each pile.
+    /// Mass is conserved (in px², the spacings may differ). Call after both
+    /// have stepped, only when both run.
+    pub fn join(left: &mut Heightmap, right: &mut Heightmap) {
+        let a = left.count() - 1;
+        let (sa, sb) = (left.spacing as f32, right.spacing as f32);
+        let share = left.slope[a - 1].min(right.slope[0]);
+        let limit = (MAX_SLOPE as f32) * (sa + sb) / 2.0 * share;
+        for _ in 0..SEAM_ROUNDS {
+            let d = left.heights[a] - right.heights[0];
+            if d.abs() <= limit * 1.01 {
+                break;
+            }
+            // Volume that leaves the pair exactly at the limit.
+            let excess = d - limit.copysign(d);
+            let volume = excess / (1.0 / sa + 1.0 / sb);
+            left.heights[a] -= volume / sa;
+            right.heights[0] += volume / sb;
+            left.relax();
+            right.relax();
         }
     }
 
@@ -893,5 +922,28 @@ mod tests {
             .filter(|w| (w[0] - w[1]) > 0.5 && ((w[0] - w[1]) - (w[1] - w[2])).abs() < 0.02)
             .count();
         assert!(straight <= 2, "{h:?}");
+    }
+
+    #[test]
+    fn joined_seams_have_no_hard_drop() {
+        let p = PileParams {
+            melt_rate: 0.0,
+            ..Default::default()
+        };
+        let mut a = map(1920.0, p, 14);
+        let mut b = Heightmap::new(1280.0, p, Rng::new(15), PILE_SAMPLES, Edges::Walls);
+        a.set_seams(false, true);
+        b.set_seams(true, false);
+        // A deep pile meets a bare one (as after a pause).
+        run(&mut a, 1200.0, 0.1, 0.0);
+        let before = a.total() + b.total();
+        assert!(a.heights()[PILE_SAMPLES - 1] > 20.0);
+        Heightmap::join(&mut a, &mut b);
+        let after = a.total() + b.total();
+        assert!((after - before).abs() < 1e-3 * before, "{before} {after}");
+        let drop = f64::from(a.heights()[PILE_SAMPLES - 1] - b.heights()[0]);
+        let spacing = (a.spacing + b.spacing) / 2.0;
+        assert!(drop <= MAX_SLOPE * spacing * 1.02, "{drop}");
+        assert!(b.heights()[0] > 0.0);
     }
 }
