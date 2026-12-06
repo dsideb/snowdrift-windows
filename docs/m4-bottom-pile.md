@@ -50,7 +50,16 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
 - **Seams**: where two monitors meet with the same bottom edge, the piles
   run on: snow the wind blows past the edge lands on the next monitor's pile
   instead of drifting up against the edge (the GNOME wall ramp looked like an
-  odd slant in the middle of the desk).
+  odd slant in the middle of the desk). Snow that was rolling along the
+  surface lands on the neighbour's end; snow the wind had lifted stays in
+  the air over the neighbour's pile, as if the two were one (0.9.4).
+- **Natural drift shapes** (0.9.4, Nicolas 2026-12-06: the pile's ends made
+  a flat shelf at the deepest-snow setting and a ruler-straight 27° slope).
+  Snow blown against a screen edge now forms a drift that decays
+  exponentially away from the edge, with a top that eases into the maximum
+  instead of being cut flat, and a light smoothing where it meets the pile.
+  Snow handed in from a neighbour thins out exponentially too. GNOME still
+  has the straight ramp.
 - **Floor** (`pile-min-depth`, Windows only): snow that is always there under
   the pile, so it can show above the taskbar from the start. The heightmap
   grows on top of it, up to the deepest-snow setting in all.

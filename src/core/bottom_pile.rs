@@ -5,7 +5,7 @@
 //! Window tops use the same, with fewer samples and open ends (ledges.rs).
 
 use super::heightmap::{
-    Edges, Heightmap, LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS, PileParams,
+    Edges, Heightmap, LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS, PileParams, Spill,
 };
 use super::rng::Rng;
 use super::snowfield::{TIME_PERIOD, wrap};
@@ -88,14 +88,14 @@ impl BottomPile {
         self.map.set_seams(left, right);
     }
 
-    /// Snow blown out past the left and right seams, px².
-    pub fn take_spill(&mut self) -> [f64; 2] {
+    /// Snow blown out past the left and right seams.
+    pub fn take_spill(&mut self) -> [Spill; 2] {
         self.map.take_spill()
     }
 
-    /// Snow blown in at the left (0) or right (1) end, px².
-    pub fn receive(&mut self, side: usize, volume: f64) {
-        self.map.receive(side, volume);
+    /// Snow blown in at the left (0) or right (1) end.
+    pub fn receive(&mut self, side: usize, spill: Spill) {
+        self.map.receive(side, spill);
     }
 
     /// Columns snow can land on (see Heightmap::set_mask).
