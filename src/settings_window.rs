@@ -9,7 +9,7 @@
 //! (src/ui_draw.rs) to look like Windows 10's own: pivot tabs, toggle
 //! switches, accent-coloured sliders. Sliders, number boxes and drop-down
 //! lists get their label as their accessible name (IAccPropServices).
-//! What Narrator says for sliders, tabs and drop-downs is set in uia.rs.
+//! What Narrator says for sliders, tabs, switches and drop-downs is set in uia.rs.
 //!
 //! Layout is in 96-DPI units, scaled to the window's monitor, and rebuilt when
 //! the window moves to a monitor with another scale, or the theme changes.
@@ -1621,6 +1621,7 @@ impl Builder {
             id,
             (MARGIN, self.y + 2, WIDTH - 2 * MARGIN, ROW - 4),
         );
+        uia::attach_switch(cb);
         unsafe {
             SendMessageW(cb, BM_SETCHECK, Some(WPARAM(on as usize)), None);
         }

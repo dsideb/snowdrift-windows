@@ -34,11 +34,15 @@ use windows::Win32::UI::Accessibility::{
     UiaHostProviderFromHwnd, UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent,
     UiaRaiseNotificationEvent, UiaReturnRawElementProvider, UiaRootObjectId,
 };
+use windows::Win32::UI::Accessibility::{
+    IToggleProvider, IToggleProvider_Impl, ToggleState, ToggleState_Off, ToggleState_On,
+    UIA_ButtonControlTypeId, UIA_LocalizedControlTypePropertyId, UIA_TogglePatternId,
+};
 use windows::Win32::UI::Controls::{TBM_GETPAGESIZE, TBM_SETPOS};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, EVENT_OBJECT_VALUECHANGE, GetDlgCtrlID, GetParent, OBJID_CLIENT, PostMessageW,
-    SendMessageW, WM_GETOBJECT, WM_HSCROLL, WM_NCDESTROY,
+    BM_CLICK, BM_GETCHECK, EVENT_OBJECT_VALUECHANGE, GetDlgCtrlID, GetParent, OBJID_CLIENT,
+    PostMessageW, SendMessageW, WM_GETOBJECT, WM_HSCROLL, WM_NCDESTROY,
 };
 use windows::core::{
     BOOL, BSTR, Error, IUnknown, IUnknownImpl, Interface, PCWSTR, Result, implement,
@@ -55,6 +59,8 @@ enum Kind {
     Slider(i32),
     /// A tab, by its index.
     Tab(usize),
+    /// An on/off switch (a check box underneath).
+    Switch,
 }
 
 thread_local! {
@@ -67,6 +73,12 @@ thread_local! {
 /// Gives a slider (trackbar) its own provider.
 pub(super) fn attach_slider(tb: HWND) {
     attach(tb);
+}
+
+/// Gives an on/off switch (check box) its own provider: it reads as
+/// Windows 10's "toggle switch, on/off", not "check box, checked".
+pub(super) fn attach_switch(button: HWND) {
+    attach(button);
 }
 
 /// Gives a tab (radio button) its own provider.
@@ -86,6 +98,8 @@ fn kind_of(hwnd: HWND) -> Option<Kind> {
         Some(Kind::Slider(id))
     } else if (ID_TAB0..ID_TAB0 + TABS.len() as i32).contains(&id) {
         Some(Kind::Tab((id - ID_TAB0) as usize))
+    } else if (200..300).contains(&id) {
+        Some(Kind::Switch)
     } else {
         None
     }
@@ -261,7 +275,8 @@ fn listening() -> bool {
     IRawElementProviderSimple,
     IValueProvider,
     IRangeValueProvider,
-    ISelectionItemProvider
+    ISelectionItemProvider,
+    IToggleProvider
 )]
 struct Element {
     /// The window, as a number (COM objects must be Send and Sync).
@@ -281,7 +296,7 @@ impl Element {
                 let pos = unsafe { SendMessageW(self.hwnd(), TBM_GETPOS, None, None).0 as i32 };
                 Ok((sl, pos))
             }
-            Kind::Tab(_) => Err(Error::empty()),
+            _ => Err(Error::empty()),
         }
     }
 
@@ -319,6 +334,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
         let wanted = match self.kind {
             Kind::Slider(_) => pattern == UIA_ValuePatternId || pattern == UIA_RangeValuePatternId,
             Kind::Tab(_) => pattern == UIA_SelectionItemPatternId,
+            Kind::Switch => pattern == UIA_TogglePatternId,
         };
         if !wanted {
             // None: the standard control's own provider answers.
@@ -329,6 +345,8 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
             me.cast::<IValueProvider>()?.cast()
         } else if pattern == UIA_RangeValuePatternId {
             me.cast::<IRangeValueProvider>()?.cast()
+        } else if pattern == UIA_TogglePatternId {
+            me.cast::<IToggleProvider>()?.cast()
         } else {
             me.cast::<ISelectionItemProvider>()?.cast()
         }
@@ -345,6 +363,13 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
             }
             Kind::Tab(i) if property == UIA_PositionInSetPropertyId => VARIANT::from(i as i32 + 1),
             Kind::Tab(_) if property == UIA_SizeOfSetPropertyId => VARIANT::from(TABS.len() as i32),
+            // As Windows 10's own toggle switches (XAML ToggleSwitch) read.
+            Kind::Switch if property == UIA_ControlTypePropertyId => {
+                VARIANT::from(UIA_ButtonControlTypeId.0)
+            }
+            Kind::Switch if property == UIA_LocalizedControlTypePropertyId => {
+                VARIANT::from(BSTR::from("toggle switch"))
+            }
             _ => VARIANT::default(),
         };
         Ok(v)
@@ -444,5 +469,20 @@ impl ISelectionItemProvider_Impl for Element_Impl {
 
     fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
         Err(Error::empty())
+    }
+}
+
+impl IToggleProvider_Impl for Element_Impl {
+    fn Toggle(&self) -> Result<()> {
+        unsafe {
+            // Posted: not inside UI Automation's call.
+            let _ = PostMessageW(Some(self.hwnd()), BM_CLICK, WPARAM(0), LPARAM(0));
+        }
+        Ok(())
+    }
+
+    fn ToggleState(&self) -> Result<ToggleState> {
+        let on = unsafe { SendMessageW(self.hwnd(), BM_GETCHECK, None, None).0 } != 0;
+        Ok(if on { ToggleState_On } else { ToggleState_Off })
     }
 }
