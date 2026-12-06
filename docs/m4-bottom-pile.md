@@ -52,8 +52,8 @@ part of `src/shaders/snow.frag.glsl` and `src/shell/monitor.ts`).
   instead of drifting up against the edge (the GNOME wall ramp looked like an
   odd slant in the middle of the desk). Snow that was rolling along the
   surface lands on the neighbour's end; snow the wind had lifted stays in
-  the air over the neighbour's pile, as if the two were one (0.9.4).
-- **Natural drift shapes** (0.9.4, Nicolas 2026-12-06: the pile's ends made
+  the air over the neighbour's pile, as if the two were one (0.9.5).
+- **Natural drift shapes** (0.9.5, Nicolas 2026-12-06: the pile's ends made
   a flat shelf at the deepest-snow setting and a ruler-straight 27° slope).
   Snow blown against a screen edge now forms a drift that decays
   exponentially away from the edge, with a top that eases into the maximum
