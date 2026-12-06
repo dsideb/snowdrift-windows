@@ -1362,20 +1362,6 @@ unsafe extern "system" fn combo_proc(
                     // U+E70D: ChevronDown.
                     draw_text(hdc, "\u{e70d}", &cr, color, true);
                     SelectObject(hdc, old);
-                    if GetFocus() == hwnd && !open {
-                        let mut fr = rc;
-                        let i = scale(4, dpi);
-                        fr.left += i;
-                        fr.top += i;
-                        fr.right -= i;
-                        fr.bottom -= i;
-                        SetTextColor(hdc, p.text.colorref());
-                        SetBkColor(
-                            hdc,
-                            (if open { p.combo_pressed } else { p.combo }).colorref(),
-                        );
-                        let _ = DrawFocusRect(hdc, &fr);
-                    }
                 }
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
