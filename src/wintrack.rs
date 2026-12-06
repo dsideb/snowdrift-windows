@@ -25,10 +25,14 @@ use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_REORDER, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
@@ -213,7 +217,12 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
                 size_of::<u32>() as u32,
             );
             if cloaked != 0 {
-                ctx.hidden.push(id);
+                // Another virtual desktop: keep its snow. Cloaked on this
+                // desktop (a Store app closed or minimised, which Windows
+                // often only cloaks): gone, its snow crumbles.
+                if on_other_desktop(hwnd) {
+                    ctx.hidden.push(id);
+                }
                 return;
             }
             let Some(r) = frame(hwnd) else { return };
@@ -318,11 +327,6 @@ fn is_shell(class: &str) -> bool {
 /// windows that Windows handles in its own way, where window snow can't be
 /// made to behave like it does on ordinary windows (Nicolas, 2026-12-06).
 ///
-/// - Store (UWP) apps, Settings among them: their frame is an
-///   ApplicationFrameWindow that hosts the app's CoreWindow from another
-///   process. Closing or minimising one often only cloaks it (it stays
-///   "visible", just not drawn), which reads like a move to another virtual
-///   desktop, so its snow sometimes crumbled and sometimes stayed.
 /// - Shell pop-ups that are CoreWindows of their own (Start, search, Action
 ///   Center, the volume and network flyouts) and the task view / Alt+Tab.
 /// - Windows of apps that run with more rights than snowdrift (elevated, as
@@ -333,8 +337,7 @@ fn is_shell(class: &str) -> bool {
 fn is_system_window(hwnd: HWND, class: &str, pid: u32) -> bool {
     if matches!(
         class,
-        "ApplicationFrameWindow"
-            | "Windows.UI.Core.CoreWindow"
+        "Windows.UI.Core.CoreWindow"
             | "MultitaskingViewFrame"
             | "XamlExplorerHostIslandWindow"
             | "ForegroundStaging"
@@ -411,4 +414,32 @@ fn integrity(process: HANDLE) -> Option<u32> {
         }
         Some(*GetSidSubAuthority(sid, u32::from(n - 1)))
     }
+}
+
+thread_local! {
+    /// Made on first use, on the thread that scans (the snow thread).
+    static DESKTOPS: Option<IVirtualDesktopManager> = unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL).ok()
+    };
+}
+
+/// For a cloaked window: true when it sits on another virtual desktop (its
+/// snow is kept for when you switch back), false when it is on this one or
+/// on none (closed or minimised Store apps, which Windows often only cloaks).
+/// Without the virtual desktop service, every cloaked window counts as on
+/// another desktop, as before 0.9.7.
+fn on_other_desktop(hwnd: HWND) -> bool {
+    DESKTOPS.with(|m| {
+        let Some(m) = m else { return true };
+        unsafe {
+            if m.IsWindowOnCurrentVirtualDesktop(hwnd)
+                .is_ok_and(|on| on.as_bool())
+            {
+                return false;
+            }
+            m.GetWindowDesktopId(hwnd)
+                .is_ok_and(|id| id != windows::core::GUID::zeroed())
+        }
+    })
 }

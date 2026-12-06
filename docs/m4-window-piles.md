@@ -67,16 +67,18 @@ Port of the lying part of snowdrift-gnome's window piles
   off) at once, not at the next frame.
 - **System windows hold no snow** (0.9.7, Nicolas 2026-12-06: their snow
   crumbled only sometimes; better none than a flaky one). They still hide
-  the snow behind them. `wintrack::is_system_window`: Store (UWP) apps,
-  Settings among them (class `ApplicationFrameWindow`; closing or
-  minimising one often only cloaks it, which looked like a move to another
-  virtual desktop, so the snow stayed); shell pop-ups that are a
+  the snow behind them. `wintrack::is_system_window`: shell pop-ups that are a
   `Windows.UI.Core.CoreWindow` of their own (Start, search, Action Center,
   flyouts) and the task view / Alt+Tab frames; and windows of processes
   with a higher integrity level than snowdrift's (elevated apps such as
   Task Manager, Registry Editor, admin consoles) or whose level can't be
   read (protected processes), since Windows won't let a snow window be
   owned by or stacked under them. The rights check runs once per window.
+- **Cloaked windows** (0.9.7): a cloaked window keeps its snow only when it
+  is on another virtual desktop (`IVirtualDesktopManager`). Cloaked on the
+  current desktop or on none counts as gone, and its snow crumbles: closing
+  or minimising a Store app (Settings, Calculator) often only cloaks it, so
+  up to 0.9.6 its snow crumbled only sometimes.
 - **Overhang** (Windows only): the snow hangs over the window's top edge by
   up to 4 px (at most a third of the snow above) and past its left and right
   ends by up to 4 px (at most half the snow's height there), shaded
