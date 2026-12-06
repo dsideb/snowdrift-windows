@@ -731,6 +731,17 @@ fn monitor_choices(current: Monitors) -> Vec<(String, Monitors)> {
     list
 }
 
+/// A drop-down's label, as its accessible name.
+fn combo_label(id: i32) -> &'static str {
+    TABS.iter()
+        .flat_map(|t| t.rows)
+        .find_map(|r| match r {
+            Row::Combo(i, label) if *i == id => Some(*label),
+            _ => None,
+        })
+        .unwrap_or("")
+}
+
 fn combo_items(id: i32, s: &Settings) -> Vec<String> {
     let owned = |items: &[&str]| items.iter().map(|t| t.to_string()).collect();
     match id {
@@ -2175,6 +2186,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     (300..400, CBN_SELCHANGE) => {
                         let i = SendMessageW(ctrl, CB_GETCURSEL, None, None).0;
                         if i >= 0 {
+                            uia::combo_value_changed(ctrl);
                             let theme = store::current().ui_theme;
                             combo_set(id, i as usize);
                             sync_enabled(hwnd, &store::current());

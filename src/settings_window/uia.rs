@@ -1,19 +1,22 @@
-//! What Narrator (UI Automation) says for the sliders, the tabs and the
+//! What Narrator (UI Automation) says for the sliders, tabs, switches and
 //! drop-down lists.
 //!
 //! The standard controls' own UI Automation support says the wrong thing
-//! here: a trackbar reads its raw position as a percentage, and the tabs
-//! (radio buttons) read as "radio button, not selected". Dynamic annotation
-//! (IAccPropServices) cannot fix that, as UI Automation ignores annotated
-//! values and patterns. So each slider and tab answers WM_GETOBJECT with a
-//! small provider of its own that overrides only what is wrong (control type,
-//! value, selection); everything else (name, focus, position on screen) still
-//! comes from the window and the standard control.
+//! here: a trackbar reads its raw position as a percentage, tabs (radio
+//! buttons) read as "radio button, not selected", switches as check boxes,
+//! and a drop-down reads as collapsed while our own list (dropdown.rs) is
+//! open. Dynamic annotation (IAccPropServices) cannot fix that, as UI
+//! Automation ignores annotated values and patterns. So each of these
+//! answers WM_GETOBJECT with a provider of its own.
 //!
-//! Drop-down lists keep the standard combo box's support. Our own open list
-//! (dropdown.rs) is not a real list, so its items are announced with UI
-//! Automation notifications, and a value chosen there is announced as the
-//! combo box's value change.
+//! Such a provider replaces the standard control's support: only the
+//! window's own (name from its text or annotation, focus, position on
+//! screen) is still added. So each provider gives its control type, value
+//! or state, and raises the change events the control used to raise.
+//! Drop-downs also give their name (their text is their value).
+//!
+//! Our open list is not a real list, so the item moved to in it is
+//! announced with UI Automation notifications.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -29,29 +32,30 @@ use windows::Win32::UI::Accessibility::{
     IRangeValueProvider, IRangeValueProvider_Impl, IRawElementProviderSimple,
     IRawElementProviderSimple_Impl, ISelectionItemProvider, ISelectionItemProvider_Impl,
     IValueProvider, IValueProvider_Impl, NotificationKind_ActionCompleted,
-    NotificationProcessing_MostRecent, NotifyWinEvent, ProviderOptions,
-    ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading, UIA_ControlTypePropertyId,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId, UIA_RangeValuePatternId,
-    UIA_RangeValueValuePropertyId, UIA_SelectionItem_ElementSelectedEventId,
-    UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_SizeOfSetPropertyId,
-    UIA_SliderControlTypeId, UIA_TabItemControlTypeId, UIA_ValuePatternId,
-    UIA_ValueValuePropertyId, UiaClientsAreListening, UiaDisconnectProvider,
-    UiaHostProviderFromHwnd, UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent,
-    UiaRaiseNotificationEvent, UiaReturnRawElementProvider, UiaRootObjectId,
+    NotificationProcessing_MostRecent, ProviderOptions, ProviderOptions_ServerSideProvider,
+    ProviderOptions_UseComThreading, UIA_ControlTypePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UIA_PositionInSetPropertyId, UIA_RangeValuePatternId, UIA_RangeValueValuePropertyId,
+    UIA_SelectionItem_ElementSelectedEventId, UIA_SelectionItemIsSelectedPropertyId,
+    UIA_SelectionItemPatternId, UIA_SizeOfSetPropertyId, UIA_SliderControlTypeId,
+    UIA_TabItemControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId, UiaClientsAreListening,
+    UiaDisconnectProvider, UiaHostProviderFromHwnd, UiaRaiseAutomationEvent,
+    UiaRaiseAutomationPropertyChangedEvent, UiaRaiseNotificationEvent, UiaReturnRawElementProvider,
+    UiaRootObjectId,
 };
 use windows::Win32::UI::Accessibility::{
     IToggleProvider, IToggleProvider_Impl, ToggleState, ToggleState_Off, ToggleState_On,
     UIA_ButtonControlTypeId, UIA_LocalizedControlTypePropertyId, UIA_TogglePatternId,
     UIA_ToggleToggleStatePropertyId,
 };
+use windows::Win32::UI::Accessibility::{UIA_ComboBoxControlTypeId, UIA_NamePropertyId};
 use windows::Win32::UI::Controls::{TBM_GETPAGESIZE, TBM_SETPOS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F4};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, BM_GETCHECK, EVENT_OBJECT_VALUECHANGE, GetDlgCtrlID, GetParent, OBJID_CLIENT,
-    PostMessageW, SendMessageW, WM_GETOBJECT, WM_HSCROLL, WM_NCDESTROY,
+    BM_CLICK, BM_GETCHECK, GetDlgCtrlID, GetParent, PostMessageW, SendMessageW, WM_GETOBJECT,
+    WM_HSCROLL, WM_NCDESTROY,
 };
+use windows::Win32::UI::WindowsAndMessaging::{CB_GETCURSEL, WM_KEYDOWN};
 use windows::core::{
     BOOL, BSTR, Error, IUnknown, IUnknownImpl, Interface, PCWSTR, Result, implement,
 };
@@ -93,6 +97,9 @@ pub(super) fn attach_switch(button: HWND) {
 
 /// Gives a drop-down (combo box) its own provider: it reads as expanded
 /// while our own list (dropdown.rs) is open, which the combo box can't know.
+/// A provider of our own replaces the standard combo box's whole UI
+/// Automation support (not just the parts we override, as it does for the
+/// other controls), so this one gives the name, value and type too.
 pub(super) fn attach_combo(combo: HWND) {
     attach(combo);
 }
@@ -306,11 +313,24 @@ pub(super) fn tab_changed(parent: HWND, old: usize, new: usize) {
     }
 }
 
-/// A drop-down's value was chosen in our open list (which sets it with
-/// CB_SETCURSEL, which raises no event): the combo box's value changed.
-pub(crate) fn combo_value_changed(combo: HWND) {
+fn combo_value(combo: HWND) -> String {
+    let sel = unsafe { SendMessageW(combo, CB_GETCURSEL, None, None).0 };
+    super::combo_text(combo, sel)
+}
+
+/// A drop-down's value changed (from its list, or Up/Down on the field).
+pub(super) fn combo_value_changed(combo: HWND) {
+    let Some(p) = provider(combo) else { return };
+    if !listening() {
+        return;
+    }
     unsafe {
-        NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, combo, OBJID_CLIENT.0, 0);
+        let _ = UiaRaiseAutomationPropertyChangedEvent(
+            &p,
+            UIA_ValueValuePropertyId,
+            &VARIANT::default(),
+            &VARIANT::from(BSTR::from(combo_value(combo))),
+        );
     }
 }
 
@@ -321,7 +341,7 @@ pub(crate) fn announce(combo: HWND, text: &str) {
         return;
     }
     unsafe {
-        if let Ok(p) = UiaHostProviderFromHwnd(combo) {
+        if let Some(p) = provider(combo).or_else(|| UiaHostProviderFromHwnd(combo).ok()) {
             let _ = UiaRaiseNotificationEvent(
                 &p,
                 NotificationKind_ActionCompleted,
@@ -399,6 +419,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
 
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
         let wanted = match self.kind {
+            Kind::Combo if pattern == UIA_ValuePatternId => true,
             Kind::Slider(_) => pattern == UIA_ValuePatternId || pattern == UIA_RangeValuePatternId,
             Kind::Tab(_) => pattern == UIA_SelectionItemPatternId,
             Kind::Switch => pattern == UIA_TogglePatternId,
@@ -440,6 +461,13 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
             Kind::Switch if property == UIA_LocalizedControlTypePropertyId => {
                 VARIANT::from(BSTR::from("toggle switch"))
             }
+            Kind::Combo if property == UIA_ControlTypePropertyId => {
+                VARIANT::from(UIA_ComboBoxControlTypeId.0)
+            }
+            Kind::Combo if property == UIA_NamePropertyId => {
+                let id = unsafe { GetDlgCtrlID(self.hwnd()) };
+                VARIANT::from(BSTR::from(super::combo_label(id)))
+            }
             _ => VARIANT::default(),
         };
         Ok(v)
@@ -462,12 +490,16 @@ impl IValueProvider_Impl for Element_Impl {
     }
 
     fn Value(&self) -> Result<BSTR> {
+        if let Kind::Combo = self.kind {
+            return Ok(BSTR::from(combo_value(self.hwnd())));
+        }
         let (sl, pos) = self.slider()?;
         Ok(BSTR::from(spoken_value(sl, pos)))
     }
 
     fn IsReadOnly(&self) -> Result<BOOL> {
-        Ok(false.into())
+        // A drop-down's value is chosen from its list, not typed.
+        Ok(matches!(self.kind, Kind::Combo).into())
     }
 }
 

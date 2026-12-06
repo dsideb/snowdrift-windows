@@ -198,7 +198,6 @@ pub fn close(pick: bool) {
                     Some(LPARAM(p.combo.0 as isize)),
                 );
             }
-            crate::settings_window::uia::combo_value_changed(p.combo);
         }
         let _ = InvalidateRect(Some(p.combo), None, false);
     }
