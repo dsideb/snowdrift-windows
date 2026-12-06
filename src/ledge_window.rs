@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::sync::Once;
 
 use snowdrift::core::spans::Rect;
-use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Buffer, ID3D11RenderTargetView, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionTarget, IDCompositionVisual};
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -36,12 +36,13 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE, GetMessageW,
-    GetWindow, GetWindowLongW, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, LWA_ALPHA,
-    MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetWindowPos, ShowWindowAsync, WM_CLOSE, WM_DESTROY,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindow, GetWindowLongW, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindowAsync,
+    WM_CLOSE, WM_DESTROY, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Error, HRESULT, Result, w};
 
@@ -63,7 +64,13 @@ pub struct LedgeWindow {
     /// The ledge data version it last drew, whether it was mid-blend, and when (s).
     pub drawn: Option<(u64, bool, f64)>,
     owner: HWND,
+    /// Windows it may not be stacked right below (elevated apps' windows):
+    /// skipped when looking for the window above its owner.
+    denied: Vec<HWND>,
 }
+
+/// At most this many windows in `denied`.
+const MAX_DENIED: usize = 32;
 
 /// A ledge window and its owner, for moving it the moment the owner moves
 /// (owner_moved), between frames.
@@ -184,6 +191,7 @@ impl LedgeWindow {
                 placed: false,
                 drawn: None,
                 owner,
+                denied: Vec::new(),
             };
             w.make_view(gpu)?;
             Ok(w)
@@ -244,7 +252,7 @@ impl LedgeWindow {
             self.drawn = None;
         }
         unsafe {
-            let prev = GetWindow(owner, GW_HWNDPREV).unwrap_or_default();
+            let prev = self.window_above(owner);
             let above = prev == self.hwnd;
             if above && self.placed && rect == self.rect {
                 return Ok(());
@@ -262,40 +270,70 @@ impl LedgeWindow {
                     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
                 );
             }
-            // Right above the owner: below the window that is above it. When
-            // that one is in the topmost band and the owner is not, the owner
-            // is the top of its band: so is the snow. Owned, it then stays
-            // there (below the owner's own pop-ups and dialogs) as Windows
-            // raises the owner; this only puts it back after a change.
-            let (after, flags) = if above {
-                (None, SWP_NOZORDER)
-            } else if prev.is_invalid() {
-                (
-                    Some(if owner_topmost {
-                        HWND_TOPMOST
-                    } else {
-                        HWND_TOP
-                    }),
-                    Default::default(),
-                )
-            } else if topmost(prev) && !owner_topmost {
-                (Some(HWND_TOP), Default::default())
+            let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
+            let (x, y, w, h) = (rect.x, rect.y, rect.width.max(1), rect.height.max(1));
+            if above {
+                SetWindowPos(self.hwnd, None, x, y, w, h, flags | SWP_NOZORDER)?;
             } else {
-                (Some(prev), Default::default())
-            };
-            SetWindowPos(
-                self.hwnd,
-                after,
-                rect.x,
-                rect.y,
-                rect.width.max(1),
-                rect.height.max(1),
-                flags | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
-            )?;
+                // Right above the owner: below the window that is above it.
+                // When that one is in the topmost band and the owner is not,
+                // the owner is the top of its band: so is the snow. Owned, it
+                // then stays there (below the owner's own pop-ups and
+                // dialogs) as Windows raises the owner; this only puts it
+                // back after a change. Windows refuses to stack it below a
+                // window of an elevated app (Task Manager's own windows
+                // around it): then it goes below the next one up.
+                let mut c = prev;
+                loop {
+                    let after = if c.is_invalid() {
+                        if owner_topmost {
+                            HWND_TOPMOST
+                        } else {
+                            HWND_TOP
+                        }
+                    } else if topmost(c) && !owner_topmost {
+                        HWND_TOP
+                    } else {
+                        c
+                    };
+                    match SetWindowPos(self.hwnd, Some(after), x, y, w, h, flags) {
+                        Ok(()) => break,
+                        Err(e)
+                            if e.code() == E_ACCESSDENIED
+                                && after == c
+                                && self.denied.len() < MAX_DENIED =>
+                        {
+                            crate::log(&format!(
+                                "window snow: may not go below window {:#x}, trying the next one up",
+                                c.0 as usize
+                            ));
+                            self.denied.push(c);
+                            c = self.window_above(c);
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
         }
         self.rect = rect;
         self.placed = true;
         Ok(())
+    }
+
+    /// The first window above `h` that shows and that this window may be
+    /// stacked below (or this window itself); invalid at the top.
+    fn window_above(&self, h: HWND) -> HWND {
+        let mut w = h;
+        for _ in 0..4096 {
+            w = unsafe { GetWindow(w, GW_HWNDPREV) }.unwrap_or_default();
+            if w.is_invalid() || w == self.hwnd {
+                return w;
+            }
+            if unsafe { IsWindowVisible(w) }.as_bool() && !self.denied.contains(&w) {
+                return w;
+            }
+        }
+        HWND::default()
     }
 
     pub fn draw(&mut self, gpu: &Gpu, constants: &LedgeWindowConstants) -> Result<()> {
