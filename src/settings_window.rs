@@ -24,11 +24,12 @@ use snowdrift::core::settings::{
 use snowdrift::core::snowfield::{MAX_LAYERS, Quality, SnowParams};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontIndirectW, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW, EndPaint,
-    FillRect, GetDC, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
-    PAINTSTRUCT, RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow, ReleaseDC,
-    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
+    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect, GetDC,
+    GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT,
+    RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY, ScreenToClient,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -1311,12 +1312,16 @@ unsafe extern "system" fn combo_proc(
         match msg {
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
-                let hdc = BeginPaint(hwnd, &mut ps);
+                let screen = BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                // Drawn off screen, then copied in one go: no flash of the face colour.
+                let hdc = CreateCompatibleDC(Some(screen));
+                let bitmap = CreateCompatibleBitmap(screen, rc.right, rc.bottom);
+                let old_bitmap = SelectObject(hdc, HGDIOBJ(bitmap.0));
                 if let Some((p, dpi, font, glyph)) =
                     with_state(|st| (st.palette, st.dpi, st.font, st.glyph_font))
                 {
-                    let mut rc = RECT::default();
-                    let _ = GetClientRect(hwnd, &mut rc);
                     let on = IsWindowEnabled(hwnd).as_bool();
                     let open = crate::dropdown::open_for() == Some(hwnd)
                         || SendMessageW(hwnd, CB_GETDROPPEDSTATE, None, None).0 != 0;
@@ -1363,6 +1368,10 @@ unsafe extern "system" fn combo_proc(
                     draw_text(hdc, "\u{e70d}", &cr, color, true);
                     SelectObject(hdc, old);
                 }
+                let _ = BitBlt(screen, 0, 0, rc.right, rc.bottom, Some(hdc), 0, 0, SRCCOPY);
+                SelectObject(hdc, old_bitmap);
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                let _ = DeleteDC(hdc);
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
@@ -1397,14 +1406,17 @@ unsafe extern "system" fn combo_proc(
                     let _ = TrackMouseEvent(&mut t);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
-                DefSubclassProc(hwnd, msg, wparam, lparam)
+                // Not passed on: the themed combo box's own hover tracking
+                // repaints its native look (and fades it) straight onto the
+                // screen when the pointer leaves, which flickered.
+                LRESULT(0)
             }
             WM_MOUSELEAVE => {
                 if HOT_COMBO.get() == hwnd.0 as isize {
                     HOT_COMBO.set(0);
                 }
                 let _ = InvalidateRect(Some(hwnd), None, false);
-                DefSubclassProc(hwnd, msg, wparam, lparam)
+                LRESULT(0)
             }
             // The combo box draws its field (and a dotted focus box) straight
             // onto the screen on these, outside WM_PAINT: paint over it at once.
