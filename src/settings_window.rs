@@ -9,9 +9,12 @@
 //! (src/ui_draw.rs) to look like Windows 10's own: pivot tabs, toggle
 //! switches, accent-coloured sliders. Sliders, number boxes and drop-down
 //! lists get their label as their accessible name (IAccPropServices).
+//! What Narrator says for sliders, tabs, switches and drop-downs is set in uia.rs.
 //!
 //! Layout is in 96-DPI units, scaled to the window's monitor, and rebuilt when
 //! the window moves to a monitor with another scale, or the theme changes.
+
+pub(crate) mod uia;
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -186,7 +189,7 @@ impl Slider {
         if self.unit.is_empty() {
             self.label.to_string()
         } else {
-            format!("{} in {}", self.label, self.unit)
+            format!("{} in {}", self.label, uia::unit_words(self.unit))
         }
     }
 }
@@ -728,6 +731,17 @@ fn monitor_choices(current: Monitors) -> Vec<(String, Monitors)> {
     list
 }
 
+/// A drop-down's label, as its accessible name.
+fn combo_label(id: i32) -> &'static str {
+    TABS.iter()
+        .flat_map(|t| t.rows)
+        .find_map(|r| match r {
+            Row::Combo(i, label) if *i == id => Some(*label),
+            _ => None,
+        })
+        .unwrap_or("")
+}
+
 fn combo_items(id: i32, s: &Settings) -> Vec<String> {
     let owned = |items: &[&str]| items.iter().map(|t| t.to_string()).collect();
     match id {
@@ -1115,6 +1129,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 ID_TAB0 + i as i32,
                 (x, TABS_Y, w, TAB_H),
             );
+            uia::attach_tab(tb);
             SendMessageW(
                 tb,
                 WM_SETFONT,
@@ -1379,8 +1394,10 @@ unsafe extern "system" fn combo_proc(
             // Our own list instead of the native one (see dropdown.rs).
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 if IsWindowEnabled(hwnd).as_bool() {
-                    let _ = SetFocus(Some(hwnd));
+                    // Open first: Narrator, reading the drop-down as it takes
+                    // the focus, then says "expanded", not "collapsed".
                     open_list(hwnd, true);
+                    let _ = SetFocus(Some(hwnd));
                 }
                 LRESULT(0)
             }
@@ -1542,6 +1559,7 @@ impl Builder {
             (x, self.y + 2, TRACK_W, ROW - 4),
         );
         self.names.set(tb, sl.label);
+        uia::attach_slider(tb);
         let value = (sl.get)(s);
         unsafe {
             SendMessageW(
@@ -1616,6 +1634,7 @@ impl Builder {
             id,
             (MARGIN, self.y + 2, WIDTH - 2 * MARGIN, ROW - 4),
         );
+        uia::attach_switch(cb);
         unsafe {
             SendMessageW(cb, BM_SETCHECK, Some(WPARAM(on as usize)), None);
         }
@@ -1636,6 +1655,7 @@ impl Builder {
             (x, self.y + 1, WIDTH - MARGIN - x, 300),
         );
         self.names.set(cb, label);
+        uia::attach_combo(cb);
         unsafe {
             // The closed list is painted by combo_proc; the open list's items by WM_DRAWITEM.
             let _ = SetWindowSubclass(cb, Some(combo_proc), 1, 0);
@@ -1692,7 +1712,7 @@ fn item(hwnd: HWND, id: i32) -> HWND {
 /// Shows tab `i` and hides the others' controls.
 fn show_tab(hwnd: HWND, i: usize) {
     let i = i.min(TABS.len() - 1);
-    TAB.set(i);
+    let before = TAB.replace(i);
     with_state(|st| unsafe {
         for &(h, tab) in &st.children {
             if let Some(t) = tab {
@@ -1724,6 +1744,7 @@ fn show_tab(hwnd: HWND, i: usize) {
         }
         let _ = InvalidateRect(Some(hwnd), None, true);
     }
+    uia::tab_changed(hwnd, before, i);
 }
 
 /// Puts every control back in line with the settings (after a reset, a typed
@@ -1734,8 +1755,10 @@ fn refresh(hwnd: HWND) {
         for sl in sliders() {
             let v = (sl.get)(&s);
             let tb = item(hwnd, sl.id);
-            if SendMessageW(tb, TBM_GETPOS, None, None).0 as i32 != v {
+            let old = SendMessageW(tb, TBM_GETPOS, None, None).0 as i32;
+            if old != v {
                 SendMessageW(tb, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(v as isize)));
+                uia::slider_changed(tb, old, v);
                 // No erase: the trackbar paints its own background, and an
                 // erase fills it with the class's grey first (a flash).
                 let _ = InvalidateRect(Some(tb), None, false);
@@ -2134,7 +2157,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let id = GetDlgCtrlID(tb);
                 if let Some(sl) = slider(id) {
                     let v = SendMessageW(tb, TBM_GETPOS, None, None).0 as i32;
+                    let old = (sl.get)(&store::current());
                     store::update(|s| (sl.set)(s, v));
+                    // What the setting took (it may clamp), as Narrator should say it.
+                    uia::slider_changed(tb, old, (sl.get)(&store::current()));
                     // The trackbar repaints only the thumb's old and new places;
                     // the accent fill between needs the whole track (big steps).
                     // No erase, or the grey class background flashes.
@@ -2154,11 +2180,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     (200..300, BN_CLICKED) => {
                         toggle_set(id, checked(ctrl));
+                        uia::switch_changed(ctrl, checked(ctrl));
                         sync_enabled(hwnd, &store::current());
                     }
                     (300..400, CBN_SELCHANGE) => {
                         let i = SendMessageW(ctrl, CB_GETCURSEL, None, None).0;
                         if i >= 0 {
+                            uia::combo_value_changed(ctrl);
                             let theme = store::current().ui_theme;
                             combo_set(id, i as usize);
                             sync_enabled(hwnd, &store::current());
