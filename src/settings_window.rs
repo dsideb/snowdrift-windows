@@ -1673,9 +1673,13 @@ impl Builder {
     }
 }
 
+/// Selects `index`, only when it changes: CB_SETCURSEL repaints the combo
+/// every time, which flickered it on each step of a slider drag.
 fn set_combo(cb: HWND, index: usize) {
     unsafe {
-        SendMessageW(cb, CB_SETCURSEL, Some(WPARAM(index)), None);
+        if SendMessageW(cb, CB_GETCURSEL, None, None).0 != index as isize {
+            SendMessageW(cb, CB_SETCURSEL, Some(WPARAM(index)), None);
+        }
     }
 }
 
@@ -1732,7 +1736,9 @@ fn refresh(hwnd: HWND) {
             let tb = item(hwnd, sl.id);
             if SendMessageW(tb, TBM_GETPOS, None, None).0 as i32 != v {
                 SendMessageW(tb, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(v as isize)));
-                let _ = InvalidateRect(Some(tb), None, true);
+                // No erase: the trackbar paints its own background, and an
+                // erase fills it with the class's grey first (a flash).
+                let _ = InvalidateRect(Some(tb), None, false);
             }
             set_text_if_changed(item(hwnd, EDIT + sl.id), &sl.show(v));
         }
@@ -2131,7 +2137,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     store::update(|s| (sl.set)(s, v));
                     // The trackbar repaints only the thumb's old and new places;
                     // the accent fill between needs the whole track (big steps).
-                    let _ = InvalidateRect(Some(tb), None, true);
+                    // No erase, or the grey class background flashes.
+                    let _ = InvalidateRect(Some(tb), None, false);
                     // Also moves a min/max partner, and greys rows out (spindrift 0).
                     refresh(hwnd);
                 }
