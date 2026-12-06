@@ -9,9 +9,12 @@
 //! (src/ui_draw.rs) to look like Windows 10's own: pivot tabs, toggle
 //! switches, accent-coloured sliders. Sliders, number boxes and drop-down
 //! lists get their label as their accessible name (IAccPropServices).
+//! What Narrator says for sliders, tabs and drop-downs is set in uia.rs.
 //!
 //! Layout is in 96-DPI units, scaled to the window's monitor, and rebuilt when
 //! the window moves to a monitor with another scale, or the theme changes.
+
+pub(crate) mod uia;
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -186,7 +189,7 @@ impl Slider {
         if self.unit.is_empty() {
             self.label.to_string()
         } else {
-            format!("{} in {}", self.label, self.unit)
+            format!("{} in {}", self.label, uia::unit_words(self.unit))
         }
     }
 }
@@ -1115,6 +1118,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 ID_TAB0 + i as i32,
                 (x, TABS_Y, w, TAB_H),
             );
+            uia::attach_tab(tb);
             SendMessageW(
                 tb,
                 WM_SETFONT,
@@ -1542,6 +1546,7 @@ impl Builder {
             (x, self.y + 2, TRACK_W, ROW - 4),
         );
         self.names.set(tb, sl.label);
+        uia::attach_slider(tb);
         let value = (sl.get)(s);
         unsafe {
             SendMessageW(
@@ -1692,7 +1697,7 @@ fn item(hwnd: HWND, id: i32) -> HWND {
 /// Shows tab `i` and hides the others' controls.
 fn show_tab(hwnd: HWND, i: usize) {
     let i = i.min(TABS.len() - 1);
-    TAB.set(i);
+    let before = TAB.replace(i);
     with_state(|st| unsafe {
         for &(h, tab) in &st.children {
             if let Some(t) = tab {
@@ -1724,6 +1729,7 @@ fn show_tab(hwnd: HWND, i: usize) {
         }
         let _ = InvalidateRect(Some(hwnd), None, true);
     }
+    uia::tab_changed(hwnd, before, i);
 }
 
 /// Puts every control back in line with the settings (after a reset, a typed
@@ -1734,8 +1740,10 @@ fn refresh(hwnd: HWND) {
         for sl in sliders() {
             let v = (sl.get)(&s);
             let tb = item(hwnd, sl.id);
-            if SendMessageW(tb, TBM_GETPOS, None, None).0 as i32 != v {
+            let old = SendMessageW(tb, TBM_GETPOS, None, None).0 as i32;
+            if old != v {
                 SendMessageW(tb, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(v as isize)));
+                uia::slider_changed(tb, old, v);
                 // No erase: the trackbar paints its own background, and an
                 // erase fills it with the class's grey first (a flash).
                 let _ = InvalidateRect(Some(tb), None, false);
@@ -2134,7 +2142,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let id = GetDlgCtrlID(tb);
                 if let Some(sl) = slider(id) {
                     let v = SendMessageW(tb, TBM_GETPOS, None, None).0 as i32;
+                    let old = (sl.get)(&store::current());
                     store::update(|s| (sl.set)(s, v));
+                    // What the setting took (it may clamp), as Narrator should say it.
+                    uia::slider_changed(tb, old, (sl.get)(&store::current()));
                     // The trackbar repaints only the thumb's old and new places;
                     // the accent fill between needs the whole track (big steps).
                     // No erase, or the grey class background flashes.

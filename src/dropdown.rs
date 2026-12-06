@@ -169,6 +169,7 @@ pub fn open(combo: HWND, palette: Palette, dpi: u32, font: HFONT, by_press: bool
         }
         SetCapture(hwnd);
     }
+    announce_hot();
 }
 
 /// Closes the list; `pick`: choose the hot item first.
@@ -196,6 +197,7 @@ pub fn close(pick: bool) {
                     Some(LPARAM(p.combo.0 as isize)),
                 );
             }
+            crate::settings_window::uia::combo_value_changed(p.combo);
         }
         let _ = InvalidateRect(Some(p.combo), None, false);
     }
@@ -248,6 +250,23 @@ fn move_hot(key: u16) {
         unsafe {
             let _ = InvalidateRect(Some(h), None, false);
         }
+        announce_hot();
+    }
+}
+
+/// Narrator: the item moved to in the open list, as "Fast, 2 of 3".
+fn announce_hot() {
+    let said = POPUP.with(|p| {
+        let p = p.borrow();
+        let p = p.as_ref()?;
+        let i = p.hot?;
+        Some((
+            p.combo,
+            format!("{}, {} of {}", p.items[i], i + 1, p.items.len()),
+        ))
+    });
+    if let Some((combo, text)) = said {
+        crate::settings_window::uia::announce(combo, &text);
     }
 }
 

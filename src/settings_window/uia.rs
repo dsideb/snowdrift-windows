@@ -1,0 +1,448 @@
+//! What Narrator (UI Automation) says for the sliders, the tabs and the
+//! drop-down lists.
+//!
+//! The standard controls' own UI Automation support says the wrong thing
+//! here: a trackbar reads its raw position as a percentage, and the tabs
+//! (radio buttons) read as "radio button, not selected". Dynamic annotation
+//! (IAccPropServices) cannot fix that, as UI Automation ignores annotated
+//! values and patterns. So each slider and tab answers WM_GETOBJECT with a
+//! small provider of its own that overrides only what is wrong (control type,
+//! value, selection); everything else (name, focus, position on screen) still
+//! comes from the window and the standard control.
+//!
+//! Drop-down lists keep the standard combo box's support. Our own open list
+//! (dropdown.rs) is not a real list, so its items are announced with UI
+//! Automation notifications, and a value chosen there is announced as the
+//! combo box's value change.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{
+    IRangeValueProvider, IRangeValueProvider_Impl, IRawElementProviderSimple,
+    IRawElementProviderSimple_Impl, ISelectionItemProvider, ISelectionItemProvider_Impl,
+    IValueProvider, IValueProvider_Impl, NotificationKind_ActionCompleted,
+    NotificationProcessing_MostRecent, NotifyWinEvent, ProviderOptions,
+    ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading, UIA_ControlTypePropertyId,
+    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId, UIA_RangeValuePatternId,
+    UIA_RangeValueValuePropertyId, UIA_SelectionItem_ElementSelectedEventId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_SizeOfSetPropertyId,
+    UIA_SliderControlTypeId, UIA_TabItemControlTypeId, UIA_ValuePatternId,
+    UIA_ValueValuePropertyId, UiaClientsAreListening, UiaDisconnectProvider,
+    UiaHostProviderFromHwnd, UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent,
+    UiaRaiseNotificationEvent, UiaReturnRawElementProvider, UiaRootObjectId,
+};
+use windows::Win32::UI::Controls::{TBM_GETPAGESIZE, TBM_SETPOS};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BM_CLICK, EVENT_OBJECT_VALUECHANGE, GetDlgCtrlID, GetParent, OBJID_CLIENT, PostMessageW,
+    SendMessageW, WM_GETOBJECT, WM_HSCROLL, WM_NCDESTROY,
+};
+use windows::core::{
+    BOOL, BSTR, Error, IUnknown, IUnknownImpl, Interface, PCWSTR, Result, implement,
+};
+
+use super::{ID_TAB0, Slider, TAB, TABS, TBM_GETPOS, slider};
+
+/// The subclass id of `proc_` (the combo boxes use 1).
+const SUBCLASS: usize = 0x5541;
+
+#[derive(Clone, Copy)]
+enum Kind {
+    /// A slider, by its id (the trackbar's control id).
+    Slider(i32),
+    /// A tab, by its index.
+    Tab(usize),
+}
+
+thread_local! {
+    /// The providers handed out, by window: kept to raise events on, and to
+    /// disconnect when the window goes.
+    static PROVIDERS: RefCell<HashMap<isize, IRawElementProviderSimple>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Gives a slider (trackbar) its own provider.
+pub(super) fn attach_slider(tb: HWND) {
+    attach(tb);
+}
+
+/// Gives a tab (radio button) its own provider.
+pub(super) fn attach_tab(button: HWND) {
+    attach(button);
+}
+
+fn attach(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(proc_), SUBCLASS, 0);
+    }
+}
+
+fn kind_of(hwnd: HWND) -> Option<Kind> {
+    let id = unsafe { GetDlgCtrlID(hwnd) };
+    if slider(id).is_some() {
+        Some(Kind::Slider(id))
+    } else if (ID_TAB0..ID_TAB0 + TABS.len() as i32).contains(&id) {
+        Some(Kind::Tab((id - ID_TAB0) as usize))
+    } else {
+        None
+    }
+}
+
+fn provider(hwnd: HWND) -> Option<IRawElementProviderSimple> {
+    PROVIDERS.with(|p| p.borrow().get(&(hwnd.0 as isize)).cloned())
+}
+
+unsafe extern "system" fn proc_(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_GETOBJECT if lparam.0 as i32 == UiaRootObjectId => {
+                let p = provider(hwnd).or_else(|| {
+                    let kind = kind_of(hwnd)?;
+                    let p: IRawElementProviderSimple = Element {
+                        window: hwnd.0 as isize,
+                        kind,
+                    }
+                    .into();
+                    PROVIDERS.with(|m| m.borrow_mut().insert(hwnd.0 as isize, p.clone()));
+                    Some(p)
+                });
+                match p {
+                    Some(p) => UiaReturnRawElementProvider(hwnd, wparam, lparam, &p),
+                    None => DefSubclassProc(hwnd, msg, wparam, lparam),
+                }
+            }
+            WM_NCDESTROY => {
+                if let Some(p) = PROVIDERS.with(|m| m.borrow_mut().remove(&(hwnd.0 as isize))) {
+                    // Tells UI Automation the window's provider is gone.
+                    UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None);
+                    let _ = UiaDisconnectProvider(&p);
+                }
+                let _ = RemoveWindowSubclass(hwnd, Some(proc_), SUBCLASS);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// How Narrator says a unit; `one`: after the number 1.
+fn spoken_unit(unit: &str, one: bool) -> &str {
+    match (unit, one) {
+        ("%", _) => "percent",
+        ("×", _) => "times",
+        ("px", false) => "pixels",
+        ("px", true) => "pixel",
+        ("px/s", false) => "pixels per second",
+        ("px/s", true) => "pixel per second",
+        ("px/min", false) => "pixels per minute",
+        ("px/min", true) => "pixel per minute",
+        ("s", false) => "seconds",
+        ("s", true) => "second",
+        ("min", false) => "minutes",
+        ("min", true) => "minute",
+        (u, _) => u,
+    }
+}
+
+/// A slider's value as its number box shows it, with its unit in words:
+/// "80 percent", "2.5 seconds".
+pub(super) fn spoken_value(sl: &Slider, pos: i32) -> String {
+    let n = sl.show(pos);
+    if sl.unit.is_empty() {
+        n
+    } else {
+        let unit = spoken_unit(sl.unit, n == "1");
+        format!("{n} {unit}")
+    }
+}
+
+/// The unit in words, for the number box's name: "Wind strength in percent".
+pub(super) fn unit_words(unit: &str) -> &str {
+    spoken_unit(unit, false)
+}
+
+/// The slider moved (by any means): Narrator reads its new value.
+pub(super) fn slider_changed(tb: HWND, old: i32, new: i32) {
+    let Some(p) = provider(tb) else { return };
+    let Some(sl) = slider(unsafe { GetDlgCtrlID(tb) }) else {
+        return;
+    };
+    if old == new || !listening() {
+        return;
+    }
+    unsafe {
+        let _ = UiaRaiseAutomationPropertyChangedEvent(
+            &p,
+            UIA_ValueValuePropertyId,
+            &VARIANT::from(BSTR::from(spoken_value(sl, old))),
+            &VARIANT::from(BSTR::from(spoken_value(sl, new))),
+        );
+        let _ = UiaRaiseAutomationPropertyChangedEvent(
+            &p,
+            UIA_RangeValueValuePropertyId,
+            &VARIANT::from(f64::from(old) * sl.step),
+            &VARIANT::from(f64::from(new) * sl.step),
+        );
+    }
+}
+
+/// The tab shown changed from `old` to `new`.
+pub(super) fn tab_changed(parent: HWND, old: usize, new: usize) {
+    if old == new || !listening() {
+        return;
+    }
+    let button = |i: usize| super::item(parent, ID_TAB0 + i as i32);
+    unsafe {
+        if let Some(p) = provider(button(old)) {
+            let _ = UiaRaiseAutomationPropertyChangedEvent(
+                &p,
+                UIA_SelectionItemIsSelectedPropertyId,
+                &VARIANT::from(true),
+                &VARIANT::from(false),
+            );
+        }
+        // A tab chosen with the mouse or arrows has the focus and already
+        // reads as selected (see IsSelected): saying it again is noise.
+        let focused = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == button(new);
+        if !focused && let Some(p) = provider(button(new)) {
+            let _ = UiaRaiseAutomationPropertyChangedEvent(
+                &p,
+                UIA_SelectionItemIsSelectedPropertyId,
+                &VARIANT::from(false),
+                &VARIANT::from(true),
+            );
+            let _ = UiaRaiseAutomationEvent(&p, UIA_SelectionItem_ElementSelectedEventId);
+        }
+    }
+}
+
+/// A drop-down's value was chosen in our open list (which sets it with
+/// CB_SETCURSEL, which raises no event): the combo box's value changed.
+pub(crate) fn combo_value_changed(combo: HWND) {
+    unsafe {
+        NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, combo, OBJID_CLIENT.0, 0);
+    }
+}
+
+/// Says `text` for `combo` (an item moved to in its open list), replacing
+/// anything still being said about the list.
+pub(crate) fn announce(combo: HWND, text: &str) {
+    if !listening() {
+        return;
+    }
+    unsafe {
+        if let Ok(p) = UiaHostProviderFromHwnd(combo) {
+            let _ = UiaRaiseNotificationEvent(
+                &p,
+                NotificationKind_ActionCompleted,
+                NotificationProcessing_MostRecent,
+                &BSTR::from(text),
+                &BSTR::from("SnowdriftDropDownItem"),
+            );
+        }
+    }
+}
+
+fn listening() -> bool {
+    unsafe { UiaClientsAreListening().as_bool() }
+}
+
+#[implement(
+    IRawElementProviderSimple,
+    IValueProvider,
+    IRangeValueProvider,
+    ISelectionItemProvider
+)]
+struct Element {
+    /// The window, as a number (COM objects must be Send and Sync).
+    window: isize,
+    kind: Kind,
+}
+
+impl Element {
+    fn hwnd(&self) -> HWND {
+        HWND(self.window as *mut _)
+    }
+
+    fn slider(&self) -> Result<(&'static Slider, i32)> {
+        match self.kind {
+            Kind::Slider(id) => {
+                let sl = slider(id).ok_or_else(Error::empty)?;
+                let pos = unsafe { SendMessageW(self.hwnd(), TBM_GETPOS, None, None).0 as i32 };
+                Ok((sl, pos))
+            }
+            Kind::Tab(_) => Err(Error::empty()),
+        }
+    }
+
+    /// Moves the slider to `pos` as the user would: the window applies it.
+    fn move_to(&self, sl: &Slider, pos: i32) {
+        let pos = pos.clamp(sl.min, sl.max);
+        unsafe {
+            SendMessageW(
+                self.hwnd(),
+                TBM_SETPOS,
+                Some(WPARAM(1)),
+                Some(LPARAM(pos as isize)),
+            );
+            if let Ok(parent) = GetParent(self.hwnd()) {
+                // TB_THUMBPOSITION (4) | position.
+                SendMessageW(
+                    parent,
+                    WM_HSCROLL,
+                    Some(WPARAM(4 | ((pos as u16 as usize) << 16))),
+                    Some(LPARAM(self.hwnd().0 as isize)),
+                );
+            }
+        }
+    }
+}
+
+impl IRawElementProviderSimple_Impl for Element_Impl {
+    fn ProviderOptions(&self) -> Result<ProviderOptions> {
+        Ok(ProviderOptions(
+            ProviderOptions_ServerSideProvider.0 | ProviderOptions_UseComThreading.0,
+        ))
+    }
+
+    fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+        let wanted = match self.kind {
+            Kind::Slider(_) => pattern == UIA_ValuePatternId || pattern == UIA_RangeValuePatternId,
+            Kind::Tab(_) => pattern == UIA_SelectionItemPatternId,
+        };
+        if !wanted {
+            // None: the standard control's own provider answers.
+            return Err(Error::empty());
+        }
+        let me: IRawElementProviderSimple = self.to_interface();
+        if pattern == UIA_ValuePatternId {
+            me.cast::<IValueProvider>()?.cast()
+        } else if pattern == UIA_RangeValuePatternId {
+            me.cast::<IRangeValueProvider>()?.cast()
+        } else {
+            me.cast::<ISelectionItemProvider>()?.cast()
+        }
+    }
+
+    fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        // An empty VARIANT: the standard control's own provider answers.
+        let v = match self.kind {
+            Kind::Slider(_) if property == UIA_ControlTypePropertyId => {
+                VARIANT::from(UIA_SliderControlTypeId.0)
+            }
+            Kind::Tab(_) if property == UIA_ControlTypePropertyId => {
+                VARIANT::from(UIA_TabItemControlTypeId.0)
+            }
+            Kind::Tab(i) if property == UIA_PositionInSetPropertyId => VARIANT::from(i as i32 + 1),
+            Kind::Tab(_) if property == UIA_SizeOfSetPropertyId => VARIANT::from(TABS.len() as i32),
+            _ => VARIANT::default(),
+        };
+        Ok(v)
+    }
+
+    fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+        unsafe { UiaHostProviderFromHwnd(self.hwnd()) }
+    }
+}
+
+impl IValueProvider_Impl for Element_Impl {
+    fn SetValue(&self, val: &PCWSTR) -> Result<()> {
+        let (sl, _) = self.slider()?;
+        let text = unsafe { val.to_string() }.unwrap_or_default();
+        let pos = sl
+            .parse(&text)
+            .ok_or_else(|| Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
+        self.move_to(sl, pos);
+        Ok(())
+    }
+
+    fn Value(&self) -> Result<BSTR> {
+        let (sl, pos) = self.slider()?;
+        Ok(BSTR::from(spoken_value(sl, pos)))
+    }
+
+    fn IsReadOnly(&self) -> Result<BOOL> {
+        Ok(false.into())
+    }
+}
+
+impl IRangeValueProvider_Impl for Element_Impl {
+    fn SetValue(&self, val: f64) -> Result<()> {
+        let (sl, _) = self.slider()?;
+        self.move_to(sl, (val / sl.step).round() as i32);
+        Ok(())
+    }
+
+    fn Value(&self) -> Result<f64> {
+        let (sl, pos) = self.slider()?;
+        Ok(f64::from(pos) * sl.step)
+    }
+
+    fn IsReadOnly(&self) -> Result<BOOL> {
+        Ok(false.into())
+    }
+
+    fn Maximum(&self) -> Result<f64> {
+        let (sl, _) = self.slider()?;
+        Ok(f64::from(sl.max) * sl.step)
+    }
+
+    fn Minimum(&self) -> Result<f64> {
+        let (sl, _) = self.slider()?;
+        Ok(f64::from(sl.min) * sl.step)
+    }
+
+    fn LargeChange(&self) -> Result<f64> {
+        let (sl, _) = self.slider()?;
+        let page = unsafe { SendMessageW(self.hwnd(), TBM_GETPAGESIZE, None, None).0 };
+        Ok(page as f64 * sl.step)
+    }
+
+    fn SmallChange(&self) -> Result<f64> {
+        let (sl, _) = self.slider()?;
+        Ok(sl.step)
+    }
+}
+
+impl ISelectionItemProvider_Impl for Element_Impl {
+    fn Select(&self) -> Result<()> {
+        unsafe {
+            // Posted: not inside UI Automation's call.
+            let _ = PostMessageW(Some(self.hwnd()), BM_CLICK, WPARAM(0), LPARAM(0));
+        }
+        Ok(())
+    }
+
+    fn AddToSelection(&self) -> Result<()> {
+        self.Select()
+    }
+
+    fn RemoveFromSelection(&self) -> Result<()> {
+        Err(Error::from(windows::Win32::Foundation::E_FAIL))
+    }
+
+    fn IsSelected(&self) -> Result<BOOL> {
+        let Kind::Tab(i) = self.kind else {
+            return Err(Error::empty());
+        };
+        // A tab takes the focus as it is pressed but is shown only when the
+        // press ends: a focused tab is the one being chosen.
+        let focused =
+            unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == self.hwnd();
+        Ok((TAB.get() == i || focused).into())
+    }
+
+    fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
+        Err(Error::empty())
+    }
+}
