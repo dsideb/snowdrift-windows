@@ -49,7 +49,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, TME_LEAVE,
-    TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
+    TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DOWN, VK_F4, VK_NEXT, VK_PRIOR, VK_SHIFT,
+    VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -63,11 +64,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CXICON, SM_CXSMICON, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
     WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DRAWITEM,
     WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENABLE, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_MEASUREITEM, WM_MOUSEMOVE, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETFOCUS, WM_SETFONT,
-    WM_SETICON, WM_SETTINGCHANGE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY,
+    WM_NOTIFY, WM_PAINT, WM_QUERYUISTATE, WM_SETFOCUS, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE,
+    WM_SYSKEYDOWN, WM_UPDATEUISTATE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
     WS_EX_CONTROLPARENT, WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
     WS_VSCROLL,
 };
@@ -954,7 +956,23 @@ pub fn dialog_message(msg: &MSG) -> bool {
     if hwnd.is_invalid() {
         return false;
     }
+    if crate::dropdown::key(msg) {
+        return true;
+    }
     unsafe {
+        // F4, Alt+Down or Alt+Up on a drop-down opens our list, not the native one.
+        if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
+            let k = msg.wParam.0 as u16;
+            let id = GetDlgCtrlID(msg.hwnd);
+            let alt = msg.message == WM_SYSKEYDOWN;
+            if (300..400).contains(&id)
+                && IsChild(hwnd, msg.hwnd).as_bool()
+                && ((k == VK_F4.0 && !alt) || (alt && (k == VK_DOWN.0 || k == VK_UP.0)))
+            {
+                open_list(msg.hwnd, false);
+                return true;
+            }
+        }
         if msg.message == WM_KEYDOWN
             && (msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd).as_bool())
             && GetKeyState(i32::from(VK_CONTROL.0)) < 0
@@ -1196,6 +1214,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
 
 /// Destroys the controls and GDI objects of the current layout.
 unsafe fn teardown() {
+    crate::dropdown::close(false);
     if let Some(st) = STATE.with(|st| st.borrow_mut().take()) {
         unsafe {
             for (c, _) in st.children {
@@ -1237,7 +1256,7 @@ thread_local! {
     static HOT_COMBO: Cell<isize> = const { Cell::new(0) };
 }
 
-fn combo_text(cb: HWND, index: isize) -> String {
+pub(crate) fn combo_text(cb: HWND, index: isize) -> String {
     if index < 0 {
         return String::new();
     }
@@ -1280,11 +1299,17 @@ unsafe extern "system" fn combo_proc(
                     let mut rc = RECT::default();
                     let _ = GetClientRect(hwnd, &mut rc);
                     let on = IsWindowEnabled(hwnd).as_bool();
-                    let open = SendMessageW(hwnd, CB_GETDROPPEDSTATE, None, None).0 != 0;
+                    let open = crate::dropdown::open_for() == Some(hwnd)
+                        || SendMessageW(hwnd, CB_GETDROPPEDSTATE, None, None).0 != 0;
+                    // Keyboard focus only (not after a click), as Windows does.
+                    let cues = SendMessageW(hwnd, WM_QUERYUISTATE, None, None).0 & 1 == 0;
+                    let focus = cues && GetFocus() == hwnd && !open;
                     let hot = HOT_COMBO.get() == hwnd.0 as isize;
                     fill(hdc, &rc, if open { p.combo_pressed } else { p.combo });
                     let edge = if !on {
                         p.disabled
+                    } else if focus {
+                        p.text
                     } else if hot || open {
                         p.combo_border_hot
                     } else {
@@ -1305,7 +1330,7 @@ unsafe extern "system" fn combo_proc(
                     let sel = SendMessageW(hwnd, CB_GETCURSEL, None, None).0;
                     let old = SelectObject(hdc, HGDIOBJ(font.0));
                     let tr = RECT {
-                        left: rc.left + scale(10, dpi),
+                        left: rc.left + scale(12, dpi),
                         right: rc.right - scale(34, dpi),
                         ..rc
                     };
@@ -1338,6 +1363,19 @@ unsafe extern "system" fn combo_proc(
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            // Our own list instead of the native one (see dropdown.rs).
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                if IsWindowEnabled(hwnd).as_bool() {
+                    let _ = SetFocus(Some(hwnd));
+                    open_list(hwnd, true);
+                }
+                LRESULT(0)
+            }
+            WM_UPDATEUISTATE => {
+                let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                r
+            }
             WM_MOUSEMOVE => {
                 if HOT_COMBO.get() != hwnd.0 as isize {
                     HOT_COMBO.set(hwnd.0 as isize);
@@ -1373,6 +1411,13 @@ unsafe extern "system" fn combo_proc(
             }
             _ => DefSubclassProc(hwnd, msg, wparam, lparam),
         }
+    }
+}
+
+/// Opens a drop-down's list (dropdown.rs) with the window's colours and font.
+fn open_list(combo: HWND, by_press: bool) {
+    if let Some((p, dpi, font)) = with_state(|st| (st.palette, st.dpi, st.font)) {
+        crate::dropdown::open(combo, p, dpi, font, by_press);
     }
 }
 
@@ -1658,6 +1703,7 @@ fn refresh(hwnd: HWND) {
             let tb = item(hwnd, sl.id);
             if SendMessageW(tb, TBM_GETPOS, None, None).0 as i32 != v {
                 SendMessageW(tb, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(v as isize)));
+                let _ = InvalidateRect(Some(tb), None, true);
             }
             set_text_if_changed(item(hwnd, EDIT + sl.id), &sl.show(v));
         }
@@ -1749,7 +1795,7 @@ fn commit_edit(hwnd: HWND, slider_id: i32) {
     refresh(hwnd);
 }
 
-fn fill(hdc: HDC, r: &RECT, color: Rgb) {
+pub(crate) fn fill(hdc: HDC, r: &RECT, color: Rgb) {
     unsafe {
         let b = CreateSolidBrush(color.colorref());
         FillRect(hdc, r, b);
@@ -1757,7 +1803,7 @@ fn fill(hdc: HDC, r: &RECT, color: Rgb) {
     }
 }
 
-fn draw_text(hdc: HDC, text: &str, r: &RECT, color: Rgb, centre: bool) {
+pub(crate) fn draw_text(hdc: HDC, text: &str, r: &RECT, color: Rgb, centre: bool) {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     let mut r = *r;
     unsafe {
@@ -2049,6 +2095,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Some(sl) = slider(id) {
                     let v = SendMessageW(tb, TBM_GETPOS, None, None).0 as i32;
                     store::update(|s| (sl.set)(s, v));
+                    // The trackbar repaints only the thumb's old and new places;
+                    // the accent fill between needs the whole track (big steps).
+                    let _ = InvalidateRect(Some(tb), None, true);
                     // Also moves a min/max partner, and greys rows out (spindrift 0).
                     refresh(hwnd);
                 }
@@ -2124,6 +2173,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     _ => {}
                 }
                 LRESULT(0)
+            }
+            WM_ACTIVATE | WM_MOVE => {
+                // Deactivated (wparam low word 0) or moved: the open list goes.
+                if msg == WM_MOVE || wparam.0 & 0xffff == 0 {
+                    crate::dropdown::close(false);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_MEASUREITEM => {
                 let m = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);

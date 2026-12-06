@@ -10,6 +10,8 @@ mod app;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod dropdown;
+#[cfg(windows)]
 mod gpu;
 #[cfg(windows)]
 mod ledge_window;

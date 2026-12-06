@@ -22,8 +22,13 @@ screen-reader behaviour:
 | Toggle switch | Check box |
 | Accent slider (thin track, 8 × 24 thumb: accent at rest, black/white hovered, grey dragged) | Trackbar, `TBS_FIXEDLENGTH` |
 | Number box with unit | Borderless edit; the window paints its 1 px frame (accent when focused) |
-| Drop-down list (white field, grey 2 px border, darker hovered, grey while open; open list grey with the item in light accent) | Owner-draw combo box (`CBS_OWNERDRAWFIXED`, `CBS_HASSTRINGS`), closed field painted by a subclass |
+| Drop-down list (white field, grey 2 px border, darker hovered, grey while open) | Owner-draw combo box (`CBS_OWNERDRAWFIXED`, `CBS_HASSTRINGS`), closed field painted by a subclass |
+| Its open list: laid over the field with the chosen item on it, fades in, 32 px items, chosen item accent-tinted, hovered item grey, drop shadow | Our own popup (`src/dropdown.rs`), opened by a click, F4 or Alt+Down instead of the native list; never takes the focus, captures the mouse, gets the keys from the message loop |
 | Grey button | Push button |
+
+Focus rectangles show only after keyboard use (Windows' keyboard cues), not
+after a click. Colours of the open list were sampled from Windows 10 Settings
+(Nicolas's GIF of the taskbar page, 2026-12-06).
 
 Shapes are drawn anti-aliased with GDI+ (`src/ui_draw.rs`); text with GDI.
 Number boxes apply on Enter or when the focus leaves them (not while typing,
