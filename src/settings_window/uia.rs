@@ -37,6 +37,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Accessibility::{
     IToggleProvider, IToggleProvider_Impl, ToggleState, ToggleState_Off, ToggleState_On,
     UIA_ButtonControlTypeId, UIA_LocalizedControlTypePropertyId, UIA_TogglePatternId,
+    UIA_ToggleToggleStatePropertyId,
 };
 use windows::Win32::UI::Controls::{TBM_GETPAGESIZE, TBM_SETPOS};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -206,6 +207,31 @@ pub(super) fn slider_changed(tb: HWND, old: i32, new: i32) {
             UIA_RangeValueValuePropertyId,
             &VARIANT::from(f64::from(old) * sl.step),
             &VARIANT::from(f64::from(new) * sl.step),
+        );
+    }
+}
+
+/// A switch was flipped (clicked, Space, or Toggle from UI Automation): its
+/// own provider replaces the check box's, so the check box's state events
+/// no longer reach Narrator, and the change is raised here.
+pub(super) fn switch_changed(button: HWND, on: bool) {
+    let Some(p) = provider(button) else { return };
+    if !listening() {
+        return;
+    }
+    let state = |on: bool| {
+        VARIANT::from(if on {
+            ToggleState_On.0
+        } else {
+            ToggleState_Off.0
+        })
+    };
+    unsafe {
+        let _ = UiaRaiseAutomationPropertyChangedEvent(
+            &p,
+            UIA_ToggleToggleStatePropertyId,
+            &state(!on),
+            &state(on),
         );
     }
 }

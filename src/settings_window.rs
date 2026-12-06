@@ -2166,6 +2166,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     (200..300, BN_CLICKED) => {
                         toggle_set(id, checked(ctrl));
+                        uia::switch_changed(ctrl, checked(ctrl));
                         sync_enabled(hwnd, &store::current());
                     }
                     (300..400, CBN_SELCHANGE) => {
