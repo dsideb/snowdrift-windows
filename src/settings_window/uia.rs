@@ -55,7 +55,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, BM_GETCHECK, GetDlgCtrlID, GetParent, PostMessageW, SendMessageW, WM_GETOBJECT,
     WM_HSCROLL, WM_NCDESTROY,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CB_GETCURSEL, WM_KEYDOWN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, WM_COMMAND, WM_KEYDOWN,
+};
 use windows::core::{
     BOOL, BSTR, Error, IUnknown, IUnknownImpl, Interface, PCWSTR, Result, implement,
 };
@@ -387,6 +389,30 @@ impl Element {
         }
     }
 
+    /// Chooses the drop-down's item `text` as the user would.
+    fn choose(&self, text: &str) -> Result<()> {
+        let combo = self.hwnd();
+        let n = unsafe { SendMessageW(combo, CB_GETCOUNT, None, None).0 };
+        let i = (0..n)
+            .find(|&i| super::combo_text(combo, i).eq_ignore_ascii_case(text.trim()))
+            .ok_or_else(|| Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
+        unsafe {
+            if SendMessageW(combo, CB_GETCURSEL, None, None).0 != i {
+                SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(i as usize)), None);
+                let id = GetDlgCtrlID(combo) as usize & 0xffff;
+                if let Ok(parent) = GetParent(combo) {
+                    let _ = PostMessageW(
+                        Some(parent),
+                        WM_COMMAND,
+                        WPARAM(id | ((CBN_SELCHANGE as usize) << 16)),
+                        LPARAM(combo.0 as isize),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Moves the slider to `pos` as the user would: the window applies it.
     fn move_to(&self, sl: &Slider, pos: i32) {
         let pos = pos.clamp(sl.min, sl.max);
@@ -480,8 +506,11 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
 
 impl IValueProvider_Impl for Element_Impl {
     fn SetValue(&self, val: &PCWSTR) -> Result<()> {
-        let (sl, _) = self.slider()?;
         let text = unsafe { val.to_string() }.unwrap_or_default();
+        if let Kind::Combo = self.kind {
+            return self.choose(&text);
+        }
+        let (sl, _) = self.slider()?;
         let pos = sl
             .parse(&text)
             .ok_or_else(|| Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
@@ -498,8 +527,8 @@ impl IValueProvider_Impl for Element_Impl {
     }
 
     fn IsReadOnly(&self) -> Result<BOOL> {
-        // A drop-down's value is chosen from its list, not typed.
-        Ok(matches!(self.kind, Kind::Combo).into())
+        // Not for a drop-down either: Narrator would say "read-only".
+        Ok(false.into())
     }
 }
 
