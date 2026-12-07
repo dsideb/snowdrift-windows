@@ -79,6 +79,13 @@ Port of the lying part of snowdrift-gnome's window piles
   current desktop or on none counts as gone, and its snow crumbles: closing
   or minimising a Store app (Settings, Calculator) often only cloaks it, so
   up to 0.9.6 its snow crumbled only sometimes.
+- **Virtual desktops** (0.9.7): a window on another desktop keeps its snow
+  window, not just its snow. Windows cloaks an owned window with its owner
+  and slides it with it in the desktop switch animation, so the snow leaves
+  and comes back with its window (up to 0.9.6 the snow window was closed at
+  the switch and made again on return: the window slid in bare and its snow
+  showed a few frames later). If Windows hasn't cloaked it 0.5 s after its
+  window, it is hidden instead. Unowned ones still close.
 - **Overhang** (Windows only): the snow hangs over the window's top edge by
   up to 4 px (at most a third of the snow above) and past its left and right
   ends by up to 4 px (at most half the snow's height there), shaded
