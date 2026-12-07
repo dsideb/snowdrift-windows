@@ -65,6 +65,32 @@ Port of the lying part of snowdrift-gnome's window piles
   snow changes or eases in after a pile step. When its window moves, the
   window event hook moves it (snow riding along) or hides it (snow crumbling
   off) at once, not at the next frame.
+- **System windows hold no snow** (0.9.7, Nicolas 2026-12-06: their snow
+  crumbled only sometimes; better none than a flaky one). They still hide
+  the snow behind them. `wintrack::is_system_window`: shell pop-ups that are a
+  `Windows.UI.Core.CoreWindow` of their own (Start, search, Action Center,
+  flyouts) and the task view / Alt+Tab frames; and windows of processes
+  with a higher integrity level than snowdrift's (elevated apps such as
+  Task Manager, Registry Editor, admin consoles) or whose level can't be
+  read (protected processes), since Windows won't let a snow window be
+  owned by or stacked under them. The rights check runs once per window.
+- **Cloaked windows** (0.9.7): a cloaked window keeps its snow (another
+  virtual desktop, or on its way there), except a Store app's frame
+  (`ApplicationFrameWindow`) that no longer hosts its app (no
+  `Windows.UI.Core.CoreWindow` child) and is not on another desktop
+  (`IVirtualDesktopManager`): that one was closed, and its snow crumbles.
+  Closing a Store app (Settings, Calculator) often only cloaks its frame, so
+  up to 0.9.6 its snow crumbled only sometimes. The desktop check alone is
+  not enough: a desktop switch cloaks the windows it takes away a moment
+  before the new desktop counts as current, so quick switches read as
+  closing (a 0.6 s wait wasn't enough either).
+- **Virtual desktops** (0.9.7): a window on another desktop keeps its snow
+  window, not just its snow. Windows cloaks an owned window with its owner
+  and slides it with it in the desktop switch animation, so the snow leaves
+  and comes back with its window (up to 0.9.6 the snow window was closed at
+  the switch and made again on return: the window slid in bare and its snow
+  showed a few frames later). If Windows hasn't cloaked it 0.5 s after its
+  window, it is hidden instead. Unowned ones still close.
 - **Overhang** (Windows only): the snow hangs over the window's top edge by
   up to 4 px (at most a third of the snow above) and past its left and right
   ends by up to 4 px (at most half the snow's height there), shaded

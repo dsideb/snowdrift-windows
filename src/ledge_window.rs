@@ -26,6 +26,7 @@ use snowdrift::core::spans::Rect;
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Buffer, ID3D11RenderTargetView, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionTarget, IDCompositionVisual};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
@@ -64,10 +65,17 @@ pub struct LedgeWindow {
     /// The ledge data version it last drew, whether it was mid-blend, and when (s).
     pub drawn: Option<(u64, bool, f64)>,
     owner: HWND,
+    /// Owned by its window (not the unowned fallback for elevated apps).
+    owned: bool,
+    /// When its window went to another virtual desktop (s), while it is there.
+    pub parked_at: Option<f64>,
     /// Windows it may not be stacked right below (elevated apps' windows):
     /// skipped when looking for the window above its owner.
     denied: Vec<HWND>,
 }
+
+/// How long Windows has to cloak a parked snow window along with its owner, s.
+const PARK_GRACE: f64 = 0.5;
 
 /// At most this many windows in `denied`.
 const MAX_DENIED: usize = 32;
@@ -130,6 +138,40 @@ pub fn owner_moved(owner: HWND, frame: Rect) {
 }
 
 impl LedgeWindow {
+    /// Its window went to another virtual desktop (`now`: s). An owned snow
+    /// window goes with it: Windows cloaks it and slides it with its owner,
+    /// so it is kept as it is and comes back with its window, already drawn.
+    /// False when it should go instead: unowned, or still not cloaked by
+    /// Windows a moment after its window was (it is then hidden, and shown
+    /// again when its window comes back).
+    pub fn park(&mut self, now: f64) -> bool {
+        if !self.owned {
+            return false;
+        }
+        let since = *self.parked_at.get_or_insert(now);
+        if self.placed && now - since > PARK_GRACE && !self.cloaked() {
+            self.placed = false;
+            unsafe {
+                let _ = ShowWindowAsync(self.hwnd, SW_HIDE);
+            }
+        }
+        true
+    }
+
+    /// Windows has cloaked it (it is on another virtual desktop).
+    fn cloaked(&self) -> bool {
+        let mut cloaked = 0u32;
+        let _ = unsafe {
+            DwmGetWindowAttribute(
+                self.hwnd,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut u32 as *mut _,
+                size_of::<u32>() as u32,
+            )
+        };
+        cloaked != 0
+    }
+
     /// A snow window for the window `owner`, at `rect` (physical px), hidden.
     /// Owned by `owner` if Windows allows it all the way (an elevated owner
     /// may refuse a step), else with no owner.
@@ -145,7 +187,10 @@ impl LedgeWindow {
 
     fn build(gpu: &Gpu, rect: Rect, owner: HWND, owned: bool) -> Result<Self> {
         let hwnd = spawn_window(rect, owned.then_some(owner))?;
-        let made = Self::attach(gpu, hwnd, rect, owner);
+        let made = Self::attach(gpu, hwnd, rect, owner).map(|mut w| {
+            w.owned = owned;
+            w
+        });
         if made.is_err() {
             unsafe {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -191,6 +236,8 @@ impl LedgeWindow {
                 placed: false,
                 drawn: None,
                 owner,
+                owned: false,
+                parked_at: None,
                 denied: Vec::new(),
             };
             w.make_view(gpu)?;

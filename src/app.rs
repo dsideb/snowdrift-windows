@@ -666,8 +666,17 @@ impl App {
             .retain(|id| ledges.iter().any(|l| l.id == *id));
         for l in self.ledges.iter() {
             let top = l.pile.top();
-            if l.parked
-                || top <= 0.0
+            if l.parked {
+                // On another virtual desktop: its snow window stays with it.
+                if let Some(k) = old.iter().position(|(id, _)| *id == l.id) {
+                    let (id, mut w) = old.swap_remove(k);
+                    if w.park(now) {
+                        keep.push((id, w));
+                    }
+                }
+                continue;
+            }
+            if top <= 0.0
                 || l.pile.peak() <= snowdrift::core::ledges::EMPTY
                 || self.ledge_failed.contains(&l.id)
             {
@@ -692,6 +701,7 @@ impl App {
                 None => LedgeWindow::new(&self.gpu, rect, owner),
             };
             let w = w.and_then(|mut w| {
+                w.parked_at = None;
                 w.place(&self.gpu, owner, l.rect, rect, follow)?;
                 Ok(w)
             });
