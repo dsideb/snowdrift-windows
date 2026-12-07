@@ -6,7 +6,8 @@
 // (feature level 10_0 and up).
 //
 // The app prepends #defines from src/core/snowfield.rs (XS_CELL_PERIOD,
-// XS_TIME_PERIOD, XS_RADIUS, XS_WOBBLE, XS_WOBBLE_TURNS_MIN/MAX), XS_REACH
+// XS_TIME_PERIOD, XS_RADIUS, XS_WOBBLE, XS_WOBBLE_TURNS_MIN/MAX,
+// XS_SPACING_RANDOM), XS_REACH
 // (0 = own cell only, 1 = the 2x2 cells nearest the pixel) and, from
 // src/core/heightmap.rs, XS_PILE_SAMPLES, XS_PILE_VECS (samples / 4) and
 // XS_PILE_STEP_SECONDS.
@@ -20,7 +21,9 @@
 //
 // Up to four depth layers. Each layer is a grid of square cells with at most
 // one flake per cell; a pixel only looks at nearby cells, so the cost does not
-// depend on how many flakes there are. Per-layer values are packed in float4s
+// depend on how many flakes there are. Which cells hold a flake follows an
+// ordered-dither pattern (xs_threshold), so flakes are evenly spread, and
+// each row of cells is shifted sideways at random so they do not line up. Per-layer values are packed in float4s
 // (x = back layer ... w = front layer).
 
 cbuffer Snow : register(b0) {
@@ -118,11 +121,46 @@ float2 xs_mod(float2 x, float y) {
   return x - y * floor(x / y);
 }
 
-// Coverage (0..1) of the flake in cell c + n, if any, at in-cell position f.
+// Rank (0..255) of cell g in a 16x16 ordered-dither (Bayer) matrix: cells
+// with a low rank are spread evenly, so filling the cells whose rank is
+// under a threshold gives evenly spaced flakes at any density.
+uint xs_bayer16(uint2 g) {
+  uint v = 0;
+  [unroll] for (uint i = 0; i < 4; i++) {
+    uint2 b = (g >> i) & 1;
+    v |= ((b.x ^ b.y) * 2 + b.y) << (6 - 2 * i);
+  }
+  return v;
+}
+
+// Threshold (0..1) for the flake of cell g (wrapped id): the cell has a
+// flake when the layer's probability is above it. Most cells take it from
+// the dither matrix, shifted at random per 16x16 tile so no pattern shows;
+// a share XS_SPACING_RANDOM takes a plain random value, which keeps a little
+// natural clumping. Both are uniform, so a layer still holds `prob` flakes
+// per cell on average, and a higher probability keeps every flake a lower
+// one had.
+float xs_threshold(float2 g, float seed) {
+  float3 r = xs_hash32(g + float2(seed, seed * 1.7));
+  if (r.y < XS_SPACING_RANDOM) return r.x;
+  float3 t = xs_hash32(floor(g / 16.0) + float2(seed + 3.1, 7.7));
+  float2 shift = floor(t.xy * 16.0);
+  return ((float)xs_bayer16((uint2)(g + shift)) + 0.5) / 256.0;
+}
+
+// Sideways shift (0..1 cell) of grid row `row`: rows of cells do not line
+// up, so flakes do not stack in columns.
+float xs_row_shift(float row, float seed) {
+  float r = row - XS_CELL_PERIOD * floor(row / XS_CELL_PERIOD);
+  return xs_hash12(float2(r + seed * 0.37, seed + 5.1));
+}
+
+// Coverage (0..1) of the flake in cell c + n, if any, at in-cell position f
+// (f is relative to cell c, in the shifted frame of the row of c + n).
 float xs_flake(float2 c, float2 n, float2 f, float prob, float seed) {
-  float2 id = xs_mod(c + n, XS_CELL_PERIOD) + float2(seed, seed * 1.7);
-  if (xs_hash12(id) >= prob) return 0.0;
-  float3 h = xs_hash32(id + 19.19);
+  float2 g = xs_mod(c + n, XS_CELL_PERIOD);
+  if (xs_threshold(g, seed) >= prob) return 0.0;
+  float3 h = xs_hash32(g + float2(seed, seed * 1.7) + 19.19);
   float turns = floor(lerp(XS_WOBBLE_TURNS_MIN, XS_WOBBLE_TURNS_MAX + 0.999, h.z));
   float wobble = XS_WOBBLE * sin(u_time * turns * (XS_TAU / XS_TIME_PERIOD) + h.x * XS_TAU);
   float2 centre = n + XS_MARGIN + (1.0 - 2.0 * XS_MARGIN) * h.xy;
@@ -136,20 +174,31 @@ float xs_flake(float2 c, float2 n, float2 f, float prob, float seed) {
 float xs_layer(float2 px, float cell, float prob, float2 off, float seed) {
   if (cell <= 0.0) return 0.0;
   float2 p = px / cell - off;
-  float2 c = floor(p);
-  float2 f = p - c;
-  float cover = 0.0;
+  float row = floor(p.y);
+  float fy = p.y - row;
 #if XS_REACH == 0
-  cover = xs_flake(c, float2(0.0, 0.0), f, prob, seed);
+  float x = p.x - xs_row_shift(row, seed);
+  float cx = floor(x);
+  return xs_flake(float2(cx, row), float2(0.0, 0.0), float2(x - cx, fy), prob, seed);
 #else
   // A flake reaches at most XS_RADIUS + XS_WOBBLE (0.28 cell) past its own
   // cell, so only the neighbours on the side of the pixel's nearer edges can
-  // cover it: a 2x2 block gives exactly the 3x3 result with 4 cells, not 9.
-  float2 s = f < 0.5 ? -1.0 : 1.0;
-  cover = max(max(xs_flake(c, float2(0.0, 0.0), f, prob, seed), xs_flake(c, float2(s.x, 0.0), f, prob, seed)),
-              max(xs_flake(c, float2(0.0, s.y), f, prob, seed), xs_flake(c, s, f, prob, seed)));
-#endif
+  // cover it: in this row and the nearer neighbouring row (each with its own
+  // shift), the cell under the pixel and its nearer neighbour: 4 cells.
+  float sy = fy < 0.5 ? -1.0 : 1.0;
+  float cover = 0.0;
+  [unroll] for (int k = 0; k < 2; k++) {
+    float ny = sy * (float)k;
+    float x = p.x - xs_row_shift(row + ny, seed);
+    float cx = floor(x);
+    float fx = x - cx;
+    float sx = fx < 0.5 ? -1.0 : 1.0;
+    float2 c = float2(cx, row);
+    float2 f = float2(fx, fy);
+    cover = max(cover, max(xs_flake(c, float2(0.0, ny), f, prob, seed), xs_flake(c, float2(sx, ny), f, prob, seed)));
+  }
   return cover;
+#endif
 }
 
 // Coverage (0..1) of the layers weighted by `w` at logical pixel `px`.

@@ -7,7 +7,8 @@ use std::ffi::c_void;
 use snowdrift::core::falls::{FALL_GRAVITY, FALL_ROWS, FALL_SECONDS, MAX_FALLS, PUSH_TAU};
 use snowdrift::core::heightmap::{LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS};
 use snowdrift::core::snowfield::{
-    CELL_PERIOD, Quality, RADIUS, TIME_PERIOD, Uniforms, WOBBLE, WOBBLE_TURNS_MAX, WOBBLE_TURNS_MIN,
+    CELL_PERIOD, Quality, RADIUS, SPACING_RANDOM, TIME_PERIOD, Uniforms, WOBBLE, WOBBLE_TURNS_MAX,
+    WOBBLE_TURNS_MIN,
 };
 use snowdrift::core::spindrift::{DRIFT_CELL, DRIFT_PERIOD, HAZE, STREAMS};
 use windows::Win32::Foundation::HMODULE;
@@ -631,6 +632,7 @@ fn shader_source(quality: Quality) -> String {
          #define XS_WOBBLE {WOBBLE}\n\
          #define XS_WOBBLE_TURNS_MIN {WOBBLE_TURNS_MIN:.1}\n\
          #define XS_WOBBLE_TURNS_MAX {WOBBLE_TURNS_MAX:.1}\n\
+         #define XS_SPACING_RANDOM {SPACING_RANDOM:.3}\n\
          #define XS_REACH {reach}\n\
          #define XS_PILE_SAMPLES {pile_samples:.1}\n\
          #define XS_PILE_VECS {pile_vecs}\n\
