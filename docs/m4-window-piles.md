@@ -78,7 +78,11 @@ Port of the lying part of snowdrift-gnome's window piles
   is on another virtual desktop (`IVirtualDesktopManager`). Cloaked on the
   current desktop or on none counts as gone, and its snow crumbles: closing
   or minimising a Store app (Settings, Calculator) often only cloaks it, so
-  up to 0.9.6 its snow crumbled only sometimes.
+  up to 0.9.6 its snow crumbled only sometimes. A desktop switch cloaks the
+  windows it takes away a moment before the new desktop counts as current,
+  so a window counts as gone only after 0.6 s cloaked on the current
+  desktop (it is scanned again each frame until then); without that wait,
+  windows lost their snow at random on a switch.
 - **Virtual desktops** (0.9.7): a window on another desktop keeps its snow
   window, not just its snow. Windows cloaks an owned window with its owner
   and slides it with it in the desktop switch animation, so the snow leaves

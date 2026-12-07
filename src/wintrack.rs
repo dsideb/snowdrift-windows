@@ -49,6 +49,16 @@ static DIRTY: AtomicBool = AtomicBool::new(true);
 /// The window being moved or resized with the mouse (0: none).
 static GRABBED: AtomicU64 = AtomicU64::new(0);
 
+/// How long a window has to stay cloaked on the current virtual desktop to
+/// count as closed (a desktop switch passes through that state briefly).
+const CLOSED_AFTER: std::time::Duration = std::time::Duration::from_millis(600);
+
+thread_local! {
+    /// Cloaked windows on the current desktop, since when (between scans).
+    static CLOAKED_HERE: RefCell<HashMap<u64, std::time::Instant>> =
+        RefCell::new(HashMap::new());
+}
+
 /// Smallest window that holds snow, physical px (GNOME: 120 x 60 logical).
 const MIN_WIDTH: i32 = 120;
 const MIN_HEIGHT: i32 = 60;
@@ -170,6 +180,12 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
         /// Monitors already decided, and whether their front window fills them.
         fronts: Vec<(HMONITOR, bool)>,
         own_pid: u32,
+        /// Cloaked windows on the current desktop, since when.
+        cloaked_here: HashMap<u64, std::time::Instant>,
+        /// Every cloaked window seen this scan.
+        cloaked_seen: Vec<u64>,
+        /// Some cloaked window has to be looked at again soon.
+        recheck: bool,
         scale_at: &'a dyn Fn(i32, i32) -> f32,
     }
     unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
@@ -217,12 +233,25 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
                 size_of::<u32>() as u32,
             );
             if cloaked != 0 {
-                // Another virtual desktop: keep its snow. Cloaked on this
+                // On another virtual desktop: keep its snow. Cloaked on this
                 // desktop (a Store app closed or minimised, which Windows
-                // often only cloaks): gone, its snow crumbles.
-                if on_other_desktop(hwnd) {
-                    ctx.hidden.push(id);
+                // often only cloaks): gone, its snow crumbles. A desktop
+                // switch cloaks the windows it takes away a moment before
+                // the new desktop counts as the current one, so a window
+                // only counts as gone once it has stayed cloaked here for
+                // CLOSED_AFTER; until then it is kept, and checked again.
+                let now = std::time::Instant::now();
+                let here_since =
+                    (!on_other_desktop(hwnd)).then(|| *ctx.cloaked_here.entry(id).or_insert(now));
+                match here_since {
+                    Some(t) if now.duration_since(t) >= CLOSED_AFTER => {}
+                    Some(_) => {
+                        ctx.recheck = true;
+                        ctx.hidden.push(id);
+                    }
+                    None => ctx.hidden.push(id),
                 }
+                ctx.cloaked_seen.push(id);
                 return;
             }
             let Some(r) = frame(hwnd) else { return };
@@ -258,6 +287,9 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
         hidden: Vec::new(),
         fronts: Vec::new(),
         own_pid: std::process::id(),
+        cloaked_here: CLOAKED_HERE.take(),
+        cloaked_seen: Vec::new(),
+        recheck: false,
         scale_at,
     };
     unsafe {
@@ -266,6 +298,12 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
     let mut windows = ctx.top_first;
     windows.reverse();
     forget_gone(&windows, &ctx.hidden);
+    let seen = &ctx.cloaked_seen;
+    ctx.cloaked_here.retain(|id, _| seen.contains(id));
+    CLOAKED_HERE.set(std::mem::take(&mut ctx.cloaked_here));
+    if ctx.recheck {
+        DIRTY.store(true, Ordering::Relaxed);
+    }
     Snapshot {
         windows,
         hidden: ctx.hidden,
