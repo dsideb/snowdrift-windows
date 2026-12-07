@@ -37,27 +37,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_REORDER, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
-    EVENT_SYSTEM_MOVESIZESTART, EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
-    GetAncestor, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, IsZoomed, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WS_CHILD, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    EVENT_SYSTEM_MOVESIZESTART, EnumWindows, FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE,
+    GWL_STYLE, GetAncestor, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, OBJID_WINDOW,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_CHILD, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, w};
 
 static DIRTY: AtomicBool = AtomicBool::new(true);
 /// The window being moved or resized with the mouse (0: none).
 static GRABBED: AtomicU64 = AtomicU64::new(0);
-
-/// How long a window has to stay cloaked on the current virtual desktop to
-/// count as closed (a desktop switch passes through that state briefly).
-const CLOSED_AFTER: std::time::Duration = std::time::Duration::from_millis(600);
-
-thread_local! {
-    /// Cloaked windows on the current desktop, since when (between scans).
-    static CLOAKED_HERE: RefCell<HashMap<u64, std::time::Instant>> =
-        RefCell::new(HashMap::new());
-}
 
 /// Smallest window that holds snow, physical px (GNOME: 120 x 60 logical).
 const MIN_WIDTH: i32 = 120;
@@ -180,12 +170,6 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
         /// Monitors already decided, and whether their front window fills them.
         fronts: Vec<(HMONITOR, bool)>,
         own_pid: u32,
-        /// Cloaked windows on the current desktop, since when.
-        cloaked_here: HashMap<u64, std::time::Instant>,
-        /// Every cloaked window seen this scan.
-        cloaked_seen: Vec<u64>,
-        /// Some cloaked window has to be looked at again soon.
-        recheck: bool,
         scale_at: &'a dyn Fn(i32, i32) -> f32,
     }
     unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
@@ -233,25 +217,19 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
                 size_of::<u32>() as u32,
             );
             if cloaked != 0 {
-                // On another virtual desktop: keep its snow. Cloaked on this
-                // desktop (a Store app closed or minimised, which Windows
-                // often only cloaks): gone, its snow crumbles. A desktop
-                // switch cloaks the windows it takes away a moment before
-                // the new desktop counts as the current one, so a window
-                // only counts as gone once it has stayed cloaked here for
-                // CLOSED_AFTER; until then it is kept, and checked again.
-                let now = std::time::Instant::now();
-                let here_since =
-                    (!on_other_desktop(hwnd)).then(|| *ctx.cloaked_here.entry(id).or_insert(now));
-                match here_since {
-                    Some(t) if now.duration_since(t) >= CLOSED_AFTER => {}
-                    Some(_) => {
-                        ctx.recheck = true;
-                        ctx.hidden.push(id);
-                    }
-                    None => ctx.hidden.push(id),
+                // Another virtual desktop, or on the way there: keep its snow.
+                // Only a Store app's frame counts as closed while cloaked
+                // (closing or minimising one often only cloaks its frame):
+                // when the app inside is gone from it and the frame is not on
+                // another desktop. A desktop switch cloaks windows a moment
+                // before the new desktop counts as current, so the desktop
+                // check alone misreads quick switches as closing.
+                if !(class == "ApplicationFrameWindow"
+                    && store_app_gone(hwnd)
+                    && !on_other_desktop(hwnd))
+                {
+                    ctx.hidden.push(id);
                 }
-                ctx.cloaked_seen.push(id);
                 return;
             }
             let Some(r) = frame(hwnd) else { return };
@@ -287,9 +265,6 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
         hidden: Vec::new(),
         fronts: Vec::new(),
         own_pid: std::process::id(),
-        cloaked_here: CLOAKED_HERE.take(),
-        cloaked_seen: Vec::new(),
-        recheck: false,
         scale_at,
     };
     unsafe {
@@ -298,12 +273,6 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
     let mut windows = ctx.top_first;
     windows.reverse();
     forget_gone(&windows, &ctx.hidden);
-    let seen = &ctx.cloaked_seen;
-    ctx.cloaked_here.retain(|id, _| seen.contains(id));
-    CLOAKED_HERE.set(std::mem::take(&mut ctx.cloaked_here));
-    if ctx.recheck {
-        DIRTY.store(true, Ordering::Relaxed);
-    }
     Snapshot {
         windows,
         hidden: ctx.hidden,
@@ -460,6 +429,13 @@ thread_local! {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL).ok()
     };
+}
+
+/// For a Store app's frame (ApplicationFrameWindow): true when the app it
+/// hosts is gone from it (its CoreWindow is no longer a child), as after
+/// the app was closed.
+fn store_app_gone(frame: HWND) -> bool {
+    unsafe { FindWindowExW(Some(frame), None, w!("Windows.UI.Core.CoreWindow"), None) }.is_err()
 }
 
 /// For a cloaked window: true when it sits on another virtual desktop (its

@@ -74,15 +74,16 @@ Port of the lying part of snowdrift-gnome's window piles
   Task Manager, Registry Editor, admin consoles) or whose level can't be
   read (protected processes), since Windows won't let a snow window be
   owned by or stacked under them. The rights check runs once per window.
-- **Cloaked windows** (0.9.7): a cloaked window keeps its snow only when it
-  is on another virtual desktop (`IVirtualDesktopManager`). Cloaked on the
-  current desktop or on none counts as gone, and its snow crumbles: closing
-  or minimising a Store app (Settings, Calculator) often only cloaks it, so
-  up to 0.9.6 its snow crumbled only sometimes. A desktop switch cloaks the
-  windows it takes away a moment before the new desktop counts as current,
-  so a window counts as gone only after 0.6 s cloaked on the current
-  desktop (it is scanned again each frame until then); without that wait,
-  windows lost their snow at random on a switch.
+- **Cloaked windows** (0.9.7): a cloaked window keeps its snow (another
+  virtual desktop, or on its way there), except a Store app's frame
+  (`ApplicationFrameWindow`) that no longer hosts its app (no
+  `Windows.UI.Core.CoreWindow` child) and is not on another desktop
+  (`IVirtualDesktopManager`): that one was closed, and its snow crumbles.
+  Closing a Store app (Settings, Calculator) often only cloaks its frame, so
+  up to 0.9.6 its snow crumbled only sometimes. The desktop check alone is
+  not enough: a desktop switch cloaks the windows it takes away a moment
+  before the new desktop counts as current, so quick switches read as
+  closing (a 0.6 s wait wasn't enough either).
 - **Virtual desktops** (0.9.7): a window on another desktop keeps its snow
   window, not just its snow. Windows cloaks an owned window with its owner
   and slides it with it in the desktop switch animation, so the snow leaves
