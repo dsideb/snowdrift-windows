@@ -17,6 +17,11 @@ pub const RADIUS: f64 = 0.16;
 pub const WOBBLE: f64 = 0.12;
 pub const WOBBLE_TURNS_MIN: f64 = 20.0;
 pub const WOBBLE_TURNS_MAX: f64 = 48.0;
+/// Share of cells whose flake is placed at random instead of by the shader's
+/// ordered-dither pattern: 0 = as even as possible, 1 = plain random (the
+/// look before 0.9.8, with clumps and gaps). A little keeps some natural
+/// clumping (Nicolas, 2026-12-07).
+pub const SPACING_RANDOM: f64 = 0.3;
 
 pub const MAX_LAYERS: usize = 4;
 
