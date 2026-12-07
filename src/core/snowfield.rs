@@ -22,6 +22,16 @@ pub const WOBBLE_TURNS_MAX: f64 = 48.0;
 /// look before 0.9.8, with clumps and gaps). A little keeps some natural
 /// clumping (Nicolas, 2026-12-07).
 pub const SPACING_RANDOM: f64 = 0.3;
+/// Height (logical px) of the loose band at the front of snow falling in:
+/// each flake joins up to this far behind the front, so the front is ragged.
+pub const FALL_BAND: f64 = 90.0;
+/// At startup the snow first falls faster, by up to this many px/s, easing
+/// back to its normal speed over STARTUP_EASE seconds, so the screen fills
+/// in a few seconds rather than the back layer's 40 s (Nicolas, 2026-12-07).
+pub const STARTUP_BOOST: f64 = 420.0;
+pub const STARTUP_EASE: f64 = 8.0;
+/// A marker that is not in use: below every row.
+const MARK_OFF: f64 = 1.0e9;
 
 pub const MAX_LAYERS: usize = 4;
 
@@ -142,14 +152,37 @@ pub struct Uniforms {
     pub off_x: [f32; 4],
     pub off_y: [f32; 4],
     pub time: f32,
+    /// Fall-in (see SnowField): desktop y (logical px) of the older and newer
+    /// fronts, and the flake probability below each (1e9: none).
+    pub mark_a: [f32; 4],
+    pub mark_b: [f32; 4],
+    pub prob_a: [f32; 4],
+    pub prob_b: [f32; 4],
 }
 
-/// Per-frame state of one monitor's snow: layer offsets and wrapped time.
+/// Per-frame state of the snow: layer offsets and wrapped time.
+///
+/// Fall-in: when a layer's density changes (or at startup, from none), the
+/// new density only applies to snow that enters from the top afterwards.
+/// Each layer keeps up to two fronts (markers), the desktop y where the
+/// newest snow at that change has got to; they fall with the layer, so a
+/// flake keeps the density of the snow it came in with and nothing changes
+/// on screen. Rows below the older front (a) have prob_a, rows between the
+/// fronts prob_b, rows above both the layer's current probability. The
+/// shader only needs the two y values and two probabilities per layer.
 pub struct SnowField {
     layers: Vec<Layer>,
     off_x: [f64; MAX_LAYERS],
     off_y: [f64; MAX_LAYERS],
     time: f64,
+    mark_a: [f64; MAX_LAYERS],
+    mark_b: [f64; MAX_LAYERS],
+    prob_a: [f64; MAX_LAYERS],
+    prob_b: [f64; MAX_LAYERS],
+    /// Top and bottom of the desktop the snow covers, logical px.
+    span: (f64, f64),
+    /// Seconds of startup boost left (0: none).
+    boost_left: f64,
     uniforms: Uniforms,
 }
 
@@ -161,6 +194,12 @@ impl SnowField {
             off_x: [0.0; MAX_LAYERS],
             off_y: [0.0; MAX_LAYERS],
             time: 0.0,
+            mark_a: [MARK_OFF; MAX_LAYERS],
+            mark_b: [MARK_OFF; MAX_LAYERS],
+            prob_a: [0.0; MAX_LAYERS],
+            prob_b: [0.0; MAX_LAYERS],
+            span: (0.0, 1080.0),
+            boost_left: 0.0,
             uniforms: Uniforms::default(),
         };
         let s = f64::from(seed);
@@ -173,16 +212,78 @@ impl SnowField {
         f
     }
 
+    /// New parameters. A layer whose flake size stays the same changes
+    /// density by falling in from the top; one whose size changed is a new
+    /// grid and changes at once.
     pub fn set_params(&mut self, params: SnowParams) {
+        let old: Vec<Layer> = std::mem::take(&mut self.layers);
         self.layers = build_layers(params);
         for i in 0..MAX_LAYERS {
-            let l = self.layers.get(i);
+            let l = self.layers.get(i).copied();
+            let before = old.get(i);
+            match (before, l.as_ref()) {
+                (Some(b), Some(n)) if (b.cell - n.cell).abs() < 1e-9 => {
+                    if (b.probability - n.probability).abs() > 1e-12 {
+                        self.push_front(i, b.probability);
+                    }
+                }
+                // A layer that was off comes in from the top.
+                (None, Some(_)) if !old.is_empty() => self.push_front(i, 0.0),
+                _ => {
+                    self.mark_a[i] = MARK_OFF;
+                    self.mark_b[i] = MARK_OFF;
+                }
+            }
             // Unused layers get cell 0, which the shader skips.
             self.uniforms.cell[i] = l.map_or(0.0, |l| l.cell as f32);
             self.uniforms.prob[i] = l.map_or(0.0, |l| l.probability as f32);
             self.uniforms.alpha[i] = l.map_or(0.0, |l| l.alpha as f32);
         }
         self.fill();
+    }
+
+    /// The desktop the snow covers, logical px (top, bottom): fronts start
+    /// at its top and end once past its bottom.
+    pub fn set_span(&mut self, top: f64, bottom: f64) {
+        if top.is_finite() && bottom.is_finite() && bottom > top {
+            self.span = (top, bottom);
+        }
+    }
+
+    /// Startup: the screen starts empty and the snow falls in from the top,
+    /// faster at first.
+    pub fn fall_in(&mut self) {
+        for i in 0..self.layers.len() {
+            self.mark_a[i] = MARK_OFF;
+            self.mark_b[i] = MARK_OFF;
+            self.push_front(i, 0.0);
+        }
+        self.boost_left = STARTUP_EASE;
+        self.fill();
+    }
+
+    /// A new front at the top for layer `i`; below it the layer keeps
+    /// `prob`. With two fronts already, the older one is dropped (the rows
+    /// below it take the next density at once).
+    fn push_front(&mut self, i: usize, prob: f64) {
+        let top = self.span.0;
+        if self.mark_a[i] >= MARK_OFF {
+            self.mark_a[i] = top;
+            self.prob_a[i] = prob;
+        } else if self.mark_b[i] >= MARK_OFF {
+            self.mark_b[i] = top;
+            self.prob_b[i] = prob;
+        } else {
+            self.mark_a[i] = self.mark_b[i];
+            self.prob_a[i] = self.prob_b[i];
+            self.mark_b[i] = top;
+            self.prob_b[i] = prob;
+        }
+    }
+
+    /// True while some snow is still falling in.
+    pub fn falling_in(&self) -> bool {
+        self.mark_a.iter().any(|&m| m < MARK_OFF)
     }
 
     pub fn layers(&self) -> &[Layer] {
@@ -194,12 +295,35 @@ impl SnowField {
         if dt.is_nan() || dt <= 0.0 {
             return;
         }
+        // Startup boost: the extra speed over this step, eased out (k^2,
+        // integrated so the distance does not depend on the frame rate).
+        let mut boost = 0.0;
+        if self.boost_left > 0.0 {
+            let k0 = self.boost_left / STARTUP_EASE;
+            self.boost_left = (self.boost_left - dt).max(0.0);
+            let k1 = self.boost_left / STARTUP_EASE;
+            boost = STARTUP_BOOST * STARTUP_EASE * (k0.powi(3) - k1.powi(3)) / 3.0;
+        }
+        let end = self.span.1 + FALL_BAND;
         for (i, l) in self.layers.iter().enumerate() {
             self.off_x[i] = wrap(
                 self.off_x[i] + wind * l.wind_share * dt / l.cell,
                 CELL_PERIOD,
             );
-            self.off_y[i] = wrap(self.off_y[i] + l.fall * dt / l.cell, CELL_PERIOD);
+            let down = l.fall * dt + boost;
+            self.off_y[i] = wrap(self.off_y[i] + down / l.cell, CELL_PERIOD);
+            // The fronts fall with the snow; one past the bottom is done.
+            if self.mark_a[i] < MARK_OFF {
+                self.mark_a[i] += down;
+            }
+            if self.mark_b[i] < MARK_OFF {
+                self.mark_b[i] += down;
+            }
+            if self.mark_a[i] < MARK_OFF && self.mark_a[i] > end {
+                self.mark_a[i] = self.mark_b[i];
+                self.prob_a[i] = self.prob_b[i];
+                self.mark_b[i] = MARK_OFF;
+            }
         }
         self.time = wrap(self.time + dt, TIME_PERIOD);
         self.fill();
@@ -213,6 +337,10 @@ impl SnowField {
         for i in 0..MAX_LAYERS {
             self.uniforms.off_x[i] = self.off_x[i] as f32;
             self.uniforms.off_y[i] = self.off_y[i] as f32;
+            self.uniforms.mark_a[i] = self.mark_a[i] as f32;
+            self.uniforms.mark_b[i] = self.mark_b[i] as f32;
+            self.uniforms.prob_a[i] = self.prob_a[i] as f32;
+            self.uniforms.prob_b[i] = self.prob_b[i] as f32;
         }
         self.uniforms.time = self.time as f32;
     }
@@ -297,5 +425,83 @@ mod tests {
         let n = expected_flakes(&build_layers(SnowParams::default()), 1920.0, 1080.0);
         // density 0.5 at 48 px spacing: 4 layers × 1920·1080/48² × 0.5 = 1800.
         assert!((n - 1800.0).abs() < 1.0, "{n}");
+    }
+
+    fn screen_field() -> SnowField {
+        let mut f = SnowField::new(SnowParams::default(), 3);
+        f.set_span(0.0, 1200.0);
+        f
+    }
+
+    #[test]
+    fn startup_falls_in_faster_then_ends() {
+        let mut f = screen_field();
+        f.fall_in();
+        assert!(f.falling_in());
+        assert_eq!(f.uniforms().mark_a, [0.0; 4]);
+        assert_eq!(f.uniforms().prob_a, [0.0; 4]);
+        // 1 s in: the back layer's front is well past its normal 28 px.
+        for _ in 0..60 {
+            f.step(1.0 / 60.0, 0.0);
+        }
+        assert!(f.mark_a[0] > 300.0, "{}", f.mark_a[0]);
+        // The whole boost adds STARTUP_BOOST * STARTUP_EASE / 3 px.
+        let mut g = screen_field();
+        g.fall_in();
+        for _ in 0..(60 * 9) {
+            g.step(1.0 / 60.0, 0.0);
+        }
+        let want = 9.0 * FALL_BACK + STARTUP_BOOST * STARTUP_EASE / 3.0;
+        assert!((g.mark_a[0] - want).abs() < 1e-6 || g.mark_a[0] >= MARK_OFF);
+        // Within a minute every layer has filled the screen.
+        for _ in 0..(60 * 60) {
+            g.step(1.0 / 60.0, 0.0);
+        }
+        assert!(!g.falling_in());
+        assert_eq!(g.uniforms().mark_a, [MARK_OFF as f32; 4]);
+    }
+
+    #[test]
+    fn density_change_falls_in_and_keeps_the_old_density_below() {
+        let mut f = screen_field();
+        let old = f.layers()[3].probability;
+        f.set_params(SnowParams {
+            density: 0.9,
+            ..Default::default()
+        });
+        assert!(f.falling_in());
+        assert_eq!(f.mark_a[3], 0.0);
+        assert!((f.prob_a[3] - old).abs() < 1e-12);
+        f.step(1.0, 0.0);
+        assert!((f.mark_a[3] - FALL_FRONT).abs() < 1e-9);
+        // A second change starts a second front; a third drops the oldest.
+        f.set_params(SnowParams {
+            density: 0.2,
+            ..Default::default()
+        });
+        assert_eq!(f.mark_b[3], 0.0);
+        f.step(1.0, 0.0);
+        f.set_params(SnowParams {
+            density: 0.6,
+            ..Default::default()
+        });
+        assert!((f.mark_a[3] - FALL_FRONT).abs() < 1e-9);
+        assert_eq!(f.mark_b[3], 0.0);
+    }
+
+    #[test]
+    fn size_change_is_immediate_and_other_changes_keep_fronts() {
+        let mut f = screen_field();
+        f.set_params(SnowParams {
+            size_max: 12.0,
+            ..Default::default()
+        });
+        assert!(!f.falling_in());
+        f.set_params(SnowParams {
+            size_max: 12.0,
+            fall_speed: 2.0,
+            ..Default::default()
+        });
+        assert!(!f.falling_in());
     }
 }

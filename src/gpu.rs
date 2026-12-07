@@ -7,8 +7,8 @@ use std::ffi::c_void;
 use snowdrift::core::falls::{FALL_GRAVITY, FALL_ROWS, FALL_SECONDS, MAX_FALLS, PUSH_TAU};
 use snowdrift::core::heightmap::{LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS};
 use snowdrift::core::snowfield::{
-    CELL_PERIOD, Quality, RADIUS, SPACING_RANDOM, TIME_PERIOD, Uniforms, WOBBLE, WOBBLE_TURNS_MAX,
-    WOBBLE_TURNS_MIN,
+    CELL_PERIOD, FALL_BAND, Quality, RADIUS, SPACING_RANDOM, TIME_PERIOD, Uniforms, WOBBLE,
+    WOBBLE_TURNS_MAX, WOBBLE_TURNS_MIN,
 };
 use snowdrift::core::spindrift::{DRIFT_CELL, DRIFT_PERIOD, HAZE, STREAMS};
 use windows::Win32::Foundation::HMODULE;
@@ -77,6 +77,12 @@ pub struct SnowConstants {
     pub santa_rect: [f32; 4],
     /// Santa's sprite frame, frames in the sheet, mirrored (0/1), texture LOD.
     pub santa_frame: [f32; 4],
+    /// Fall-in fronts per layer (see core::snowfield::SnowField): desktop y of
+    /// the older and newer front, logical px, and the probability below each.
+    pub mark_a: [f32; 4],
+    pub mark_b: [f32; 4],
+    pub prob_a: [f32; 4],
+    pub prob_b: [f32; 4],
 }
 
 impl SnowConstants {
@@ -104,11 +110,15 @@ impl SnowConstants {
             lay_hi: [0.0; 4],
             santa_rect: [0.0; 4],
             santa_frame: [0.0, 1.0, 0.0, 0.0],
+            mark_a: u.mark_a,
+            mark_b: u.mark_b,
+            prob_a: u.prob_a,
+            prob_b: u.prob_b,
         }
     }
 }
 
-const _: () = assert!(size_of::<SnowConstants>() == 17 * 16);
+const _: () = assert!(size_of::<SnowConstants>() == 21 * 16);
 
 /// `cbuffer Pile` in snow.hlsl: the heights the shader blends to, then from.
 #[repr(C)]
@@ -633,6 +643,7 @@ fn shader_source(quality: Quality) -> String {
          #define XS_WOBBLE_TURNS_MIN {WOBBLE_TURNS_MIN:.1}\n\
          #define XS_WOBBLE_TURNS_MAX {WOBBLE_TURNS_MAX:.1}\n\
          #define XS_SPACING_RANDOM {SPACING_RANDOM:.3}\n\
+         #define XS_FALL_BAND {FALL_BAND:.1}\n\
          #define XS_REACH {reach}\n\
          #define XS_PILE_SAMPLES {pile_samples:.1}\n\
          #define XS_PILE_VECS {pile_vecs}\n\

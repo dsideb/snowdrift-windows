@@ -306,6 +306,8 @@ impl App {
         app.masks = masks_for(&settings);
         app.sync_santa(false);
         app.build_overlays()?;
+        // The screen starts empty and the snow falls in from the top.
+        app.field.fall_in();
         Ok(app)
     }
 
@@ -373,6 +375,19 @@ impl App {
                 self.render_scale,
             )?);
         }
+        // Snow falling in starts at the top of the highest monitor and ends
+        // past the bottom of the lowest.
+        let (top, bottom) = self
+            .overlays
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(t, b), o| {
+                let s = f64::from(o.monitor.scale);
+                (
+                    t.min(f64::from(o.rect.top) / s),
+                    b.max(f64::from(o.rect.bottom) / s),
+                )
+            });
+        self.field.set_span(top, bottom);
         self.neighbours = neighbours(&self.overlays);
         self.apply_seams();
         self.update_pile_layers()?;
