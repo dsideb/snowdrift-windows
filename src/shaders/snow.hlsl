@@ -622,11 +622,16 @@ cbuffer Particles : register(b4) {
   float4 u_pt_cam;           // smallest flake drawn (px), farthest depth (m)
 };
 
+// Outlines of big, sharp flakes (core::flake_shapes): coverage tiles with
+// mips, each covering XS_SHAPE_EXTENT diameters either side of the centre.
+Texture2DArray u_shapes : register(t1);
+
 struct XsParticle {
   float4 pos : SV_Position;
-  float2 q : TEXCOORD0;                  // px from the streak's centre (logical)
-  nointerpolation float4 geo : TEXCOORD1; // streak (px), sigma, peak opacity
-  nointerpolation float under : TEXCOORD2; // 1: under Santa (desktop pass)
+  float2 q : TEXCOORD0;                   // px from the streak's centre (logical)
+  nointerpolation float4 geo : TEXCOORD1; // streak (px), image size dpx, blur coc (px)
+  nointerpolation float4 prm : TEXCOORD2; // light, turn, tilt, mip level
+  nointerpolation float4 sel : TEXCOORD3; // shape tile, shape weight, soft disc weight, under Santa
 };
 
 float xs_pt_size(float u) {
@@ -648,7 +653,8 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   o.pos = float4(-2.0, -2.0, 0.0, 1.0); // culled
   o.q = float2(0.0, 0.0);
   o.geo = float4(0.0, 0.0, 1.0, 0.0);
-  o.under = 0.0;
+  o.prm = float4(0.0, 0.0, 1.0, 0.0);
+  o.sel = float4(0.0, 0.0, 0.0, 0.0);
   float2 id = float2((float)(iid & 4095u), (float)(iid >> 12));
   float3 h1 = xs_hash32(id + float2(0.37, 211.0));
   float3 h2 = xs_hash32(id + float2(57.1, 419.0));
@@ -708,17 +714,20 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   energy *= lerp(1.0, XS_RADIANCE, saturate((spread - 0.5) / 1.5) * fore);
   // Tiny bright dots look bigger and brighter than they are (irradiation).
   energy *= lerp(XS_SMALL_BOOST, 1.0, saturate((dpx - 1.0) / 3.0));
-  // A soft flake fills only part of its disc; a big, sharp, slow one shows
-  // its whole shape.
+  energy *= w_lo + w_hi;
+  // A big, sharp, slow flake shows its outline (thin arms, lacy edge); the
+  // rest are soft spots that fill XS_FILL of their disc, and near ones far
+  // out of focus become a soft, slightly uneven disc.
   float shape = saturate((dpx - 4.0) / 8.0) * saturate(1.6 - coc / max(dpx, 0.1)) *
                 saturate(1.6 - len / max(dpx * 1.5, 1.0));
-  energy *= lerp(XS_FILL, 1.0, shape);
+  float disc = saturate((coc - 6.0) / 10.0) * (z < XS_FOCUS ? 1.0 : 0.0);
   // Its light spread over the blur and along the streak.
-  float peak = energy * min(1.0, dpx * dpx / (8.0 * sigma2)) * (2.5066 * sigma / (2.5066 * sigma + len));
-  peak *= w_lo + w_hi;
-  if (peak < 0.003) return o;
+  float peak = energy * XS_FILL * min(1.0, dpx * dpx / (8.0 * sigma2)) * (2.5066 * sigma / (2.5066 * sigma + len));
+  if (max(peak, energy * shape) < 0.003) return o;
 
   float ext = 2.5 * sigma + 1.0;
+  if (shape > 0.0) ext = max(ext, 0.5 * dpx + 1.5);
+  if (disc > 0.0) ext = max(ext, 0.57 * (coc + dpx) + 1.0);
   float2 e = len > 1e-3 ? L / len : float2(0.0, 1.0);
   float2 n = float2(-e.y, e.x);
   float2 k = xs_corners[vid];
@@ -726,18 +735,55 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float2 local = p + off - u_origin;
   o.pos = float4(local / u_view * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
   o.q = off;
-  o.geo = float4(L, sigma, peak);
-  o.under = w_hi > 0.0 ? 0.0 : 1.0;
+  o.geo = float4(L, dpx, coc);
+  // The outline: turned at random, rocking and tilting a little as it
+  // sways; the mip level softens it to its size and blur.
+  float texels = XS_SHAPE_TEXELS / max(dpx, 0.5);
+  float lod = max(log2(max(1.0, texels)) + lerp(1.4, 0.6, saturate((dpx - 6.0) / 14.0)),
+                  log2(1.0 + coc * texels));
+  o.prm = float4(energy, h2.z * XS_TAU + 0.3 * sin(phase), 0.82 + 0.18 * abs(cos(0.5 * phase)),
+                 min(lod, XS_SHAPE_LODS - 1.0));
+  o.sel = float4(floor(frac(h3.x * 13.1 + h2.z * 7.7) * XS_SHAPES), shape, disc, w_hi > 0.0 ? 0.0 : 1.0);
   return o;
 }
 
 float4 ps_particle(XsParticle i) : SV_Target {
   float2 L = i.geo.xy;
-  float sigma = i.geo.z;
-  float l2 = dot(L, L);
+  float dpx = i.geo.z;
+  float coc = i.geo.w;
+  float sigma2 = (dpx * dpx + coc * coc) / 8.0 + XS_MIN_SIGMA * XS_MIN_SIGMA;
+  float sigma = sqrt(sigma2);
+  float len = length(L);
+  float l2 = len * len;
   float s = l2 > 1e-6 ? clamp(dot(i.q, L) / l2, -0.5, 0.5) : 0.0;
   float2 r = i.q - L * s;
-  float a = min(i.geo.w * exp(-dot(r, r) / (2.0 * sigma * sigma)), XS_MAX_OPACITY);
+  float d = length(r);
+  // Soft spot: a Gaussian, its light kept along the streak.
+  float soft = min(1.0, dpx * dpx / (8.0 * sigma2)) * exp(-d * d / (2.0 * sigma2)) *
+               (2.5066 * sigma / (2.5066 * sigma + len));
+  [branch] if (i.sel.z > 0.001) {
+    // Far out of focus: a soft disc with an uneven rim, brightest inside.
+    float ang = atan2(r.y, r.x);
+    float seed = i.sel.x * 1.37 + i.prm.y;
+    float rim = 0.5 + 0.5 * sin(3.0 * ang + seed) * cos(2.0 * ang + 2.3 * seed);
+    float R = 0.5 * (coc + dpx) * (0.86 + 0.28 * rim);
+    float disc = pow(saturate(1.0 - d / R), 1.6) * dpx * dpx / max(R * R * 1.68, 1e-3) * (2.0 * R / (2.0 * R + len));
+    soft = lerp(soft, disc, i.sel.z);
+  }
+  float tex = 0.0;
+  [branch] if (i.sel.y > 0.001) {
+    // Sharp: the outline, averaged over its path during the exposure.
+    float sn = sin(i.prm.y), cs = cos(i.prm.y);
+    int taps = (int)clamp(ceil(len / 0.8), 1.0, 24.0);
+    float scale = 0.5 / (XS_SHAPE_EXTENT * max(dpx, 0.5));
+    [loop] for (int k = 0; k < taps; k++) {
+      float2 qk = i.q - L * (((float)k + 0.5) / (float)taps - 0.5);
+      float2 t = float2(cs * qk.x + sn * qk.y, (cs * qk.y - sn * qk.x) / i.prm.z);
+      tex += u_shapes.SampleLevel(u_santa_smp, float3(t * scale + 0.5, i.sel.x), i.prm.w).r;
+    }
+    tex /= (float)taps;
+  }
+  float a = min(i.prm.x * lerp(soft * XS_FILL, tex, i.sel.y), XS_MAX_OPACITY);
   float2 local = i.pos.xy / u_scale;
   bool pile_pass = u_pass > 0.5;
   // Behind the pile (ps_main draws the pile over the flakes in the desktop
@@ -749,7 +795,7 @@ float4 ps_particle(XsParticle i) : SV_Target {
     a *= 1.0 - smoothstep(-0.5, 0.5, h - up);
   }
   // Desktop pass: flakes under Santa go behind him.
-  if (pile_pass && i.under > 0.5 && u_santa_rect.z > 0.0)
+  if (pile_pass && i.sel.w > 0.5 && u_santa_rect.z > 0.0)
     a *= 1.0 - xs_santa(local).a;
   if (a < 0.002) discard;
   return float4(u_color * a, a);

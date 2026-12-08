@@ -26,13 +26,15 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_WRITE_DISCARD,
     D3D11_MAPPED_SUBRESOURCE, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_RESOURCE_MISC_GENERATE_MIPS,
     D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
-    D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
-    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE,
+    D3D11_VIEWPORT, D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device,
+    ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIFactory2};
 use windows::core::{Interface, PCSTR, Result, s};
 
@@ -245,6 +247,8 @@ pub struct Gpu {
     particle_buffer: ID3D11Buffer,
     blend: ID3D11BlendState,
     particle_count: u32,
+    /// Outlines of big, sharp flakes (core::flake_shapes), with mips.
+    shapes: Option<ID3D11ShaderResourceView>,
     /// Santa's sprite sheet (premultiplied BGRA, with mipmaps), and its sampler.
     santa: Option<ID3D11ShaderResourceView>,
     sampler: ID3D11SamplerState,
@@ -341,6 +345,13 @@ impl Gpu {
                     None
                 }
             };
+            let shapes = match shapes_texture(&device) {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    crate::log(&format!("flake shapes: {e}"));
+                    None
+                }
+            };
             let mut sampler = None;
             device.CreateSamplerState(
                 &D3D11_SAMPLER_DESC {
@@ -368,6 +379,7 @@ impl Gpu {
                 particle_buffer: particle_buffer.expect("no particle buffer"),
                 blend: blend.expect("no blend state"),
                 particle_count: 0,
+                shapes,
                 santa,
                 sampler: sampler.expect("no sampler"),
             })
@@ -588,7 +600,7 @@ impl Gpu {
                     Some(self.particle_buffer.clone()),
                 ]),
             );
-            ctx.PSSetShaderResources(0, Some(std::slice::from_ref(&self.santa)));
+            ctx.PSSetShaderResources(0, Some(&[self.santa.clone(), self.shapes.clone()]));
             ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             // The shader writes every pixel (premultiplied, transparent where
             // there is no flake), so no clear and no blending are needed.
@@ -671,6 +683,45 @@ impl Gpu {
             ctx.OMSetRenderTargets(None, None);
         }
         Ok(())
+    }
+}
+
+/// The flake outlines as a texture array: one slice per tile, full mips.
+fn shapes_texture(device: &ID3D11Device) -> Result<ID3D11ShaderResourceView> {
+    use snowdrift::core::flake_shapes::{self, COUNT, TILE};
+    let shapes = flake_shapes::generate(flake_shapes::SEED);
+    let levels = shapes.levels.len();
+    let mut init = Vec::with_capacity(COUNT * levels);
+    for tile in 0..COUNT {
+        for (m, level) in shapes.levels.iter().enumerate() {
+            let side = TILE >> m;
+            init.push(D3D11_SUBRESOURCE_DATA {
+                pSysMem: level[tile * side * side..].as_ptr() as *const c_void,
+                SysMemPitch: side as u32,
+                SysMemSlicePitch: (side * side) as u32,
+            });
+        }
+    }
+    unsafe {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: TILE as u32,
+            Height: TILE as u32,
+            MipLevels: levels as u32,
+            ArraySize: COUNT as u32,
+            Format: DXGI_FORMAT_R8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        device.CreateTexture2D(&desc, Some(init.as_ptr()), Some(&mut texture))?;
+        let mut view = None;
+        device.CreateShaderResourceView(&texture.expect("no texture"), None, Some(&mut view))?;
+        Ok(view.expect("no view"))
     }
 }
 
@@ -770,6 +821,7 @@ fn shader_source(quality: Quality) -> String {
 /// The Realistic style's constants (core::particles) as #defines.
 fn particle_defines() -> String {
     use particles::*;
+    use snowdrift::core::flake_shapes;
     let size_vecs = (SIZE_STEPS + 1).div_ceil(4);
     [
         ("XS_BINS", format!("{BINS}")),
@@ -792,6 +844,19 @@ fn particle_defines() -> String {
         ("XS_FLUTTER", format!("{FLUTTER:.5}")),
         ("XS_FLUTTER_HZ", format!("{FLUTTER_HZ:.5}")),
         ("XS_SMALL_BOOST", format!("{SMALL_BOOST:.4}")),
+        ("XS_SHAPES", format!("{}.0", flake_shapes::COUNT)),
+        ("XS_SHAPE_EXTENT", format!("{:.4}", flake_shapes::EXTENT)),
+        (
+            "XS_SHAPE_TEXELS",
+            format!(
+                "{:.4}",
+                flake_shapes::TILE as f64 / (2.0 * flake_shapes::EXTENT)
+            ),
+        ),
+        (
+            "XS_SHAPE_LODS",
+            format!("{}.0", flake_shapes::TILE.trailing_zeros() + 1),
+        ),
     ]
     .iter()
     .map(|(k, v)| format!("#define {k} {v}\n"))

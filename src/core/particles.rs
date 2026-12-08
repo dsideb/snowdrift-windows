@@ -31,13 +31,15 @@ pub const FOCUS: f64 = 3.0;
 pub const APERTURE: f64 = 0.01;
 /// Smallest blur (px, Gaussian sigma): even a sharp flake is a soft dot.
 pub const MIN_SIGMA: f64 = 0.8;
-/// Shutter time, s: half a frame at 60 fps (SnowPane's shutter at its frame
-/// rate). A flake's streak is the path it covers in this time.
-pub const EXPOSURE: f64 = 0.5 / 60.0;
-/// Light of a flake (opacity it would have as a sharp disc).
-pub const OPACITY: f64 = 0.92;
-/// A soft flake fills only this much of its disc (SnowPane takes it from its
-/// flake shapes); big, sharp, slow flakes show their full shape (fill 1).
+/// Shutter time, s. A flake's streak is the path it covers in this time.
+/// Fitted to the streaks' length and width in Nicolas's SnowPane frames
+/// (2026-12-08; it runs a shutter of half its frame time).
+pub const EXPOSURE: f64 = 1.0 / 80.0;
+/// Light of a flake (opacity it would have as a sharp disc). Fitted with
+/// EXPOSURE on the same frames.
+pub const OPACITY: f64 = 1.1;
+/// A soft flake fills only this much of its disc, about what its outline
+/// covers (core::flake_shapes); big, sharp, slow flakes show the outline.
 /// Measured on Nicolas's pattern frames (2026-12-08).
 pub const FILL: f64 = 0.3;
 /// Flakes under 1 px look up to this much brighter (irradiation).

@@ -3,6 +3,7 @@
 pub mod bottom_pile;
 pub mod drag;
 pub mod falls;
+pub mod flake_shapes;
 pub mod frame_stats;
 pub mod heightmap;
 pub mod icon;
