@@ -73,10 +73,9 @@ pub const WANDER: f64 = 0.08;
 pub const WANDER_SCALE: f64 = 2.0;
 pub const WANDER_PX: f64 = 72.0;
 /// Depth spread: flakes are uniform in z^DEPTH_POWER out to their farthest
-/// depth. 3 is uniform in volume (real snow); less moves some from far away
-/// to the middle distance, so the front flakes are not a layer of their own
-/// (Nicolas 2026-12-08).
-pub const DEPTH_POWER: f64 = 2.5;
+/// depth. 3 is uniform in volume (real snow, SnowPane). Nicolas tried 2.5
+/// (more in the middle distance) on 2026-12-08 and went back to 3.
+pub const DEPTH_POWER: f64 = 3.0;
 /// Near flakes are rarer: only NEAR_KEEP of them at Z_NEAR, all of them from
 /// NEAR_FULL m (Nicolas, 2026-12-08: front flakes too big; matches the count
 /// of wide flakes in SnowPane's frames).
