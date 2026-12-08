@@ -25,11 +25,10 @@ pub const SPACING_RANDOM: f64 = 0.3;
 /// Height (logical px) of the loose band at the front of snow falling in:
 /// each flake joins up to this far behind the front, so the front is ragged.
 pub const FALL_BAND: f64 = 90.0;
-/// At startup the snow first falls faster, by up to this many px/s, easing
-/// back to its normal speed over STARTUP_EASE seconds, so the screen fills
-/// in a few seconds rather than the back layer's 40 s (Nicolas, 2026-12-07).
-pub const STARTUP_BOOST: f64 = 420.0;
-pub const STARTUP_EASE: f64 = 8.0;
+/// At startup each layer starts falling in this many seconds after the
+/// one in front of it began, front layer first, all at their normal speed
+/// (Nicolas, 2026-12-08: a faster first fall did not look right).
+pub const STARTUP_DELAYS: [f64; MAX_LAYERS] = [0.0, 3.0, 6.0, 8.0];
 /// A marker that is not in use: below every row.
 const MARK_OFF: f64 = 1.0e9;
 
@@ -181,8 +180,6 @@ pub struct SnowField {
     prob_b: [f64; MAX_LAYERS],
     /// Top and bottom of the desktop the snow covers, logical px.
     span: (f64, f64),
-    /// Seconds of startup boost left (0: none).
-    boost_left: f64,
     uniforms: Uniforms,
 }
 
@@ -199,7 +196,6 @@ impl SnowField {
             prob_a: [0.0; MAX_LAYERS],
             prob_b: [0.0; MAX_LAYERS],
             span: (0.0, 1080.0),
-            boost_left: 0.0,
             uniforms: Uniforms::default(),
         };
         let s = f64::from(seed);
@@ -251,14 +247,18 @@ impl SnowField {
     }
 
     /// Startup: the screen starts empty and the snow falls in from the top,
-    /// faster at first.
+    /// one layer after the other (STARTUP_DELAYS, front layer first). A
+    /// later layer's front starts above the top by the distance it falls in
+    /// its delay, so it reaches the top that much later.
     pub fn fall_in(&mut self) {
-        for i in 0..self.layers.len() {
+        let n = self.layers.len();
+        for i in 0..n {
             self.mark_a[i] = MARK_OFF;
             self.mark_b[i] = MARK_OFF;
             self.push_front(i, 0.0);
+            let delay = STARTUP_DELAYS[n - 1 - i];
+            self.mark_a[i] -= self.layers[i].fall * delay;
         }
-        self.boost_left = STARTUP_EASE;
         self.fill();
     }
 
@@ -295,22 +295,13 @@ impl SnowField {
         if dt.is_nan() || dt <= 0.0 {
             return;
         }
-        // Startup boost: the extra speed over this step, eased out (k^2,
-        // integrated so the distance does not depend on the frame rate).
-        let mut boost = 0.0;
-        if self.boost_left > 0.0 {
-            let k0 = self.boost_left / STARTUP_EASE;
-            self.boost_left = (self.boost_left - dt).max(0.0);
-            let k1 = self.boost_left / STARTUP_EASE;
-            boost = STARTUP_BOOST * STARTUP_EASE * (k0.powi(3) - k1.powi(3)) / 3.0;
-        }
         let end = self.span.1 + FALL_BAND;
         for (i, l) in self.layers.iter().enumerate() {
             self.off_x[i] = wrap(
                 self.off_x[i] + wind * l.wind_share * dt / l.cell,
                 CELL_PERIOD,
             );
-            let down = l.fall * dt + boost;
+            let down = l.fall * dt;
             self.off_y[i] = wrap(self.off_y[i] + down / l.cell, CELL_PERIOD);
             // The fronts fall with the snow; one past the bottom is done.
             if self.mark_a[i] < MARK_OFF {
@@ -434,31 +425,42 @@ mod tests {
     }
 
     #[test]
-    fn startup_falls_in_faster_then_ends() {
+    fn startup_starts_layers_one_after_the_other() {
         let mut f = screen_field();
         f.fall_in();
         assert!(f.falling_in());
-        assert_eq!(f.uniforms().mark_a, [0.0; 4]);
         assert_eq!(f.uniforms().prob_a, [0.0; 4]);
-        // 1 s in: the back layer's front is well past its normal 28 px.
-        for _ in 0..60 {
+        // Front layer at the top now; the back layer 8 s of its fall above it.
+        assert_eq!(f.mark_a[3], 0.0);
+        assert!((f.mark_a[0] + 8.0 * FALL_BACK).abs() < 1e-9);
+        // 3 s in, the second layer from the front reaches the top.
+        for _ in 0..180 {
             f.step(1.0 / 60.0, 0.0);
         }
-        assert!(f.mark_a[0] > 300.0, "{}", f.mark_a[0]);
-        // The whole boost adds STARTUP_BOOST * STARTUP_EASE / 3 px.
-        let mut g = screen_field();
-        g.fall_in();
-        for _ in 0..(60 * 9) {
-            g.step(1.0 / 60.0, 0.0);
-        }
-        let want = 9.0 * FALL_BACK + STARTUP_BOOST * STARTUP_EASE / 3.0;
-        assert!((g.mark_a[0] - want).abs() < 1e-6 || g.mark_a[0] >= MARK_OFF);
-        // Within a minute every layer has filled the screen.
+        assert!(f.mark_a[2].abs() < 1e-6, "{}", f.mark_a[2]);
+        assert!((f.mark_a[3] - 3.0 * FALL_FRONT).abs() < 1e-6);
+        // Normal speeds: the back layer needs 8 s + (1200 + band) / 28 px/s.
         for _ in 0..(60 * 60) {
-            g.step(1.0 / 60.0, 0.0);
+            f.step(1.0 / 60.0, 0.0);
         }
-        assert!(!g.falling_in());
-        assert_eq!(g.uniforms().mark_a, [MARK_OFF as f32; 4]);
+        assert!(!f.falling_in());
+        assert_eq!(f.uniforms().mark_a, [MARK_OFF as f32; 4]);
+    }
+
+    #[test]
+    fn fewer_layers_use_the_first_delays() {
+        let mut f = SnowField::new(
+            SnowParams {
+                layers: 2,
+                ..Default::default()
+            },
+            1,
+        );
+        f.set_span(0.0, 1200.0);
+        f.fall_in();
+        let back = f.layers()[0].fall;
+        assert_eq!(f.mark_a[1], 0.0);
+        assert!((f.mark_a[0] + 3.0 * back).abs() < 1e-9);
     }
 
     #[test]
