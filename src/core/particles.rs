@@ -14,8 +14,9 @@
 //! flake smears into a streak over the exposure time, and each flake keeps its
 //! light when it spreads, so small and blurred flakes are faint. The camera,
 //! lens, flake sizes, fall speeds and density curve use SnowPane's values
-//! (read from its app, 2026-12-08) so the look matches it (Nicolas's goal);
-//! the code is our own.
+//! (read from its app, 2026-12-08) so the look matches it (Nicolas's goal),
+//! then checked against frames of SnowPane over a test pattern (speeds,
+//! streak sizes, opacity); the code is our own.
 
 /// Camera: the viewer sits 65 cm from a 96 dpi screen, so the focal length
 /// in logical px is 0.65 m / (25.4 mm / 96) (SnowPane's camera).
@@ -30,13 +31,15 @@ pub const FOCUS: f64 = 3.0;
 pub const APERTURE: f64 = 0.01;
 /// Smallest blur (px, Gaussian sigma): even a sharp flake is a soft dot.
 pub const MIN_SIGMA: f64 = 0.8;
-/// Shutter time, s: half a frame at 30 fps (Snowdrift's default frame rate,
-/// SnowPane's shutter). A flake's streak is the path it covers in this time.
-pub const EXPOSURE: f64 = 0.5 / 30.0;
-/// Light of a flake (opacity it would have as a sharp disc): a flake's own
-/// opacity (0.92) times how much of its disc it fills. The fill is a guess
-/// (SnowPane takes it from its flake shape textures).
-pub const OPACITY: f64 = 0.92 * 0.4;
+/// Shutter time, s: half a frame at 60 fps (SnowPane's shutter at its frame
+/// rate). A flake's streak is the path it covers in this time.
+pub const EXPOSURE: f64 = 0.5 / 60.0;
+/// Light of a flake (opacity it would have as a sharp disc).
+pub const OPACITY: f64 = 0.92;
+/// A soft flake fills only this much of its disc (SnowPane takes it from its
+/// flake shapes); big, sharp, slow flakes show their full shape (fill 1).
+/// Measured on Nicolas's pattern frames (2026-12-08).
+pub const FILL: f64 = 0.3;
 /// Flakes under 1 px look up to this much brighter (irradiation).
 pub const SMALL_BOOST: f64 = 1.25;
 /// Out-of-focus near flakes keep up to this much more light (bright bokeh).
@@ -47,9 +50,10 @@ pub const FOG_DIST: f64 = 20.0;
 pub const FOG_LOSS: f64 = 0.45;
 /// No pixel of a flake is more opaque than this: flakes stay see-through.
 pub const MAX_OPACITY: f64 = 0.8;
-/// Fall speed in the air, m/s, at fall-speed 1: about the terminal velocity
-/// of the usual 2-5 mm aggregates (each depth bin varies it by ±15 %).
-pub const FALL: f64 = 0.55;
+/// Fall speed in the air, m/s, at fall-speed 1 (each depth bin varies it by
+/// ±15 %). Measured on SnowPane's frames: about twice the terminal velocity
+/// its flake data gives (median 25 px per frame at 30 fps).
+pub const FALL: f64 = 1.1;
 /// Sway: amplitude FLUTTER × diameter, about FLUTTER_HZ turns a second
 /// (fewer for big flakes).
 pub const FLUTTER: f64 = 2.6;

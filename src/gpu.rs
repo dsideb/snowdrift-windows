@@ -782,6 +782,7 @@ fn particle_defines() -> String {
         ("XS_MIN_SIGMA", format!("{MIN_SIGMA:.4}")),
         ("XS_EXPOSURE", format!("{EXPOSURE:.6}")),
         ("XS_OPACITY", format!("{OPACITY:.4}")),
+        ("XS_FILL", format!("{FILL:.4}")),
         ("XS_RADIANCE", format!("{RADIANCE:.4}")),
         ("XS_FOG_DIST", format!("{FOG_DIST:.4}")),
         ("XS_FOG_LOSS", format!("{FOG_LOSS:.4}")),

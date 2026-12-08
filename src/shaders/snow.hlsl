@@ -705,6 +705,11 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   energy *= lerp(1.0, XS_RADIANCE, saturate((spread - 0.5) / 1.5) * fore);
   // Tiny bright dots look bigger and brighter than they are (irradiation).
   energy *= lerp(XS_SMALL_BOOST, 1.0, saturate((dpx - 1.0) / 3.0));
+  // A soft flake fills only part of its disc; a big, sharp, slow one shows
+  // its whole shape.
+  float shape = saturate((dpx - 4.0) / 8.0) * saturate(1.6 - coc / max(dpx, 0.1)) *
+                saturate(1.6 - len / max(dpx * 1.5, 1.0));
+  energy *= lerp(XS_FILL, 1.0, shape);
   // Its light spread over the blur and along the streak.
   float peak = energy * min(1.0, dpx * dpx / (8.0 * sigma2)) * (2.5066 * sigma / (2.5066 * sigma + len));
   peak *= w_lo + w_hi;
