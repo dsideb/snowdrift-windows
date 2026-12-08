@@ -34,6 +34,20 @@ const MARK_OFF: f64 = 1.0e9;
 
 pub const MAX_LAYERS: usize = 4;
 
+use super::particles::Particles;
+
+/// The look of the falling snow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    /// Round flakes, as on GNOME.
+    #[default]
+    Classic,
+    /// A camera's view of snow in 3D: soft, see-through flakes, streaked by
+    /// their motion, blurred out of focus near and far (core::particles).
+    /// Drawn as one small quad per flake instead of Classic's layers.
+    Realistic,
+}
+
 /// Neighbourhood the shader searches per layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
@@ -56,6 +70,7 @@ pub struct SnowParams {
     /// Number of depth layers, 1..MAX_LAYERS.
     pub layers: usize,
     pub quality: Quality,
+    pub style: Style,
 }
 
 impl Default for SnowParams {
@@ -67,6 +82,7 @@ impl Default for SnowParams {
             fall_speed: 1.0,
             layers: 4,
             quality: Quality::Smooth,
+            style: Style::Classic,
         }
     }
 }
@@ -90,6 +106,10 @@ pub struct Layer {
     /// Share of the wind speed this layer moves with.
     pub wind_share: f64,
     pub alpha: f64,
+    /// Snow this layer adds to a flat pile, px of height per second (see
+    /// heightmap::snowfall_rate). Realistic keeps Classic's layers for this
+    /// (not drawn), so piles grow at the same pace with either look.
+    pub flux: f64,
 }
 
 /// Clamps and normalises user-supplied parameters. Never panics.
@@ -108,27 +128,35 @@ pub fn sanitize(p: SnowParams) -> SnowParams {
         fall_speed: finite(p.fall_speed, d.fall_speed).clamp(0.1, 5.0),
         layers: p.layers.clamp(1, MAX_LAYERS),
         quality: p.quality,
+        style: p.style,
     }
 }
 
 /// Per-layer constants for a parameter set, back layer first.
 pub fn build_layers(params: SnowParams) -> Vec<Layer> {
     let p = sanitize(params);
+    let depth = |i: usize| {
+        if p.layers == 1 {
+            1.0
+        } else {
+            i as f64 / (p.layers - 1) as f64
+        }
+    };
     (0..p.layers)
         .map(|i| {
-            let depth = if p.layers == 1 {
-                1.0
-            } else {
-                i as f64 / (p.layers - 1) as f64
-            };
+            let depth = depth(i);
             let diameter = lerp(p.size_min, p.size_max, depth);
             let cell = diameter / (2.0 * RADIUS);
+            let probability = (p.density * (cell / DENSITY_SPACING).powi(2)).clamp(0.0, 1.0);
+            let fall = lerp(FALL_BACK, FALL_FRONT, depth) * p.fall_speed;
+            let r = 0.8 * RADIUS;
             Layer {
                 cell,
-                probability: (p.density * (cell / DENSITY_SPACING).powi(2)).clamp(0.0, 1.0),
-                fall: lerp(FALL_BACK, FALL_FRONT, depth) * p.fall_speed,
+                probability,
+                fall,
                 wind_share: lerp(WIND_BACK, WIND_FRONT, depth),
                 alpha: lerp(ALPHA_BACK, ALPHA_FRONT, depth),
+                flux: probability * fall * std::f64::consts::PI * r * r,
             }
         })
         .collect()
@@ -184,6 +212,9 @@ pub struct SnowField {
     /// not starting up). Snow lies on windows and piles only once it got there.
     startup_front: Option<f64>,
     uniforms: Uniforms,
+    /// Realistic style: the layers are not drawn, the particles are.
+    realistic: bool,
+    particles: Particles,
 }
 
 impl SnowField {
@@ -201,6 +232,8 @@ impl SnowField {
             span: (0.0, 1080.0),
             startup_front: None,
             uniforms: Uniforms::default(),
+            realistic: false,
+            particles: Particles::new(seed),
         };
         let s = f64::from(seed);
         for i in 0..MAX_LAYERS {
@@ -216,7 +249,18 @@ impl SnowField {
     /// density by falling in from the top; one whose size changed is a new
     /// grid and changes at once.
     pub fn set_params(&mut self, params: SnowParams) {
-        let old: Vec<Layer> = std::mem::take(&mut self.layers);
+        let p = sanitize(params);
+        let was_realistic = self.realistic;
+        self.realistic = p.style == Style::Realistic;
+        self.particles
+            .set_params(self.realistic, p.density, p.fall_speed, p.layers);
+        let old: Vec<Layer> = if was_realistic == self.realistic {
+            std::mem::take(&mut self.layers)
+        } else {
+            // Another style: its snow is simply there (no fall-in).
+            self.layers.clear();
+            Vec::new()
+        };
         self.layers = build_layers(params);
         for i in 0..MAX_LAYERS {
             let l = self.layers.get(i).copied();
@@ -238,6 +282,10 @@ impl SnowField {
             self.uniforms.cell[i] = l.map_or(0.0, |l| l.cell as f32);
             self.uniforms.prob[i] = l.map_or(0.0, |l| l.probability as f32);
             self.uniforms.alpha[i] = l.map_or(0.0, |l| l.alpha as f32);
+            // Realistic: the layers only feed the piles; the particles draw.
+            if self.realistic {
+                self.uniforms.cell[i] = 0.0;
+            }
         }
         self.fill();
     }
@@ -248,6 +296,18 @@ impl SnowField {
         if top.is_finite() && bottom.is_finite() && bottom > top {
             self.span = (top, bottom);
         }
+    }
+
+    /// The whole desktop, logical px: the span, and the area the Realistic
+    /// flakes repeat over.
+    pub fn set_area(&mut self, left: f64, top: f64, right: f64, bottom: f64) {
+        self.set_span(top, bottom);
+        self.particles.set_area(left, top, right, bottom);
+    }
+
+    /// The Realistic snow (core::particles).
+    pub fn particles(&self) -> &Particles {
+        &self.particles
     }
 
     /// Startup: the screen starts empty and the snow falls in from the top,
@@ -264,6 +324,7 @@ impl SnowField {
             self.mark_a[i] -= self.layers[i].fall * delay;
         }
         self.startup_front = (n > 0).then_some(self.span.0);
+        self.particles.fall_in();
         self.fill();
     }
 
@@ -271,6 +332,9 @@ impl SnowField {
     /// fallen to desktop y `y` (logical px): nothing can have landed there.
     /// `f64::MAX`: true once it is past the bottom of every screen.
     pub fn snow_reached(&self, y: f64) -> bool {
+        if self.realistic {
+            return self.particles.snow_reached(y);
+        }
         self.startup_front.is_none_or(|f| f >= y)
     }
 
@@ -295,6 +359,9 @@ impl SnowField {
 
     /// True while some snow is still falling in.
     pub fn falling_in(&self) -> bool {
+        if self.realistic {
+            return self.particles.falling_in();
+        }
         self.mark_a.iter().any(|&m| m < MARK_OFF)
     }
 
@@ -333,6 +400,7 @@ impl SnowField {
             }
         }
         self.time = wrap(self.time + dt, TIME_PERIOD);
+        self.particles.step(dt, wind);
         self.fill();
     }
 
@@ -387,6 +455,7 @@ mod tests {
             fall_speed: 100.0,
             layers: 9,
             quality: Quality::Fast,
+            style: Style::Realistic,
         });
         assert_eq!(p.density, 0.5);
         assert_eq!((p.size_min, p.size_max), (3.0, 30.0));
@@ -524,5 +593,28 @@ mod tests {
             ..Default::default()
         });
         assert!(!f.falling_in());
+    }
+
+    #[test]
+    fn realistic_hides_the_layers_but_keeps_pile_growth() {
+        let realistic = SnowParams {
+            style: Style::Realistic,
+            ..Default::default()
+        };
+        let mut f = SnowField::new(SnowParams::default(), 0);
+        let classic = f.layers().to_vec();
+        assert_eq!(f.particles().instances(), 0);
+        f.set_params(realistic);
+        assert_eq!(f.layers(), &classic[..]);
+        assert_eq!(f.uniforms().cell, [0.0; 4]);
+        assert!(f.particles().instances() > 0);
+        // Switching style does not fall in; startup does, with the particles.
+        assert!(!f.falling_in());
+        f.fall_in();
+        assert!(f.falling_in());
+        assert!(!f.snow_reached(500.0));
+        f.set_params(SnowParams::default());
+        assert!(f.uniforms().cell[0] > 0.0);
+        assert_eq!(f.particles().instances(), 0);
     }
 }

@@ -18,7 +18,7 @@ use snowdrift::core::ledges::{Ledges, WindowInfo};
 use snowdrift::core::rng::Rng;
 use snowdrift::core::santa::{Area, Pose, SANTA_SHEET, Santa};
 use snowdrift::core::settings::{SantaMonitors, Settings};
-use snowdrift::core::snowfield::{Quality, SnowField, expected_flakes};
+use snowdrift::core::snowfield::{Quality, SnowField, Style, expected_flakes};
 use snowdrift::core::spans::Rect;
 use snowdrift::core::spindrift::{MAX_INTENSITY, Spindrift};
 use snowdrift::core::wind::Wind;
@@ -80,7 +80,7 @@ pub struct Options {
 }
 
 impl Options {
-    /// `--stats --divisor N --quality smooth|fast --layers N --density X
+    /// `--stats --divisor N --quality smooth|fast --style classic|realistic --layers N --density X
     ///  --wind X --gusts X --pile-growth X --no-pile --settings --write-icon PATH`
     pub fn from_args(saved: Settings) -> Self {
         let mut o = Self {
@@ -121,6 +121,13 @@ impl Options {
                     s.snow.quality = match it.next().map(String::as_str) {
                         Some("fast") => Quality::Fast,
                         _ => Quality::Smooth,
+                    };
+                    o.save = false;
+                }
+                "--style" => {
+                    s.snow.style = match it.next().map(String::as_str) {
+                        Some("realistic") => Style::Realistic,
+                        _ => Style::Classic,
                     };
                     o.save = false;
                 }
@@ -377,17 +384,19 @@ impl App {
         }
         // Snow falling in starts at the top of the highest monitor and ends
         // past the bottom of the lowest.
-        let (top, bottom) = self
-            .overlays
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(t, b), o| {
+        let (left, top, right, bottom) = self.overlays.iter().fold(
+            (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+            |(l, t, r, b), o| {
                 let s = f64::from(o.monitor.scale);
                 (
+                    l.min(f64::from(o.rect.left) / s),
                     t.min(f64::from(o.rect.top) / s),
+                    r.max(f64::from(o.rect.right) / s),
                     b.max(f64::from(o.rect.bottom) / s),
                 )
-            });
-        self.field.set_span(top, bottom);
+            },
+        );
+        self.field.set_area(left, top, right, bottom);
         self.neighbours = neighbours(&self.overlays);
         self.apply_seams();
         self.update_pile_layers()?;
@@ -1009,6 +1018,13 @@ impl App {
             .pile_layer
             .as_ref()
             .and_then(|l| self.santa_in(l.rect, self.overlays[i].monitor.scale));
+        let flakes = if self.empty {
+            0
+        } else {
+            self.field.particles().instances()
+        };
+        self.gpu
+            .upload_particles(self.field.particles().uniforms(), flakes)?;
         let o = &mut self.overlays[i];
         let r = o.rect;
         let scale = o.monitor.scale;
@@ -1173,7 +1189,7 @@ impl App {
         let old = self.settings;
         self.settings = s;
         if s.snow.quality != old.snow.quality {
-            self.gpu.set_quality(s.snow.quality)?;
+            self.gpu.set_shader(s.snow.quality)?;
         }
         if s.snow != old.snow {
             self.field.set_params(s.snow);
