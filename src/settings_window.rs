@@ -1,5 +1,5 @@
 //! The settings window: six tabs (Snow, Wind, Spindrift, Snow piles, Santa,
-//! Behaviour) in the style of Windows 10, light or dark. Every change applies
+//! Application) in the style of Windows 10, light or dark. Every change applies
 //! at once and is saved; there is no OK or Apply. One window at a time;
 //! opening it again brings it to the front.
 //!
@@ -24,7 +24,7 @@ use snowdrift::core::santa::limits as santa_limits;
 use snowdrift::core::settings::{
     MAX_DIVISOR, Monitors, PileSettings, SantaMonitors, Settings, UiTheme, range,
 };
-use snowdrift::core::snowfield::{SnowParams, Style};
+use snowdrift::core::snowfield::Style;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
@@ -214,7 +214,10 @@ fn pct(v: f64) -> i32 {
     (v * 100.0).round() as i32
 }
 
+/// Each snow style keeps its own Snow tab values but the amount and the
+/// monitors (core::settings::StyleSettings).
 const SNOW_ROWS: &[Row] = &[
+    Row::Combo(ID_MONITORS, "Snow on"),
     Row::Combo(ID_STYLE, "Snow style"),
     Row::Slider(Slider {
         id: 100,
@@ -543,8 +546,7 @@ const SANTA_ROWS: &[Row] = &[
     Row::Combo(ID_SANTA_MONITORS, "Santa flies over"),
 ];
 
-const BEHAVIOUR_ROWS: &[Row] = &[
-    Row::Combo(ID_MONITORS, "Snow on"),
+const APPLICATION_ROWS: &[Row] = &[
     Row::Combo(ID_RATE, "Frame rate"),
     Row::Toggle(ID_BATTERY, "Pause the snow on battery"),
     Row::Toggle(
@@ -562,12 +564,10 @@ static TABS: [Tab; 6] = [
         name: "Snow",
         rows: SNOW_ROWS,
         reset: |s, d| {
-            s.snow = SnowParams {
-                style: s.snow.style,
-                ..d.snow
-            };
-            s.placement = d.placement;
-            s.coverage = d.coverage;
+            // The current style's own defaults.
+            s.reset_style();
+            s.snow.density = d.snow.density;
+            s.monitors = d.monitors;
         },
     },
     Tab {
@@ -602,10 +602,9 @@ static TABS: [Tab; 6] = [
         reset: |s, d| s.santa = d.santa,
     },
     Tab {
-        name: "Behaviour",
-        rows: BEHAVIOUR_ROWS,
+        name: "Application",
+        rows: APPLICATION_ROWS,
         reset: |s, d| {
-            s.monitors = d.monitors;
             s.frame_divisor = d.frame_divisor;
             s.pause_on_battery = d.pause_on_battery;
             s.pause_without_animations = d.pause_without_animations;
@@ -788,13 +787,11 @@ fn combo_set(id: i32, i: usize) {
                 SantaMonitors::All
             }
         }
-        ID_STYLE => {
-            s.snow.style = if i == 1 {
-                Style::Realistic
-            } else {
-                Style::Classic
-            }
-        }
+        ID_STYLE => s.switch_style(if i == 1 {
+            Style::Realistic
+        } else {
+            Style::Classic
+        }),
         ID_THEME => {
             s.ui_theme = match i {
                 1 => UiTheme::Light,
@@ -2171,8 +2168,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let i = SendMessageW(ctrl, CB_GETCURSEL, None, None).0;
                         if i >= 0 {
                             uia::combo_value_changed(ctrl);
-                            let theme = store::current().ui_theme;
+                            let before = store::current();
+                            let theme = before.ui_theme;
                             combo_set(id, i as usize);
+                            if store::current().snow.style != before.snow.style {
+                                // The new style's own Snow tab values.
+                                refresh(hwnd);
+                            }
                             sync_enabled(hwnd, &store::current());
                             if store::current().ui_theme != theme {
                                 // Not while the list is still in its own notification.

@@ -8,7 +8,7 @@ look.
 ## The window
 
 Six tabs: **Snow**, **Wind**, **Spindrift**, **Snow piles**, **Santa**,
-**Behaviour**. "Reset to defaults" resets the tab shown. Ctrl+Tab and
+**Application** (Behaviour before 0.12.0). "Reset to defaults" resets the tab shown. Ctrl+Tab and
 Ctrl+Page Down / Page Up switch tabs; arrows move between tabs when one has the
 focus.
 
@@ -38,7 +38,7 @@ so typing "120" never applies "1" on the way); a value out of range is
 clamped, anything else puts the old value back. Min/max pairs push each other
 (flake sizes, pile depths, Santa sizes, spindrift heights).
 
-Theme: "Settings theme" on the Behaviour tab: Same as system (default,
+Theme: "Settings theme" on the Application tab: Same as system (default,
 "Choose your default app mode"), Light or Dark. The accent colour is the
 user's (`HKCU\Software\Microsoft\Windows\DWM\AccentColor`, lighter on dark);
 the title bar follows the theme (`DWMWA_USE_IMMERSIVE_DARK_MODE`). The window
@@ -54,10 +54,10 @@ Labels changed: "Snow falls" is "Behind windows" or "In front of windows";
 | Wind | Gust length, Randomness | `gust-seconds`, `wind-randomness` (were in settings.ini only) |
 | Spindrift | Opacity, height in light wind, height in a gale, streak size, for the bright streams and the haze | `spindrift-streams-*`, `spindrift-haze-*` |
 | Snow piles | Wind erosion on windows | `pile-window-erosion` (was in settings.ini only) |
-| Behaviour | Snow on: all monitors, the main one, or one display | `enabled-on-monitors` |
-| Behaviour | Pause the snow while Windows animations are off | `pause-without-animations` |
-| Behaviour | Log frame statistics every 10 seconds | `debug-stats` |
-| Behaviour | Settings theme: Same as system, Light, Dark | `settings-theme` (Windows only) |
+| Snow | Snow on: all monitors, the main one, or one display | `enabled-on-monitors` |
+| Application | Pause the snow while Windows animations are off | `pause-without-animations` |
+| Application | Log frame statistics every 10 seconds | `debug-stats` |
+| Application | Settings theme: Same as system, Light, Dark | `settings-theme` (Windows only) |
 
 - `enabled-on-monitors` takes `all`, `primary`, display numbers or a mix
   (`primary, 3`). Numbers are the n of Windows' `\\.\DISPLAYn` device names,
