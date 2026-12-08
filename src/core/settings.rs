@@ -219,9 +219,11 @@ impl Default for PileSettings {
 
 /// The Snow tab settings each snow style keeps for itself, with defaults
 /// of its own (Nicolas, 2026-12-08): switching style brings back what was
-/// set for that style. The amount of snow and the monitors are shared.
+/// set for that style. The monitors are shared.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StyleSettings {
+    /// Amount of snow.
+    pub density: f64,
     pub size: f64,
     pub fall_speed: f64,
     /// Used by Classic only.
@@ -236,6 +238,7 @@ impl StyleSettings {
     pub fn defaults(style: Style) -> Self {
         match style {
             Style::Classic => Self {
+                density: 0.5,
                 size: 1.0,
                 fall_speed: 1.0,
                 sway: 1.0,
@@ -243,6 +246,7 @@ impl StyleSettings {
                 coverage: 0.25,
             },
             Style::Realistic => Self {
+                density: 0.5,
                 size: 1.0,
                 fall_speed: 1.0,
                 sway: 1.0,
@@ -331,6 +335,7 @@ impl Settings {
     /// The current style's Snow tab values, as they are now.
     pub fn style_settings(&self) -> StyleSettings {
         StyleSettings {
+            density: self.snow.density,
             size: self.snow.size,
             fall_speed: self.snow.fall_speed,
             sway: self.snow.sway,
@@ -340,6 +345,7 @@ impl Settings {
     }
 
     fn load_style(&mut self, v: StyleSettings) {
+        self.snow.density = v.density;
         self.snow.size = v.size;
         self.snow.fall_speed = v.fall_speed;
         self.snow.sway = v.sway;
@@ -408,6 +414,7 @@ impl Settings {
         for style in STYLES {
             let dv = StyleSettings::defaults(style);
             let v = &mut self.styles[style_index(style)];
+            v.density = clamp(v.density, range::DENSITY, dv.density);
             v.size = clamp(v.size, range::SIZE, dv.size);
             v.fall_speed = clamp(v.fall_speed, range::FALL_SPEED, dv.fall_speed);
             v.sway = clamp(v.sway, (0.0, 2.0), dv.sway);
@@ -438,11 +445,13 @@ impl Settings {
                 };
                 let k = style_key(st);
                 format!(
-                    "{k}-snow-size = {}\n\
+                    "{k}-density = {}\n\
+                     {k}-snow-size = {}\n\
                      {k}-fall-speed = {}\n\
                      {k}-sway = {}\n\
                      {k}-snow-placement = {}\n\
                      {k}-coverage = {}\n",
+                    v.density,
                     v.size,
                     v.fall_speed,
                     v.sway,
@@ -478,7 +487,6 @@ impl Settings {
         let haze = drift("haze", &p.haze);
         format!(
             "# Snowdrift settings. Edited by the settings window; safe to edit by hand.\n\
-             density = {}\n\
              style = {style}\n\
              {styles}\
              wind = {}\n\
@@ -514,7 +522,6 @@ impl Settings {
              debug-stats = {}\n\
              settings-theme = {theme}\n\
              paused = {}\n",
-            s.density,
             w.enabled,
             w.strength,
             w.gusts_per_minute,
@@ -552,11 +559,12 @@ impl Settings {
         // go to the style the file was saved with, unless it has its own.
         // Per field (size, fall speed, sway, placement, coverage): the old
         // key's value, and which styles had their own.
+        let mut legacy_density = None;
         let mut legacy_size = None;
         let mut legacy_fall = None;
         let mut legacy_placement = None;
         let mut legacy_coverage = None;
-        let mut own = [[false; 5]; 2];
+        let mut own = [[false; 6]; 2];
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -573,7 +581,7 @@ impl Settings {
                 _ => None,
             };
             match key {
-                "density" => set(&mut o.snow.density, num(value)),
+                "density" => legacy_density = num(value),
                 "snow-size" => legacy_size = num(value),
                 "fall-speed" => legacy_fall = num(value),
                 "snow-placement" => legacy_placement = parse_placement(value),
@@ -597,6 +605,7 @@ impl Settings {
                         "sway" => (2, put(&mut v.sway, num(value))),
                         "snow-placement" => (3, put(&mut v.placement, parse_placement(value))),
                         "coverage" => (4, put(&mut v.coverage, num(value))),
+                        "density" => (5, put(&mut v.density, num(value))),
                         _ => (0, false),
                     };
                     own[i][f] |= known;
@@ -674,6 +683,9 @@ impl Settings {
         }
         if !own[i][4] {
             set(&mut v.coverage, legacy_coverage);
+        }
+        if !own[i][5] {
+            set(&mut v.density, legacy_density);
         }
         o.load_style(o.styles[i]);
         o.sanitized()
@@ -859,13 +871,14 @@ mod tests {
             s.style_settings(),
             StyleSettings::defaults(Style::Realistic)
         );
-        assert_eq!(s.snow.density, 0.8, "the amount is shared");
+        assert_eq!(s.snow.density, 0.5, "each style has its own amount");
         s.snow.fall_speed = 1.5;
         let s = Settings::from_text(&s.sanitized().to_text());
         assert_eq!(s.snow.fall_speed, 1.5);
         let mut s = s;
         s.switch_style(Style::Classic);
         assert_eq!((s.snow.size, s.placement), (2.0, Placement::AboveWindows));
+        assert_eq!(s.snow.density, 0.8);
         s.reset_style();
         assert_eq!(s.style_settings(), StyleSettings::defaults(Style::Classic));
     }

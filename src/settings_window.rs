@@ -214,10 +214,9 @@ fn pct(v: f64) -> i32 {
     (v * 100.0).round() as i32
 }
 
-/// Each snow style keeps its own Snow tab values but the amount and the
-/// monitors (core::settings::StyleSettings).
+/// Each snow style keeps its own Snow tab values but the monitors
+/// (core::settings::StyleSettings).
 const SNOW_ROWS: &[Row] = &[
-    Row::Combo(ID_MONITORS, "Snow on"),
     Row::Combo(ID_STYLE, "Snow style"),
     Row::Slider(Slider {
         id: 100,
@@ -270,6 +269,7 @@ const SNOW_ROWS: &[Row] = &[
         get: |s| pct(s.coverage),
         set: |s, v| s.coverage = f64::from(v) / 100.0,
     }),
+    Row::Combo(ID_MONITORS, "Snow on"),
 ];
 
 const WIND_ROWS: &[Row] = &[
@@ -566,7 +566,6 @@ static TABS: [Tab; 6] = [
         reset: |s, d| {
             // The current style's own defaults.
             s.reset_style();
-            s.snow.density = d.snow.density;
             s.monitors = d.monitors;
         },
     },
