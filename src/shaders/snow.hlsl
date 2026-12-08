@@ -636,10 +636,10 @@ struct XsParticle {
 
 float xs_pt_size(float u) {
   float k = u * XS_SIZE_STEPS;
-  int i = min((int)k, XS_SIZE_STEPS - 1);
-  float a = u_pt_size[i / 4][i % 4];
-  int j = i + 1;
-  float b = u_pt_size[j / 4][j % 4];
+  uint i = min((uint)k, (uint)(XS_SIZE_STEPS - 1));
+  float a = u_pt_size[i / 4u][i % 4u];
+  uint j = i + 1u;
+  float b = u_pt_size[j / 4u][j % 4u];
   return lerp(a, b, k - (float)i);
 }
 
@@ -665,7 +665,8 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float d = xs_pt_size(h1.x);
   float zmax = min(d * XS_FOCAL / u_pt_cam.x, u_pt_cam.y);
   float znp = pow(XS_Z_NEAR, XS_DEPTH_POWER);
-  float z = pow(znp + h1.y * (pow(zmax, XS_DEPTH_POWER) - znp), 1.0 / XS_DEPTH_POWER);
+  float zp = znp + h1.y * max(pow(max(zmax, XS_Z_NEAR), XS_DEPTH_POWER) - znp, 0.0);
+  float z = pow(max(zp, znp), 1.0 / XS_DEPTH_POWER);
   float t = (1.0 / z - 1.0 / u_pt_cam.y) / (1.0 / XS_Z_NEAR - 1.0 / u_pt_cam.y);
   int b = clamp((int)(t * XS_BINS), 0, XS_BINS - 1);
   float4 bin = u_pt_bin[b];
