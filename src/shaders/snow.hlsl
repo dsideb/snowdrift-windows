@@ -1,36 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Falling snow, drawn procedurally: no textures, no per-flake data.
-// Port of the flake and bottom-pile parts of snowdrift-gnome's
-// src/shaders/snow.frag.glsl; keep the two in step. Shader model 4.0
-// (feature level 10_0 and up).
+// Falling snow and the bottom pile. Port of the flake and bottom-pile parts
+// of snowdrift-gnome's src/shaders/snow.frag.glsl; keep the two in step.
+// Shader model 4.0 (feature level 10_0 and up).
 //
-// The app prepends #defines from src/core/snowfield.rs (XS_CELL_PERIOD,
-// XS_TIME_PERIOD, XS_RADIUS, XS_WOBBLE, XS_WOBBLE_TURNS_MIN/MAX,
-// XS_SPACING_RANDOM, XS_FALL_BAND) and, from
+// The app prepends #defines from src/core/snowfield.rs (XS_TIME_PERIOD,
+// XS_FALL_BAND), src/core/particles.rs (XS_BINS ...) and, from
 // src/core/heightmap.rs, XS_PILE_SAMPLES, XS_PILE_VECS (samples / 4) and
 // XS_PILE_STEP_SECONDS.
 //
-// The same pass draws the snow pile at the bottom of the monitor (heights
-// from src/core/heightmap.rs in a second constant buffer, uploaded only when
-// the pile changed): flakes disappear where they reach the pile, and the pile
-// costs no extra draw. In strong wind it also draws spindrift: streaks of
-// snow blown off the pile's crests (the pile's erosion itself is CPU work in
-// the heightmap; this is only its visible part, src/core/spindrift.rs).
-//
-// Up to four depth layers. Each layer is a grid of square cells with at most
-// one flake per cell; a pixel only looks at nearby cells, so the cost does not
-// depend on how many flakes there are. Which cells hold a flake follows an
-// ordered-dither pattern (xs_threshold), so flakes are evenly spread, and
-// each row of cells is shifted sideways at random so they do not line up. Per-layer values are packed in float4s
-// (x = back layer ... w = front layer).
+// Two draws per window. ps_main, a full-screen triangle, draws the snow pile
+// at the bottom of the monitor (heights from src/core/heightmap.rs in a
+// second constant buffer, uploaded only when the pile changed), Santa and,
+// in strong wind, spindrift: streaks of snow blown off the pile's crests
+// (the pile's erosion itself is CPU work in the heightmap; this is only its
+// visible part, src/core/spindrift.rs), and in the overlay the snow
+// crumbling off windows. Then vs_particle / ps_particle draw the falling
+// flakes, one small quad each, both styles (Classic round dots, Realistic
+// camera flakes); flakes end where they reach the pile and go behind Santa.
 
 cbuffer Snow : register(b0) {
-  float4 u_cell;   // cell size, logical px; 0 = layer off
-  float4 u_prob;   // probability that a cell has a flake
-  float4 u_alpha;  // layer opacity
-  float4 u_offx;   // grid offset, cells, wrapped at XS_CELL_PERIOD
-  float4 u_offy;
   float3 u_color;  // flake colour, not premultiplied
   float u_time;    // seconds, wrapped at XS_TIME_PERIOD
   float2 u_origin; // this monitor's top-left in logical px (keeps the pattern continuous across monitors)
@@ -52,18 +41,10 @@ cbuffer Snow : register(b0) {
   float4 u_haze;   // diffuse haze: same layout
   float u_haze_size; // haze height, 0..1 like |u_drift.x| but shrinking more slowly than it fades
   float3 u_pad3;
-  float4 u_lay_lo;  // weights of the layers this pass draws (desktop pass: under Santa)
-  float4 u_lay_hi;  // desktop pass: the layers over Santa (the front one)
+  float4 u_split;   // depths this pass draws (0 far .. 1 near, src/core/layers.rs): [x, y)
+                    // (desktop pass: under Santa) and, desktop pass only, [z, w) over Santa
   float4 u_santa_rect;  // Santa in this window, logical px: x, y, width, height (0: none)
   float4 u_santa_frame; // frame, frames in the sheet, mirrored (0/1), texture LOD
-  // Fall-in (src/core/snowfield.rs, SnowField): per layer, the desktop y
-  // (logical px) of the older and newer fronts of snow falling in, and the
-  // probability of the rows below each (1e9: no front). Rows above both
-  // fronts use u_prob.
-  float4 u_mark_a;
-  float4 u_mark_b;
-  float4 u_prob_a;
-  float4 u_prob_b;
 };
 
 // Santa's sprite sheet: one horizontal strip of frames, premultiplied, with mips.
@@ -98,10 +79,6 @@ cbuffer Falls : register(b3) {
 
 #define XS_TAU 6.28318530718
 
-// Each flake stays inside its own cell (wobble included), so a pixel only
-// checks the cell under it.
-#define XS_MARGIN (XS_RADIUS + XS_WOBBLE + 0.02)
-
 // Full-screen triangle, no vertex buffer.
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
   float2 uv = float2((id << 1) & 2, id & 2);
@@ -124,105 +101,6 @@ float3 xs_hash32(float2 p) {
 // GLSL mod(): result has the sign of y.
 float2 xs_mod(float2 x, float y) {
   return x - y * floor(x / y);
-}
-
-// Rank (0..255) of cell g in a 16x16 ordered-dither (Bayer) matrix: cells
-// with a low rank are spread evenly, so filling the cells whose rank is
-// under a threshold gives evenly spaced flakes at any density.
-uint xs_bayer16(uint2 g) {
-  uint v = 0;
-  [unroll] for (uint i = 0; i < 4; i++) {
-    uint2 b = (g >> i) & 1;
-    v |= ((b.x ^ b.y) * 2 + b.y) << (6 - 2 * i);
-  }
-  return v;
-}
-
-// Threshold (0..1) for the flake of cell g (wrapped id): the cell has a
-// flake when the layer's probability is above it. Most cells take it from
-// the dither matrix, shifted at random per 16x16 tile so no pattern shows;
-// a share XS_SPACING_RANDOM takes a plain random value, which keeps a little
-// natural clumping. Both are uniform, so a layer still holds `prob` flakes
-// per cell on average, and a higher probability keeps every flake a lower
-// one had. `lag` (0..1, random) is how far behind the front of snow falling
-// in the flake joins, in XS_FALL_BAND units.
-float xs_threshold(float2 g, float seed, out float lag) {
-  float3 r = xs_hash32(g + float2(seed, seed * 1.7));
-  lag = r.z;
-  if (r.y < XS_SPACING_RANDOM) return r.x;
-  float3 t = xs_hash32(floor(g / 16.0) + float2(seed + 3.1, 7.7));
-  float2 shift = floor(t.xy * 16.0);
-  return ((float)xs_bayer16((uint2)(g + shift)) + 0.5) / 256.0;
-}
-
-// Sideways shift (0..1 cell) of grid row `row`: rows of cells do not line
-// up, so flakes do not stack in columns.
-float xs_row_shift(float row, float seed) {
-  float r = row - XS_CELL_PERIOD * floor(row / XS_CELL_PERIOD);
-  return xs_hash12(float2(r + seed * 0.37, seed + 5.1));
-}
-
-// One layer's fall-in fronts and the probabilities below them (see u_mark_a).
-struct XsFallIn {
-  float mark_a;
-  float mark_b;
-  float prob_a;
-  float prob_b;
-};
-
-// Coverage (0..1) of the flake in cell c + n, if any, at in-cell position f
-// (f is relative to cell c, in the shifted frame of the row of c + n).
-float xs_flake(float2 c, float2 n, float2 f, float prob, float seed, float cell, float offy, XsFallIn fi) {
-  float2 g = xs_mod(c + n, XS_CELL_PERIOD);
-  float lag;
-  float t = xs_threshold(g, seed, lag);
-  // Snow falling in: a row below a front still has the density from before
-  // it. Each flake joins once the front is up to XS_FALL_BAND px past it,
-  // so the front is a loose band and no flake appears ahead of it. The row's desktop y is exact however the grid
-  // offset wrapped, as c.y wraps with it.
-  float y = (c.y + n.y + offy) * cell + lag * XS_FALL_BAND;
-  prob = y >= fi.mark_a ? fi.prob_a : (y >= fi.mark_b ? fi.prob_b : prob);
-  if (t >= prob) return 0.0;
-  float3 h = xs_hash32(g + float2(seed, seed * 1.7) + 19.19);
-  float turns = floor(lerp(XS_WOBBLE_TURNS_MIN, XS_WOBBLE_TURNS_MAX + 0.999, h.z));
-  float wobble = XS_WOBBLE * sin(u_time * turns * (XS_TAU / XS_TIME_PERIOD) + h.x * XS_TAU);
-  float2 centre = n + XS_MARGIN + (1.0 - 2.0 * XS_MARGIN) * h.xy;
-  centre.x += wobble;
-  float radius = XS_RADIUS * lerp(0.6, 1.0, h.y);
-  float d = length(f - centre);
-  return 1.0 - smoothstep(radius * 0.35, radius, d);
-}
-
-// Coverage (0..1) of one layer at desktop pixel `px` (logical px).
-float xs_layer(float2 px, float cell, float prob, float2 off, float seed, XsFallIn fi) {
-  if (cell <= 0.0) return 0.0;
-  float2 p = px / cell - off;
-  float row = floor(p.y);
-  float fy = p.y - row;
-  float x = p.x - xs_row_shift(row, seed);
-  float cx = floor(x);
-  return xs_flake(float2(cx, row), float2(0.0, 0.0), float2(x - cx, fy), prob, seed, cell, off.y, fi);
-}
-
-XsFallIn xs_fall_in(int i) {
-  XsFallIn fi;
-  fi.mark_a = u_mark_a[i];
-  fi.mark_b = u_mark_b[i];
-  fi.prob_a = u_prob_a[i];
-  fi.prob_b = u_prob_b[i];
-  return fi;
-}
-
-// Coverage (0..1) of the layers weighted by `w` at logical pixel `px`.
-// Layers with weight 0 cost nothing (cell size 0: xs_layer returns at once).
-float xs_cover(float2 px, float4 w) {
-  float4 cell = u_cell * float4(w > 0.0);
-  float clear = 1.0;
-  clear *= 1.0 - w.x * u_alpha.x * xs_layer(px, cell.x, u_prob.x, float2(u_offx.x, u_offy.x), 11.0, xs_fall_in(0));
-  clear *= 1.0 - w.y * u_alpha.y * xs_layer(px, cell.y, u_prob.y, float2(u_offx.y, u_offy.y), 37.0, xs_fall_in(1));
-  clear *= 1.0 - w.z * u_alpha.z * xs_layer(px, cell.z, u_prob.z, float2(u_offx.z, u_offy.z), 71.0, xs_fall_in(2));
-  clear *= 1.0 - w.w * u_alpha.w * xs_layer(px, cell.w, u_prob.w, float2(u_offx.w, u_offy.w), 113.0, xs_fall_in(3));
-  return 1.0 - clear;
 }
 
 // Santa at `local` (logical px in this window), premultiplied; transparent
@@ -516,7 +394,6 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   float2 local = pos.xy / u_scale; // logical px within the monitor
   float2 px = u_origin + local;
   bool pile_pass = u_pass > 0.5;
-  float a = xs_cover(px, u_lay_lo);
 
   // Pile: only near the bottom, so most pixels skip the lookups.
   float pa = 0.0;
@@ -547,24 +424,18 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   }
 
   if (pile_pass) {
-    // Back to front: the layers under Santa, Santa, the front layer, the
-    // pile (Santa flies behind the piles, as on GNOME).
-    float4 col = float4(u_color * a, a);
-    float4 sa = xs_santa(local);
-    col = sa + col * (1.0 - sa.a);
-    float ah = xs_cover(px, u_lay_hi);
-    col = float4(u_color * ah, ah) + col * (1.0 - ah);
+    // Santa, then the pile over him (Santa flies behind the piles, as on
+    // GNOME). The flakes come after, in ps_particle: the ones under Santa
+    // and the pile leave him and it be.
+    float4 col = xs_santa(local);
     col = float4(pc * pa, pa) + col * (1.0 - pa);
     // The spindrift is added light (premultiplied, no alpha of its own), so
     // it has no border against the pile.
     col.rgb += u_color * da;
     return col;
   }
-  // Flakes end where they reach the pile.
-  float fa = a * (1.0 - pa);
-  float4 under = float4(u_color * fa, fa);
-  // Snow falling off windows, over the flakes and the pile. (Snow lying on
-  // windows is drawn in its own windows, stacked above theirs.)
+  // Snow falling off windows. (Snow lying on windows is drawn in its own
+  // windows, stacked above theirs; the flakes in ps_particle.)
   float3 lc = float3(0.0, 0.0, 0.0);
   float la = 0.0;
   // Snow crumbling off windows.
@@ -576,26 +447,34 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
       lc = fc;
     }
   }
-  return float4(lc * la, la) + under * (1.0 - la);
+  return float4(lc * la, la);
 }
 
 // ---------------------------------------------------------------------------
-// Realistic style (src/core/particles.rs): one small quad per flake, drawn
+// Falling flakes (src/core/particles.rs): one small quad per flake, drawn
 // after ps_main with premultiplied blending. No per-flake data: instance
 // number -> hashes -> the flake's size, depth, place and sway; per depth bin
 // the CPU gives the drift and fall offsets (wrapped to the repeating area),
-// screen velocity and fall-in fronts. The look is a camera's: flakes uniform
-// in 3D, image size XS_FOCAL x size / depth, thin-lens blur (circle of
-// confusion), a streak over the exposure, and each flake keeps its light
-// however much it spreads, so small and blurred flakes are faint.
+// screen velocity and fall-in fronts.
+//
+// Classic: solid round dots, depth uniform, size and opacity per depth bin
+// from the CPU (u_pt_look), swaying as Snowhush's flakes do (XS_SWAY_*).
+//
+// Realistic: a camera's look: flakes uniform in 3D, image size XS_FOCAL x
+// size / depth, thin-lens blur (circle of confusion), a streak over the
+// exposure, and each flake keeps its light however much it spreads, so
+// small and blurred flakes are faint.
 
 cbuffer Particles : register(b4) {
-  float4 u_pt_bin[XS_BINS];  // x, y offset (logical px), desktop y of fronts a and b
-  float4 u_pt_vel[XS_BINS];  // velocity px/s (x, y down), depth m, depth slot 0 far .. 1 near
+  float4 u_pt_bin[XS_BINS];  // x, y offset (logical px)
+  float4 u_pt_vel[XS_BINS];  // velocity px/s (x, y down), depth m (Classic: the depth it falls like), depth 0 far .. 1 near
+  float4 u_pt_look[XS_BINS]; // Classic: diameter px, opacity, Sway setting
   float4 u_pt_area;          // repeating area: left, top, width, height (logical px)
-  float4 u_pt_count;         // flakes drawn: now, below front a, below front b; layers
+  float4 u_pt_count;         // spawn history: newest slot, its age (s at fall speed 100 %), area in million px, fall speed
   float4 u_pt_size[XS_SIZE_VECS]; // diameter quantiles, m
-  float4 u_pt_cam;           // smallest flake drawn (px), farthest depth (m)
+  float4 u_pt_cam;           // smallest flake drawn (px), farthest depth (m), Classic (1), size multiplier
+  float4 u_pt_hist[XS_HISTORY / 4]; // spawn history ring: flakes per million px that entered in each slot
+  float4 u_pt_motion;        // Classic sway clock (s, wrapped at XS_SWAY_PERIOD)
 };
 
 // Outlines of big, sharp flakes (core::flake_shapes): coverage tiles with
@@ -607,7 +486,7 @@ struct XsParticle {
   float2 q : TEXCOORD0;                   // px from the streak's centre (logical)
   nointerpolation float4 geo : TEXCOORD1; // streak (px), image size dpx, blur coc (px)
   nointerpolation float4 prm : TEXCOORD2; // light, turn, tilt, mip level
-  nointerpolation float4 sel : TEXCOORD3; // shape tile, shape weight, soft disc weight, under Santa
+  nointerpolation float4 sel : TEXCOORD3; // shape tile, shape weight (-1: Classic dot), soft disc weight, under Santa
 };
 
 float xs_pt_size(float u) {
@@ -636,34 +515,49 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float3 h2 = xs_hash32(id + float2(57.1, 419.0));
   float3 h3 = xs_hash32(id + float2(131.7, 17.0));
 
-  // Size, then depth: uniform in the volume out to where it looks
-  // u_pt_cam.x px (so small flakes stay near, big ones are seen far).
-  float d = xs_pt_size(h1.x);
-  float zmax = min(d * XS_FOCAL / u_pt_cam.x, u_pt_cam.y);
-  float znp = pow(XS_Z_NEAR, XS_DEPTH_POWER);
-  float zp = znp + h1.y * max(pow(max(zmax, XS_Z_NEAR), XS_DEPTH_POWER) - znp, 0.0);
-  float z = pow(max(zp, znp), 1.0 / XS_DEPTH_POWER);
-  float t = (1.0 / z - 1.0 / u_pt_cam.y) / (1.0 / XS_Z_NEAR - 1.0 / u_pt_cam.y);
-  int b = clamp((int)(t * XS_BINS), 0, XS_BINS - 1);
+  bool classic = u_pt_cam.z > 0.5;
+  float d = 0.0;
+  int b;
+  if (classic) {
+    // Depth uniform from far to near, as GNOME's layers had equal counts.
+    b = min((int)(h1.y * XS_BINS), XS_BINS - 1);
+  } else {
+    // Size, then depth: uniform in the volume out to where it looks
+    // u_pt_cam.x px (so small flakes stay near, big ones are seen far).
+    d = xs_pt_size(h1.x);
+    float zmax = min(d * XS_FOCAL / u_pt_cam.x, u_pt_cam.y);
+    float znp = pow(XS_Z_NEAR, XS_DEPTH_POWER);
+    float zp = znp + h1.y * max(pow(max(zmax, XS_Z_NEAR), XS_DEPTH_POWER) - znp, 0.0);
+    float zr = pow(max(zp, znp), 1.0 / XS_DEPTH_POWER);
+    float t = (1.0 / zr - 1.0 / u_pt_cam.y) / (1.0 / XS_Z_NEAR - 1.0 / u_pt_cam.y);
+    b = clamp((int)(t * XS_BINS), 0, XS_BINS - 1);
+  }
   float4 bin = u_pt_bin[b];
   float4 vel = u_pt_vel[b];
-  z = vel.z;
+  float z = vel.z;
   // Near flakes are rarer, so big ones in front only pass now and then.
   float keep = lerp(XS_NEAR_KEEP, 1.0, saturate((z - XS_Z_NEAR) / (XS_NEAR_FULL - XS_Z_NEAR)));
-  if (frac(h3.z * 31.7 + h2.x * 5.3) >= keep) return o;
+  if (!classic && frac(h3.z * 31.7 + h2.x * 5.3) >= keep) return o;
+  d *= u_pt_cam.w; // the Snow size setting
 
-  // Which layer's weight it takes (core::layers): depth slots, near last.
-  int slot = min((int)(vel.w * u_pt_count.w), (int)u_pt_count.w - 1);
-  float w_lo = u_lay_lo[slot];
-  float w_hi = u_pass > 0.5 ? u_lay_hi[slot] : 0.0;
+  // Which pass draws it (core::layers): by depth, 0 far .. 1 near.
+  float w_lo = (vel.w >= u_split.x && vel.w < u_split.y) ? 1.0 : 0.0;
+  float w_hi = (u_pass > 0.5 && vel.w >= u_split.z && vel.w < u_split.w) ? 1.0 : 0.0;
   if (w_lo + w_hi <= 0.0) return o;
 
   float2 wp = h2.xy * u_pt_area.zw + bin.xy;
   float2 p = u_pt_area.xy + wp - u_pt_area.zw * floor(wp / u_pt_area.zw);
 
-  // Fall-in: below a front, the count from before it (see xs_flake).
-  float y = p.y + h1.z * XS_FALL_BAND;
-  float count = y >= bin.z ? u_pt_count.y : (y >= bin.w ? u_pt_count.z : u_pt_count.x);
+  // Spawn history (core::particles HISTORY): the flake entered the area's
+  // top `age` s ago (a little later for some, so a change arrives as a
+  // loose band); it exists if the snow that entered then had this many.
+  // Ages are in s of fall at fall speed 100 %, so the Fall speed setting
+  // does not change them.
+  float age = (p.y - u_pt_area.y - h1.z * XS_FALL_BAND) * u_pt_count.w / max(vel.y, 1e-3);
+  float after = age - u_pt_count.y;
+  uint back = after <= 0.0 ? 0u : (uint)min(floor(after / XS_SLOT) + 1.0, (float)XS_HISTORY - 1.0);
+  uint slot = ((uint)u_pt_count.x + (uint)XS_HISTORY - back) % (uint)XS_HISTORY;
+  float count = min(u_pt_hist[slot / 4u][slot % 4u] * u_pt_count.z, XS_MAX_FLAKES);
   if ((float)iid >= count) return o;
 
   // Sway: XS_FLUTTER diameters wide, about XS_FLUTTER_HZ turns a second
@@ -683,9 +577,33 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float a1 = kw * ym + w1 * u_time + h2.y * 41.0;
   float a2 = 2.9 * kw * ym - w2 * u_time + h1.z * 53.0;
   float a3 = 0.7 * kw * ym + w1 * u_time + h3.x * 29.0;
+  float2 eddy = float2(0.65 * sin(a1) + 0.35 * sin(a2), 0.2 * sin(a3));
+  if (classic) {
+    // A solid round dot: 0.6..1 of its depth's diameter, opaque in the
+    // middle, soft at the rim (as GNOME's). It sways from side to side at
+    // its own slow pace, A px/s at most, its fall speed pulsing a little:
+    // the offsets are the integrals of Snowhush's speeds (core::particles).
+    float4 look = u_pt_look[b];
+    float hs = frac(h3.z * 17.3 + h1.x * 3.1);
+    float ha = frac(h2.x * 11.7 + h3.y * 5.9);
+    float turns = floor(lerp(XS_SWAY_RATE_MIN, XS_SWAY_RATE_MAX, hs) * XS_SWAY_PERIOD / (10.0 * XS_TAU) + 0.5);
+    float rate = max(turns, 1.0) * 10.0 * XS_TAU / XS_SWAY_PERIOD; // rad/s
+    float phi = rate * u_pt_motion.x + h3.y * XS_TAU;
+    float A = look.z * (lerp(XS_SWAY_FAR_MIN, XS_SWAY_FAR_MAX, ha) + XS_SWAY_DEPTH * vel.w);
+    p.x += A / rate * (sin(phi) + XS_SWAY_HARMONIC_WEIGHT / XS_SWAY_HARMONIC * sin(XS_SWAY_HARMONIC * phi));
+    p.y -= vel.y * XS_SWAY_FLUTTER / (XS_SWAY_FLUTTER_RATE * rate) * cos(XS_SWAY_FLUTTER_RATE * phi);
+    float r = 0.5 * look.x * lerp(0.6, 1.0, h2.z);
+    float2 off = xs_corners[vid] * (r + 1.0);
+    float2 local = p + off - u_origin;
+    o.pos = float4(local / u_view * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    o.q = off;
+    o.geo = float4(0.0, 0.0, r, 0.0);
+    o.prm = float4(look.y, 0.0, 1.0, 0.0);
+    o.sel = float4(0.0, -1.0, 0.0, w_hi > 0.0 ? 0.0 : 1.0);
+    return o;
+  }
   float wamp = min(XS_WANDER * XS_FOCAL / z, XS_WANDER_PX); // px
-  p += amp * float2(sin(phase), -0.25 * sin(2.0 * phase)) +
-       wamp * float2(0.65 * sin(a1) + 0.35 * sin(a2), 0.2 * sin(a3));
+  p += amp * float2(sin(phase), -0.25 * sin(2.0 * phase)) + wamp * eddy;
   float2 v = vel.xy + amp * omega * float2(cos(phase), -0.5 * cos(2.0 * phase)) +
              wamp * float2(0.65 * cos(a1) * (kw * vym + w1) + 0.35 * cos(a2) * (2.9 * kw * vym - w2),
                            0.2 * cos(a3) * (0.7 * kw * vym + w1));
@@ -705,7 +623,6 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   energy *= lerp(1.0, XS_RADIANCE, saturate((spread - 0.5) / 1.5) * fore);
   // Tiny bright dots look bigger and brighter than they are (irradiation).
   energy *= lerp(XS_SMALL_BOOST, 1.0, saturate((dpx - 1.0) / 3.0));
-  energy *= w_lo + w_hi;
   // A big, sharp, slow flake shows its outline (thin arms, lacy edge); the
   // rest are soft spots that fill XS_FILL of their disc, and near ones far
   // out of focus become a soft, slightly uneven disc.
@@ -738,7 +655,8 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   return o;
 }
 
-float4 ps_particle(XsParticle i) : SV_Target {
+// Realistic flake's opacity at this pixel.
+float xs_camera_flake(XsParticle i) {
   float2 L = i.geo.xy;
   float dpx = i.geo.z;
   float coc = i.geo.w;
@@ -780,7 +698,17 @@ float4 ps_particle(XsParticle i) : SV_Target {
     }
     tex /= (float)taps;
   }
-  float a = min(i.prm.x * lerp(soft * XS_FILL, tex, i.sel.y), XS_MAX_OPACITY);
+  return min(i.prm.x * lerp(soft * XS_FILL, tex, i.sel.y), XS_MAX_OPACITY);
+}
+
+float4 ps_particle(XsParticle i) : SV_Target {
+  float a;
+  [branch] if (i.sel.y < -0.5) {
+    float r = i.geo.z;
+    a = i.prm.x * (1.0 - smoothstep(r * 0.35, r, length(i.q)));
+  } else {
+    a = xs_camera_flake(i);
+  }
   float2 local = i.pos.xy / u_scale;
   bool pile_pass = u_pass > 0.5;
   // Behind the pile (ps_main draws the pile over the flakes in the desktop

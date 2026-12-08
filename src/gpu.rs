@@ -6,11 +6,9 @@ use std::ffi::c_void;
 
 use snowdrift::core::falls::{FALL_GRAVITY, FALL_ROWS, FALL_SECONDS, MAX_FALLS, PUSH_TAU};
 use snowdrift::core::heightmap::{LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS};
+use snowdrift::core::layers::Split;
 use snowdrift::core::particles::{self, ParticleUniforms};
-use snowdrift::core::snowfield::{
-    CELL_PERIOD, FALL_BAND, RADIUS, SPACING_RANDOM, TIME_PERIOD, Uniforms, WOBBLE,
-    WOBBLE_TURNS_MAX, WOBBLE_TURNS_MIN,
-};
+use snowdrift::core::snowfield::{FALL_BAND, TIME_PERIOD, Uniforms};
 use snowdrift::core::spindrift::{DRIFT_CELL, DRIFT_PERIOD, HAZE, STREAMS};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
@@ -50,11 +48,6 @@ pub const LIP: f32 = 4.0;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SnowConstants {
-    pub cell: [f32; 4],
-    pub prob: [f32; 4],
-    pub alpha: [f32; 4],
-    pub off_x: [f32; 4],
-    pub off_y: [f32; 4],
     pub color: [f32; 3],
     pub time: f32,
     pub origin: [f32; 2],
@@ -74,31 +67,17 @@ pub struct SnowConstants {
     pub haze: [f32; 4],
     pub haze_size: f32,
     pub _pad3: [f32; 3],
-    /// Weights of the layers drawn in this pass (x = back ... w = front); in
-    /// the desktop pass, the layers under Santa.
-    pub lay_lo: [f32; 4],
-    /// Desktop pass: the layers over Santa.
-    pub lay_hi: [f32; 4],
+    /// Depths of the falling snow this pass draws (core::layers::Split).
+    pub split: [f32; 4],
     /// Santa's rectangle in this window, logical px: x, y, width, height (0: none).
     pub santa_rect: [f32; 4],
     /// Santa's sprite frame, frames in the sheet, mirrored (0/1), texture LOD.
     pub santa_frame: [f32; 4],
-    /// Fall-in fronts per layer (see core::snowfield::SnowField): desktop y of
-    /// the older and newer front, logical px, and the probability below each.
-    pub mark_a: [f32; 4],
-    pub mark_b: [f32; 4],
-    pub prob_a: [f32; 4],
-    pub prob_b: [f32; 4],
 }
 
 impl SnowConstants {
     pub fn new(u: &Uniforms, color: [f32; 3], origin: [f32; 2], scale: f32) -> Self {
         Self {
-            cell: u.cell,
-            prob: u.prob,
-            alpha: u.alpha,
-            off_x: u.off_x,
-            off_y: u.off_y,
             color,
             time: u.time,
             origin,
@@ -112,19 +91,14 @@ impl SnowConstants {
             haze: HAZE.uniform(),
             haze_size: 0.0,
             _pad3: [0.0; 3],
-            lay_lo: [1.0; 4],
-            lay_hi: [0.0; 4],
+            split: Split::NONE.uniform(),
             santa_rect: [0.0; 4],
             santa_frame: [0.0, 1.0, 0.0, 0.0],
-            mark_a: u.mark_a,
-            mark_b: u.mark_b,
-            prob_a: u.prob_a,
-            prob_b: u.prob_b,
         }
     }
 }
 
-const _: () = assert!(size_of::<SnowConstants>() == 21 * 16);
+const _: () = assert!(size_of::<SnowConstants>() == 11 * 16);
 
 /// `cbuffer Pile` in snow.hlsl: the heights the shader blends to, then from.
 #[repr(C)]
@@ -542,12 +516,8 @@ impl Gpu {
             width as f32 / constants.scale,
             height as f32 / constants.scale,
         ];
-        let particles = self.particle_count > 0
-            && constants
-                .lay_lo
-                .iter()
-                .chain(&constants.lay_hi)
-                .any(|&w| w > 0.0);
+        let s = constants.split;
+        let particles = self.particle_count > 0 && (s[0] < s[1] || s[2] < s[3]);
         unsafe {
             let ctx = &self.context;
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -774,13 +744,7 @@ fn shader_source() -> String {
     let pile_vecs = PILE_SAMPLES / 4;
     let ledge_samples = LEDGE_SAMPLES as f64;
     format!(
-        "#define XS_CELL_PERIOD {CELL_PERIOD:.1}\n\
-         #define XS_TIME_PERIOD {TIME_PERIOD:.1}\n\
-         #define XS_RADIUS {RADIUS}\n\
-         #define XS_WOBBLE {WOBBLE}\n\
-         #define XS_WOBBLE_TURNS_MIN {WOBBLE_TURNS_MIN:.1}\n\
-         #define XS_WOBBLE_TURNS_MAX {WOBBLE_TURNS_MAX:.1}\n\
-         #define XS_SPACING_RANDOM {SPACING_RANDOM:.3}\n\
+        "#define XS_TIME_PERIOD {TIME_PERIOD:.1}\n\
          #define XS_FALL_BAND {FALL_BAND:.1}\n\
          #define XS_PILE_SAMPLES {pile_samples:.1}\n\
          #define XS_PILE_VECS {pile_vecs}\n\
@@ -808,6 +772,22 @@ fn particle_defines() -> String {
     let size_vecs = (SIZE_STEPS + 1).div_ceil(4);
     [
         ("XS_BINS", format!("{BINS}")),
+        ("XS_HISTORY", format!("{HISTORY}")),
+        ("XS_SWAY_FAR_MIN", format!("{:.3}", SWAY_FAR.0)),
+        ("XS_SWAY_FAR_MAX", format!("{:.3}", SWAY_FAR.1)),
+        ("XS_SWAY_DEPTH", format!("{SWAY_DEPTH:.3}")),
+        ("XS_SWAY_RATE_MIN", format!("{:.3}", SWAY_RATE.0)),
+        ("XS_SWAY_RATE_MAX", format!("{:.3}", SWAY_RATE.1)),
+        ("XS_SWAY_HARMONIC", format!("{SWAY_HARMONIC:.3}")),
+        (
+            "XS_SWAY_HARMONIC_WEIGHT",
+            format!("{SWAY_HARMONIC_WEIGHT:.3}"),
+        ),
+        ("XS_SWAY_FLUTTER", format!("{SWAY_FLUTTER:.3}")),
+        ("XS_SWAY_FLUTTER_RATE", format!("{SWAY_FLUTTER_RATE:.3}")),
+        ("XS_SWAY_PERIOD", format!("{SWAY_PERIOD:.1}")),
+        ("XS_SLOT", format!("{SLOT:.4}")),
+        ("XS_MAX_FLAKES", format!("{MAX_FLAKES:.1}")),
         ("XS_SIZE_STEPS", format!("{SIZE_STEPS}")),
         ("XS_SIZE_VECS", format!("{size_vecs}")),
         ("XS_FOCAL", format!("{FOCAL:.3}")),

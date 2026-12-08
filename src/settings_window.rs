@@ -24,7 +24,7 @@ use snowdrift::core::santa::limits as santa_limits;
 use snowdrift::core::settings::{
     MAX_DIVISOR, Monitors, PileSettings, SantaMonitors, Settings, UiTheme, range,
 };
-use snowdrift::core::snowfield::{MAX_LAYERS, SnowParams, Style};
+use snowdrift::core::snowfield::{SnowParams, Style};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
@@ -228,29 +228,13 @@ const SNOW_ROWS: &[Row] = &[
     }),
     Row::Slider(Slider {
         id: 101,
-        label: "Smallest flakes",
-        unit: "px",
-        min: range::SIZE.0 as i32,
-        max: range::SIZE.1 as i32,
+        label: "Snow size",
+        unit: "%",
+        min: (range::SIZE.0 * 100.0) as i32,
+        max: (range::SIZE.1 * 100.0) as i32,
         step: 1.0,
-        get: |s| s.snow.size_min.round() as i32,
-        set: |s, v| {
-            s.snow.size_min = f64::from(v);
-            s.snow.size_max = s.snow.size_max.max(s.snow.size_min);
-        },
-    }),
-    Row::Slider(Slider {
-        id: 102,
-        label: "Largest flakes",
-        unit: "px",
-        min: range::SIZE.0 as i32,
-        max: range::SIZE.1 as i32,
-        step: 1.0,
-        get: |s| s.snow.size_max.round() as i32,
-        set: |s, v| {
-            s.snow.size_max = f64::from(v);
-            s.snow.size_min = s.snow.size_min.min(s.snow.size_max);
-        },
+        get: |s| pct(s.snow.size),
+        set: |s, v| s.snow.size = f64::from(v) / 100.0,
     }),
     Row::Slider(Slider {
         id: 103,
@@ -263,25 +247,25 @@ const SNOW_ROWS: &[Row] = &[
         set: |s, v| s.snow.fall_speed = f64::from(v) / 100.0,
     }),
     Row::Slider(Slider {
-        id: 104,
-        label: "Depth layers",
-        unit: "",
-        min: 1,
-        max: MAX_LAYERS as i32,
+        id: 106,
+        label: "Sway",
+        unit: "%",
+        min: 0,
+        max: 200,
         step: 1.0,
-        get: |s| s.snow.layers as i32,
-        set: |s, v| s.snow.layers = v as usize,
+        get: |s| pct(s.snow.sway),
+        set: |s, v| s.snow.sway = f64::from(v) / 100.0,
     }),
     Row::Combo(ID_PLACEMENT, "Snow falls"),
     Row::Slider(Slider {
         id: 105,
-        label: "Layers over windows",
-        unit: "",
+        label: "Amount of coverage",
+        unit: "%",
         min: 0,
-        max: MAX_LAYERS as i32,
+        max: 100,
         step: 1.0,
-        get: |s| s.layers_over_windows as i32,
-        set: |s, v| s.layers_over_windows = v as usize,
+        get: |s| pct(s.coverage),
+        set: |s, v| s.coverage = f64::from(v) / 100.0,
     }),
 ];
 
@@ -583,7 +567,7 @@ static TABS: [Tab; 6] = [
                 ..d.snow
             };
             s.placement = d.placement;
-            s.layers_over_windows = d.layers_over_windows;
+            s.coverage = d.coverage;
         },
     },
     Tab {
@@ -838,6 +822,7 @@ fn enabled(id: i32, s: &Settings) -> bool {
         130 | ID_CRUMBLE => s.pile.windows,
         131 => s.pile.windows && wind,
         105 => s.placement == Placement::AboveWindows,
+        106 => s.snow.style == Style::Classic,
         142 => s.santa.enabled && wind,
         140..=144 | ID_SANTA_FRONT | ID_SANTA_MONITORS => s.santa.enabled,
         _ => true,

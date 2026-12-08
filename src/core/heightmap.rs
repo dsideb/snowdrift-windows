@@ -684,7 +684,7 @@ impl Heightmap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::snowfield::{SnowParams, build_layers};
+    use crate::core::snowfield::{SnowParams, pile_layers};
 
     const STEP: f64 = 0.25;
 
@@ -716,13 +716,14 @@ mod tests {
 
     #[test]
     fn default_snow_grows_a_few_px_a_minute() {
-        let rate = snowfall_rate(&build_layers(SnowParams::default()));
+        let rate = snowfall_rate(&pile_layers(SnowParams::default()));
         assert!(rate * 60.0 > 4.0 && rate * 60.0 < 8.0, "{}", rate * 60.0);
-        let heavy = snowfall_rate(&build_layers(SnowParams {
+        // Heavy snow: 4.2 mm/h against 1.2 at the default.
+        let heavy = snowfall_rate(&pile_layers(SnowParams {
             density: 1.0,
             ..Default::default()
         }));
-        assert!((heavy - 2.0 * rate).abs() < 1e-9);
+        assert!((heavy - 3.5 * rate).abs() < 1e-9);
     }
 
     #[test]

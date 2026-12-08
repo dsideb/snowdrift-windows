@@ -8,7 +8,7 @@
 use super::heightmap::{PileParams, sanitize_pile};
 use super::layers::Placement;
 use super::santa::{SantaParams, sanitize_santa};
-use super::snowfield::{MAX_LAYERS, SnowParams, Style, sanitize};
+use super::snowfield::{SnowParams, Style, sanitize};
 use super::spindrift::{DriftLayer, HAZE, MAX_INTENSITY, STREAMS};
 use super::wind::{MAX_RANDOMNESS, WindParams};
 
@@ -19,8 +19,9 @@ pub struct Settings {
     pub pile: PileSettings,
     /// Where the falling snow goes: behind windows, or partly in front.
     pub placement: Placement,
-    /// AboveWindows placement: how many front layers fall in front of windows (0-4).
-    pub layers_over_windows: usize,
+    /// AboveWindows placement: the share of the depth, nearest first, that
+    /// falls in front of windows (0..1; "Amount of coverage").
+    pub coverage: f64,
     pub santa: SantaSettings,
     /// Draw every Nth refresh: 1 = refresh rate, 2 = half (default), up to MAX_DIVISOR.
     pub frame_divisor: u32,
@@ -225,7 +226,7 @@ impl Default for Settings {
             },
             pile: PileSettings::default(),
             placement: Placement::Desktop,
-            layers_over_windows: 1,
+            coverage: 0.25,
             santa: SantaSettings::default(),
             frame_divisor: 2,
             pause_on_battery: true,
@@ -241,7 +242,7 @@ impl Default for Settings {
 /// Ranges shown by the settings window; values are clamped to them on load.
 pub mod range {
     pub const DENSITY: (f64, f64) = (0.05, 1.0);
-    pub const SIZE: (f64, f64) = (1.0, 20.0);
+    pub const SIZE: (f64, f64) = (0.25, 3.0);
     pub const FALL_SPEED: (f64, f64) = (0.2, 3.0);
     pub const WIND_STRENGTH: (f64, f64) = (0.0, 200.0);
     pub const GUSTS: (f64, f64) = (0.0, 10.0);
@@ -275,8 +276,7 @@ impl Settings {
         let d = Settings::default();
         let s = &mut self.snow;
         s.density = clamp(s.density, range::DENSITY, d.snow.density);
-        s.size_min = clamp(s.size_min, range::SIZE, d.snow.size_min);
-        s.size_max = clamp(s.size_max, range::SIZE, d.snow.size_max);
+        s.size = clamp(s.size, range::SIZE, d.snow.size);
         s.fall_speed = clamp(s.fall_speed, range::FALL_SPEED, d.snow.fall_speed);
         *s = sanitize(*s);
         let w = &mut self.wind;
@@ -309,7 +309,7 @@ impl Settings {
             clamp(self.pile.window_erosion, (0.0, 10.0), d.pile.window_erosion);
         self.pile.streams = sanitize_drift(self.pile.streams, STREAMS);
         self.pile.haze = sanitize_drift(self.pile.haze, HAZE);
-        self.layers_over_windows = self.layers_over_windows.min(MAX_LAYERS);
+        self.coverage = clamp(self.coverage, (0.0, 1.0), d.coverage);
         self.santa.params = sanitize_santa(self.santa.params);
         self.frame_divisor = self.frame_divisor.clamp(1, MAX_DIVISOR);
         self
@@ -352,13 +352,12 @@ impl Settings {
         format!(
             "# Snowdrift settings. Edited by the settings window; safe to edit by hand.\n\
              density = {}\n\
-             size-min = {}\n\
-             size-max = {}\n\
+             snow-size = {}\n\
              fall-speed = {}\n\
-             layers = {}\n\
+             classic-sway = {}\n\
              style = {style}\n\
              snow-placement = {placement}\n\
-             layers-over-windows = {}\n\
+             coverage = {}\n\
              wind = {}\n\
              wind-strength = {}\n\
              gusts-per-minute = {}\n\
@@ -393,11 +392,10 @@ impl Settings {
              settings-theme = {theme}\n\
              paused = {}\n",
             s.density,
-            s.size_min,
-            s.size_max,
+            s.size,
             s.fall_speed,
-            s.layers,
-            self.layers_over_windows,
+            s.sway,
+            self.coverage,
             w.enabled,
             w.strength,
             w.gusts_per_minute,
@@ -448,13 +446,9 @@ impl Settings {
             };
             match key {
                 "density" => set(&mut o.snow.density, num(value)),
-                "size-min" => set(&mut o.snow.size_min, num(value)),
-                "size-max" => set(&mut o.snow.size_max, num(value)),
+                "snow-size" => set(&mut o.snow.size, num(value)),
                 "fall-speed" => set(&mut o.snow.fall_speed, num(value)),
-                "layers" | "snow-layers" => set(
-                    &mut o.snow.layers,
-                    value.parse::<usize>().ok().map(|n| n.clamp(1, MAX_LAYERS)),
-                ),
+                "classic-sway" => set(&mut o.snow.sway, num(value)),
                 "style" => match value {
                     "classic" => o.snow.style = Style::Classic,
                     "realistic" => o.snow.style = Style::Realistic,
@@ -465,9 +459,7 @@ impl Settings {
                     "above-windows" => o.placement = Placement::AboveWindows,
                     _ => {}
                 },
-                "layers-over-windows" => {
-                    set(&mut o.layers_over_windows, value.parse::<usize>().ok())
-                }
+                "coverage" => set(&mut o.coverage, num(value)),
                 "santa-enabled" => set(&mut o.santa.enabled, flag(value)),
                 "santa-interval" => set(&mut o.santa.params.interval, num(value)),
                 "santa-speed" => set(&mut o.santa.params.speed, num(value)),
@@ -546,9 +538,8 @@ mod tests {
     fn round_trip() {
         let mut s = Settings::default();
         s.snow.density = 0.8;
-        s.snow.size_min = 3.0;
-        s.snow.size_max = 9.5;
-        s.snow.layers = 2;
+        s.snow.size = 1.5;
+        s.snow.sway = 0.6;
         s.wind.enabled = false;
         s.wind.strength = 120.0;
         s.frame_divisor = 1;
@@ -566,7 +557,7 @@ mod tests {
         s.pause_on_battery = false;
         s.paused = true;
         s.placement = Placement::AboveWindows;
-        s.layers_over_windows = 3;
+        s.coverage = 0.4;
         s.santa.enabled = false;
         s.santa.params.interval = 0.5;
         s.santa.params.speed = 300.0;
@@ -604,11 +595,17 @@ mod tests {
     }
 
     #[test]
-    fn old_quality_key_is_ignored() {
-        // Flake quality was removed in 0.10.11; files that still have it load.
-        let s = Settings::from_text("quality = smooth\ndensity = 0.7\n");
+    fn old_keys_are_ignored() {
+        // Flake quality went in 0.10.11, layers and flake sizes in 0.11.0;
+        // files that still have them load with the defaults.
+        let s = Settings::from_text(
+            "quality = smooth\nsize-min = 3\nsize-max = 12\nlayers = 2\nlayers-over-windows = 2\ndensity = 0.7\n",
+        );
         assert_eq!(s.snow.density, 0.7);
-        assert!(!s.to_text().contains("quality"));
+        assert_eq!(s.snow.size, 1.0);
+        assert_eq!(s.coverage, 0.25);
+        let text = s.to_text();
+        assert!(!text.contains("quality") && !text.contains("layers"));
     }
 
     #[test]
@@ -653,11 +650,12 @@ mod tests {
     #[test]
     fn values_are_clamped_and_pairs_ordered() {
         let s = Settings::from_text(
-            "density = 9\nsize-min = 15\nsize-max = 4\nlayers = 12\nframe-divisor = 0\nwind-strength = -5\n",
+            "density = 9\nsnow-size = 15\nclassic-sway = -1\ncoverage = 2\nframe-divisor = 0\nwind-strength = -5\n",
         );
         assert_eq!(s.snow.density, 1.0);
-        assert_eq!((s.snow.size_min, s.snow.size_max), (4.0, 15.0));
-        assert_eq!(s.snow.layers, 4);
+        assert_eq!(s.snow.size, 3.0);
+        assert_eq!(s.snow.sway, 0.0);
+        assert_eq!(s.coverage, 1.0);
         assert_eq!(s.frame_divisor, 1);
         assert_eq!(s.wind.strength, 0.0);
         let p =
