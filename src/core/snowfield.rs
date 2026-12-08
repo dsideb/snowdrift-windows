@@ -75,18 +75,17 @@ pub struct Layer {
 }
 
 /// Classic's look at depth `t` (0 = farthest, 1 = nearest), size 1: flake
-/// diameter (logical px; each flake is 0.6..1 of it) and opacity, GNOME's
-/// layer values, now continuous. Its motion is Realistic's at camera depths
-/// from the farthest flake to the focus (core::particles).
+/// diameter (logical px; each flake is 0.6..1 of it), opacity, fall speed
+/// (px/s) and share of the wind. GNOME's layer values, now continuous.
 pub mod classic {
     pub const SIZE_BACK: f64 = 2.0;
     pub const SIZE_FRONT: f64 = 7.0;
     pub const ALPHA_BACK: f64 = 0.45;
     pub const ALPHA_FRONT: f64 = 0.95;
-    /// GNOME's fall speeds (px/s), back and front layer: the piles still
-    /// grow as they did with them.
-    pub const PILE_FALL_BACK: f64 = 28.0;
-    pub const PILE_FALL_FRONT: f64 = 85.0;
+    pub const FALL_BACK: f64 = 28.0;
+    pub const FALL_FRONT: f64 = 85.0;
+    pub const WIND_BACK: f64 = 0.35;
+    pub const WIND_FRONT: f64 = 1.0;
     /// Flakes per million px at 1 mm/h of snowfall: 50 % (1.2 mm/h) draws
     /// what Classic drew before 0.11.0 (4 layers of density 0.5 / 48²).
     pub const PER_MPX_PER_RATE: f64 = 4.0 * 0.5 / (48.0 * 48.0) * 1.0e6 / 1.2;
@@ -105,7 +104,7 @@ pub fn pile_layers(params: SnowParams) -> Vec<Layer> {
             let t = i as f64 / 3.0;
             // Mean flake radius: 0.8 × half the band's diameter.
             let r = 0.4 * lerp(SIZE_BACK, SIZE_FRONT, t);
-            let fall = lerp(PILE_FALL_BACK, PILE_FALL_FRONT, t) * p.fall_speed;
+            let fall = lerp(FALL_BACK, FALL_FRONT, t) * p.fall_speed;
             Layer {
                 flux: per_px * fall * std::f64::consts::PI * r * r,
             }

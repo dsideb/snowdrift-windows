@@ -575,32 +575,26 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float a2 = 2.9 * kw * ym - w2 * u_time + h1.z * 53.0;
   float a3 = 0.7 * kw * ym + w1 * u_time + h3.x * 29.0;
   float2 eddy = float2(0.65 * sin(a1) + 0.35 * sin(a2), 0.2 * sin(a3));
-  float2 eddy_v = float2(0.65 * cos(a1) * (kw * vym + w1) + 0.35 * cos(a2) * (2.9 * kw * vym - w2),
-                         0.2 * cos(a3) * (0.7 * kw * vym + w1));
   if (classic) {
     // A solid round dot: 0.6..1 of its depth's diameter, opaque in the
-    // middle, soft at the rim (as GNOME's), swaying in the eddies and
-    // smeared a little along its path (look.w s), so fast dots glide.
+    // middle, soft at the rim (as GNOME's), swaying in the eddies.
     float4 look = u_pt_look[b];
     p += look.z * eddy;
-    float2 cv = vel.xy + look.z * eddy_v;
     float r = 0.5 * look.x * lerp(0.6, 1.0, h2.z);
-    float2 cl = cv * look.w;
-    float clen = length(cl);
-    float2 ce = clen > 1e-3 ? cl / clen : float2(0.0, 1.0);
-    float2 k = xs_corners[vid];
-    float2 off = ce * k.x * (0.5 * clen + r + 1.0) + float2(-ce.y, ce.x) * k.y * (r + 1.0);
+    float2 off = xs_corners[vid] * (r + 1.0);
     float2 local = p + off - u_origin;
     o.pos = float4(local / u_view * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
     o.q = off;
-    o.geo = float4(cl, r, 0.0);
+    o.geo = float4(0.0, 0.0, r, 0.0);
     o.prm = float4(look.y, 0.0, 1.0, 0.0);
     o.sel = float4(0.0, -1.0, 0.0, w_hi > 0.0 ? 0.0 : 1.0);
     return o;
   }
   float wamp = min(XS_WANDER * XS_FOCAL / z, XS_WANDER_PX); // px
   p += amp * float2(sin(phase), -0.25 * sin(2.0 * phase)) + wamp * eddy;
-  float2 v = vel.xy + amp * omega * float2(cos(phase), -0.5 * cos(2.0 * phase)) + wamp * eddy_v;
+  float2 v = vel.xy + amp * omega * float2(cos(phase), -0.5 * cos(2.0 * phase)) +
+             wamp * float2(0.65 * cos(a1) * (kw * vym + w1) + 0.35 * cos(a2) * (2.9 * kw * vym - w2),
+                           0.2 * cos(a3) * (0.7 * kw * vym + w1));
 
   float dpx = d * XS_FOCAL / z;
   float coc = XS_APERTURE * XS_FOCAL * abs(1.0 / XS_FOCUS - 1.0 / z);
@@ -698,13 +692,8 @@ float xs_camera_flake(XsParticle i) {
 float4 ps_particle(XsParticle i) : SV_Target {
   float a;
   [branch] if (i.sel.y < -0.5) {
-    // Swept along its smear: as solid, a little fainter the longer it is.
     float r = i.geo.z;
-    float2 L = i.geo.xy;
-    float l2 = dot(L, L);
-    float t = l2 > 1e-6 ? clamp(dot(i.q, L) / l2, -0.5, 0.5) : 0.0;
-    float d = length(i.q - L * t);
-    a = i.prm.x * (1.0 - smoothstep(r * 0.35, r, d)) * sqrt(2.0 * r / (2.0 * r + sqrt(l2)));
+    a = i.prm.x * (1.0 - smoothstep(r * 0.35, r, length(i.q)));
   } else {
     a = xs_camera_flake(i);
   }
