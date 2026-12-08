@@ -104,8 +104,11 @@ pub const MARGIN: f64 = 128.0;
 const CLASSIC_FRONT_FALL: f64 = classic::FALL_FRONT;
 /// Spawn history: the amount (flakes per million px) of the snow that
 /// entered the repeating area's top in each of the last HISTORY slots of
-/// SLOT seconds. A flake's age is how long it has fallen since it entered
-/// (its height in the area over its bin's fall speed), so a change of the
+/// SLOT seconds of fall at fall speed 100 % (the history runs slower or
+/// faster with the Fall speed setting). A flake's age, in the same units,
+/// is its height in the area over its bin's speed at 100 %, so it does not
+/// change when the fall speed does (Nicolas, 2026-12-08: it did, and old
+/// flakes came and went), and a change of the
 /// amount only changes the snow that enters after it; what is already
 /// falling stays until it leaves at the bottom (Nicolas, 2026-12-08).
 pub const HISTORY: usize = 2048;
@@ -329,7 +332,8 @@ pub struct ParticleUniforms {
     pub look: [[f32; 4]; BINS],
     /// Repeating area: left, top, width, height (logical px).
     pub area: [f32; 4],
-    /// Spawn history: newest slot, s since it began, area in million px, unused.
+    /// Spawn history: newest slot, its age (s at fall speed 100 %), area in
+    /// million px, fall speed multiplier.
     pub count: [f32; 4],
     /// Size quantiles, m, 4 per float4.
     pub size: [[f32; 4]; SIZE_VECS],
@@ -556,7 +560,7 @@ impl Particles {
             self.uniforms.vel[b][1] = vy as f32;
         }
         // New slots of the spawn history take the amount now.
-        self.slot_age += dt;
+        self.slot_age += dt * self.fall_speed;
         let mut new_slots = 0;
         while self.slot_age >= SLOT {
             self.slot_age -= SLOT;
@@ -614,7 +618,12 @@ impl Particles {
         u.cam[2] = if classic { 1.0 } else { 0.0 };
         u.cam[3] = self.size as f32;
         u.area = self.area.map(|v| v as f32);
-        u.count = [self.head as f32, self.slot_age as f32, self.mpx as f32, 0.0];
+        u.count = [
+            self.head as f32,
+            self.slot_age as f32,
+            self.mpx as f32,
+            self.fall_speed as f32,
+        ];
         for (k, v) in self.hist.iter().enumerate() {
             u.hist[k / 4][k % 4] = *v;
         }
@@ -780,5 +789,21 @@ mod tests {
         assert_eq!(f64::from(p.instances()), n);
         assert!(p.uniforms().look[BINS - 1][0] > 13.8);
         assert!(!p.falling_in());
+    }
+
+    #[test]
+    fn history_runs_with_the_fall_speed() {
+        let mut p = on(0.5);
+        let head = p.uniforms().count[0];
+        p.set_params(SnowParams {
+            fall_speed: 0.5,
+            ..realistic(0.5)
+        });
+        // Half speed: 0.15 s is 0.075 s of fall at 100 %, not a new slot yet.
+        p.step(0.15, 0.0);
+        assert_eq!(p.uniforms().count[0], head);
+        assert_eq!(p.uniforms().count[3], 0.5);
+        p.step(0.1, 0.0);
+        assert_ne!(p.uniforms().count[0], head);
     }
 }
