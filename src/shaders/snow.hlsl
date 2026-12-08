@@ -466,13 +466,14 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
 // small and blurred flakes are faint.
 
 cbuffer Particles : register(b4) {
-  float4 u_pt_bin[XS_BINS];  // x, y offset (logical px), desktop y of fronts a and b
+  float4 u_pt_bin[XS_BINS];  // x, y offset (logical px)
   float4 u_pt_vel[XS_BINS];  // velocity px/s (x, y down), depth m (Classic: the depth it falls like), depth 0 far .. 1 near
   float4 u_pt_look[XS_BINS]; // Classic: diameter px, opacity, eddy sway px
   float4 u_pt_area;          // repeating area: left, top, width, height (logical px)
-  float4 u_pt_count;         // flakes drawn: now, below front a, below front b
+  float4 u_pt_count;         // spawn history: newest slot, s since it began, area in million px
   float4 u_pt_size[XS_SIZE_VECS]; // diameter quantiles, m
   float4 u_pt_cam;           // smallest flake drawn (px), farthest depth (m), Classic (1), size multiplier
+  float4 u_pt_hist[XS_HISTORY / 4]; // spawn history ring: flakes per million px that entered in each slot
 };
 
 // Outlines of big, sharp flakes (core::flake_shapes): coverage tiles with
@@ -546,9 +547,14 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float2 wp = h2.xy * u_pt_area.zw + bin.xy;
   float2 p = u_pt_area.xy + wp - u_pt_area.zw * floor(wp / u_pt_area.zw);
 
-  // Fall-in: below a front, the count from before it (Particles::push_front).
-  float y = p.y + h1.z * XS_FALL_BAND;
-  float count = y >= bin.z ? u_pt_count.y : (y >= bin.w ? u_pt_count.z : u_pt_count.x);
+  // Spawn history (core::particles HISTORY): the flake entered the area's
+  // top `age` s ago (a little later for some, so a change arrives as a
+  // loose band); it exists if the snow that entered then had this many.
+  float age = (p.y - u_pt_area.y - h1.z * XS_FALL_BAND) / max(vel.y, 1.0);
+  float after = age - u_pt_count.y;
+  uint back = after <= 0.0 ? 0u : (uint)min(floor(after / XS_SLOT) + 1.0, (float)XS_HISTORY - 1.0);
+  uint slot = ((uint)u_pt_count.x + (uint)XS_HISTORY - back) % (uint)XS_HISTORY;
+  float count = min(u_pt_hist[slot / 4u][slot % 4u] * u_pt_count.z, XS_MAX_FLAKES);
   if ((float)iid >= count) return o;
 
   // Sway: XS_FLUTTER diameters wide, about XS_FLUTTER_HZ turns a second

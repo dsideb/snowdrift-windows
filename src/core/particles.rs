@@ -102,8 +102,18 @@ pub const MARGIN: f64 = 128.0;
 /// Classic's front fall speed (px/s): the wind's px/s are relative to it,
 /// so Realistic snow slants like Classic's.
 const CLASSIC_FRONT_FALL: f64 = classic::FALL_FRONT;
-/// A front that is not in use: below everything.
-const MARK_OFF: f64 = 1.0e9;
+/// Spawn history: the amount (flakes per million px) of the snow that
+/// entered the repeating area's top in each of the last HISTORY slots of
+/// SLOT seconds. A flake's age is how long it has fallen since it entered
+/// (its height in the area over its bin's fall speed), so a change of the
+/// amount only changes the snow that enters after it; what is already
+/// falling stays until it leaves at the bottom (Nicolas, 2026-12-08).
+pub const HISTORY: usize = 2048;
+pub const SLOT: f64 = 0.1;
+/// Classic draws this share of Realistic's flakes: about the ones
+/// Realistic shows above 3 % opacity (2157 of 10814 per Mpx at 25 %,
+/// 2026-12-08), so both styles look as snowy (Nicolas, 2026-12-08).
+pub const CLASSIC_SHARE: f64 = 0.2;
 /// The density whose flake budget sets the smallest flake drawn (S_MIN):
 /// the look Nicolas matches against SnowPane (2026-12-08).
 const REFERENCE_DENSITY: f64 = 0.25;
@@ -308,8 +318,7 @@ fn population() -> &'static Population {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct ParticleUniforms {
-    /// Per depth bin: x and y offset (logical px, wrapped to the area's size),
-    /// desktop y of the older and newer front of snow falling in.
+    /// Per depth bin: x and y offset (logical px, wrapped to the area's size), unused x2.
     pub bin: [[f32; 4]; BINS],
     /// Per depth bin: velocity px/s (x, y down), depth m (Classic: the depth
     /// whose fall it matches, which sets the eddies' size), depth 0 far .. 1 near.
@@ -319,13 +328,15 @@ pub struct ParticleUniforms {
     pub look: [[f32; 4]; BINS],
     /// Repeating area: left, top, width, height (logical px).
     pub area: [f32; 4],
-    /// Flakes drawn: now, below front a, below front b; unused.
+    /// Spawn history: newest slot, s since it began, area in million px, unused.
     pub count: [f32; 4],
     /// Size quantiles, m, 4 per float4.
     pub size: [[f32; 4]; SIZE_VECS],
     /// Smallest flake drawn (px), farthest depth (m), Classic (1) or
     /// Realistic (0), size multiplier.
     pub cam: [f32; 4],
+    /// Spawn history ring (see HISTORY), flakes per million px, 4 per float4.
+    pub hist: [[f32; 4]; HISTORY / 4],
 }
 
 impl Default for ParticleUniforms {
@@ -338,6 +349,7 @@ impl Default for ParticleUniforms {
             count: [0.0; 4],
             size: [[0.0; 4]; SIZE_VECS],
             cam: [1.0, 10.0, 0.0, 1.0],
+            hist: [[0.0; 4]; HISTORY / 4],
         }
     }
 }
@@ -370,7 +382,7 @@ fn bin_t(b: usize) -> f64 {
 pub fn style_per_mpx(style: Style, density: f64) -> f64 {
     match style {
         _ if density <= 0.0 => 0.0,
-        Style::Classic => classic::PER_MPX_PER_RATE * snowfall_rate(density),
+        Style::Classic => CLASSIC_SHARE * flakes_per_mpx(density),
         Style::Realistic => flakes_per_mpx(density),
     }
 }
@@ -379,19 +391,20 @@ pub fn style_per_mpx(style: Style, density: f64) -> f64 {
 pub struct Particles {
     /// None until the first set_params.
     style: Option<Style>,
-    /// Flakes per million px of screen now.
+    /// Flakes per million px of screen now (what enters at the top).
     n: f64,
     fall_speed: f64,
     size: f64,
     sway: f64,
     off_x: [f64; BINS],
     off_y: [f64; BINS],
-    /// Fronts of snow falling in, per bin (desktop y, logical px), and the
-    /// flake counts below them (shared by all bins).
-    mark_a: [f64; BINS],
-    mark_b: [f64; BINS],
-    count_a: f64,
-    count_b: f64,
+    /// Spawn history ring: amounts per slot, the newest slot, and how long
+    /// (s) it has run.
+    hist: Box<[f32; HISTORY]>,
+    head: usize,
+    slot_age: f64,
+    /// Seconds since the amount last changed (or startup).
+    since_change: f64,
     /// Repeating area: left, top, width, height (logical px).
     area: [f64; 4],
     /// Top and bottom of the desktop, logical px.
@@ -399,7 +412,7 @@ pub struct Particles {
     /// The area in million px.
     mpx: f64,
     startup_front: Option<f64>,
-    uniforms: ParticleUniforms,
+    uniforms: Box<ParticleUniforms>,
 }
 
 impl Particles {
@@ -413,15 +426,15 @@ impl Particles {
             sway: 0.0,
             off_x: [0.0; BINS],
             off_y: [0.0; BINS],
-            mark_a: [MARK_OFF; BINS],
-            mark_b: [MARK_OFF; BINS],
-            count_a: 0.0,
-            count_b: 0.0,
+            hist: Box::new([0.0; HISTORY]),
+            head: 0,
+            slot_age: 0.0,
+            since_change: f64::MAX,
             area: [0.0; 4],
             span: (0.0, 1080.0),
             mpx: 0.0,
             startup_front: None,
-            uniforms: ParticleUniforms::default(),
+            uniforms: Box::default(),
         };
         for (k, d) in pop.table.iter().enumerate() {
             p.uniforms.size[k / 4][k % 4] = *d as f32;
@@ -435,15 +448,18 @@ impl Particles {
         p
     }
 
-    /// New settings. An amount change falls in from the top; after a style
-    /// change the other snow is simply there.
+    /// New settings. A new amount only changes the snow that enters from
+    /// now on; after a style change the other snow is simply there.
     pub fn set_params(&mut self, p: SnowParams) {
         let p = sanitize(p);
         let n = style_per_mpx(p.style, p.density);
         if self.style != Some(p.style) {
-            self.clear_fronts();
+            self.hist.fill(n as f32);
+            self.startup_front = None;
+            self.since_change = f64::MAX;
         } else if (n - self.n).abs() > 1e-12 {
-            self.push_front(self.count(self.n));
+            self.hist[self.head] = n as f32;
+            self.since_change = 0.0;
         }
         self.style = Some(p.style);
         self.n = n;
@@ -465,10 +481,6 @@ impl Particles {
             right - left + 2.0 * MARGIN,
             bottom - top + 2.0 * MARGIN,
         ];
-        if area != self.area {
-            // Other flakes now: no fall-in across the change.
-            self.clear_fronts();
-        }
         self.area = area;
         self.span = (top, bottom);
         self.mpx = area[2] * area[3] / 1.0e6;
@@ -479,22 +491,19 @@ impl Particles {
         self.fill();
     }
 
-    /// Instances for `n` flakes per million px.
-    fn count(&self, n: f64) -> f64 {
-        (n * self.mpx).min(MAX_FLAKES).floor()
-    }
-
-    /// Instances to draw this frame (0: nothing).
+    /// Instances to draw this frame (0: nothing): enough for the most snow
+    /// still falling.
     pub fn instances(&self) -> u32 {
-        let c = self.uniforms.count;
-        c[0].max(c[1]).max(c[2]) as u32
+        let most = self.hist.iter().fold(0.0f32, |m, &v| m.max(v));
+        (f64::from(most) * self.mpx).min(MAX_FLAKES) as u32
     }
 
     /// Startup: the screen starts empty and the snow falls in from the top.
     /// Near flakes fall faster on screen, so they arrive first.
     pub fn fall_in(&mut self) {
-        self.clear_fronts();
-        self.push_front(0.0);
+        self.hist.fill(0.0);
+        self.hist[self.head] = self.n as f32;
+        self.since_change = 0.0;
         self.startup_front = (self.n > 0.0).then_some(self.span.0);
         self.fill();
     }
@@ -505,33 +514,12 @@ impl Particles {
         self.startup_front.is_none_or(|f| f >= y)
     }
 
+    /// True while snow from before the last amount change is still falling.
     pub fn falling_in(&self) -> bool {
-        self.mark_a.iter().any(|&m| m < MARK_OFF)
-    }
-
-    fn clear_fronts(&mut self) {
-        self.mark_a = [MARK_OFF; BINS];
-        self.mark_b = [MARK_OFF; BINS];
-        self.startup_front = None;
-    }
-
-    /// A new front at the top of every bin; below it `count` flakes stay.
-    fn push_front(&mut self, count: f64) {
-        let top = self.span.0;
-        let a_on = self.mark_a.iter().any(|&m| m < MARK_OFF);
-        let b_on = self.mark_b.iter().any(|&m| m < MARK_OFF);
-        if !a_on {
-            self.mark_a = [top; BINS];
-            self.count_a = count;
-        } else if !b_on {
-            self.mark_b = [top; BINS];
-            self.count_b = count;
-        } else {
-            self.mark_a = self.mark_b;
-            self.count_a = self.count_b;
-            self.mark_b = [top; BINS];
-            self.count_b = count;
-        }
+        let slowest = (0..BINS)
+            .map(|b| self.velocity(b, 0.0).1)
+            .fold(f64::MAX, f64::min);
+        self.since_change < (self.area[3] + crate::core::snowfield::FALL_BAND) / slowest.max(1e-3)
     }
 
     fn velocity(&self, b: usize, wind: f64) -> (f64, f64) {
@@ -549,7 +537,7 @@ impl Particles {
         (FOCAL * wind_m / z, FOCAL * fall / z)
     }
 
-    /// Advances by `dt` seconds; `wind` in px/s as Classic's front layer feels it.
+    /// Advances by `dt` seconds; `wind` in px/s as Classic's nearest flakes feel it.
     pub fn step(&mut self, dt: f64, wind: f64) {
         if dt.is_nan() || dt <= 0.0 {
             return;
@@ -563,22 +551,23 @@ impl Particles {
             let (vx, vy) = self.velocity(b, wind);
             self.off_x[b] = wrap(self.off_x[b] + vx * dt, self.area[2]);
             self.off_y[b] = wrap(self.off_y[b] + vy * dt, self.area[3]);
-            if self.mark_a[b] < MARK_OFF {
-                self.mark_a[b] += vy * dt;
-            }
-            if self.mark_b[b] < MARK_OFF {
-                self.mark_b[b] += vy * dt;
-            }
             self.uniforms.vel[b][0] = vx as f32;
             self.uniforms.vel[b][1] = vy as f32;
         }
-        // A front is done once past the bottom in every bin (a bin's front
-        // past the bottom changes nothing on screen, so it just goes on).
-        if self.mark_a[0] < MARK_OFF && self.mark_a.iter().all(|&m| m > end) {
-            self.mark_a = self.mark_b;
-            self.count_a = self.count_b;
-            self.mark_b = [MARK_OFF; BINS];
+        // New slots of the spawn history take the amount now.
+        self.slot_age += dt;
+        let mut new_slots = 0;
+        while self.slot_age >= SLOT {
+            self.slot_age -= SLOT;
+            new_slots += 1;
+            if new_slots > HISTORY {
+                self.slot_age %= SLOT;
+                break;
+            }
+            self.head = (self.head + 1) % HISTORY;
+            self.hist[self.head] = self.n as f32;
         }
+        self.since_change = (self.since_change + dt).min(f64::MAX / 2.0);
         if let Some(f) = self.startup_front {
             let f = f + self.velocity(lead, wind).1 * dt;
             self.startup_front = (f <= end).then_some(f);
@@ -591,16 +580,10 @@ impl Particles {
     }
 
     fn fill(&mut self) {
-        let now = self.count(self.n);
         let classic = self.style != Some(Style::Realistic);
-        let u = &mut self.uniforms;
+        let u = &mut *self.uniforms;
         for b in 0..BINS {
-            u.bin[b] = [
-                self.off_x[b] as f32,
-                self.off_y[b] as f32,
-                self.mark_a[b] as f32,
-                self.mark_b[b] as f32,
-            ];
+            u.bin[b] = [self.off_x[b] as f32, self.off_y[b] as f32, 0.0, 0.0];
             let t = bin_t(b);
             if classic {
                 use classic::*;
@@ -619,17 +602,27 @@ impl Particles {
             }
             u.vel[b][3] = t as f32;
         }
+        if self.uniforms_need_velocity() {
+            for b in 0..BINS {
+                let (vx, vy) = self.velocity(b, 0.0);
+                self.uniforms.vel[b][0] = vx as f32;
+                self.uniforms.vel[b][1] = vy as f32;
+            }
+        }
+        let u = &mut *self.uniforms;
         u.cam[2] = if classic { 1.0 } else { 0.0 };
         u.cam[3] = self.size as f32;
         u.area = self.area.map(|v| v as f32);
-        let a_on = self.mark_a.iter().any(|&m| m < MARK_OFF);
-        let b_on = self.mark_b.iter().any(|&m| m < MARK_OFF);
-        u.count = [
-            now as f32,
-            if a_on { self.count_a as f32 } else { 0.0 },
-            if b_on { self.count_b as f32 } else { 0.0 },
-            0.0,
-        ];
+        u.count = [self.head as f32, self.slot_age as f32, self.mpx as f32, 0.0];
+        for (k, v) in self.hist.iter().enumerate() {
+            u.hist[k / 4][k % 4] = *v;
+        }
+    }
+
+    /// Before the first step the shader has no fall speeds (it needs them
+    /// for the flakes' ages).
+    fn uniforms_need_velocity(&self) -> bool {
+        self.uniforms.vel.iter().all(|v| v[1] == 0.0)
     }
 }
 
@@ -699,11 +692,6 @@ mod tests {
         assert!(low > 10000 && low < mid && mid < full, "{low} {mid} {full}");
         assert!(f64::from(full) <= MAX_FLAKES);
         assert_eq!(on(0.0).instances(), 0);
-        let mut p = on(0.5);
-        // None from the top down: the old flakes stay below the front.
-        p.set_params(realistic(0.0));
-        assert_eq!(p.uniforms().count[0], 0.0);
-        assert!(p.falling_in());
     }
 
     #[test]
@@ -712,29 +700,46 @@ mod tests {
         p.fall_in();
         assert!(p.falling_in());
         assert!(!p.snow_reached(600.0));
-        assert_eq!(p.uniforms().count[1], 0.0);
-        for _ in 0..600 {
+        // Only the newest slot has snow.
+        assert_eq!(
+            p.uniforms()
+                .hist
+                .iter()
+                .flatten()
+                .filter(|&&v| v > 0.0)
+                .count(),
+            1
+        );
+        for _ in 0..2400 {
             p.step(0.05, 20.0);
         }
         assert!(!p.falling_in());
         assert!(p.snow_reached(f64::MAX));
-        assert!(p.uniforms().count[0] > 0.0);
+        assert!(p.instances() > 0);
     }
 
     #[test]
-    fn density_change_keeps_old_count_below_the_front() {
+    fn amount_change_only_changes_new_snow() {
         let mut p = on(0.5);
-        let before = p.uniforms().count[0];
+        let before = p.instances();
+        let head = p.uniforms().count[0] as usize;
+        let old = p.uniforms().hist[head / 4][head % 4];
         p.set_params(realistic(0.8));
+        // Snow already falling keeps its amount; the newest slot takes the
+        // new one, and every slot after it.
         let u = p.uniforms();
-        assert_eq!(u.count[1], before);
-        assert!(u.count[0] > before);
-        assert_eq!(u.bin[0][2], 0.0);
-        // Near bins fall faster.
-        p.step(0.1, 0.0);
-        let u = p.uniforms();
-        assert!(u.bin[BINS - 1][2] > u.bin[0][2]);
-        assert!(p.instances() as f32 >= u.count[0]);
+        let prev = (head + HISTORY - 1) % HISTORY;
+        assert_eq!(u.hist[prev / 4][prev % 4], old);
+        assert!(u.hist[head / 4][head % 4] > old);
+        assert!(p.instances() > before);
+        assert!(p.falling_in());
+        p.step(0.25, 0.0);
+        let h = p.uniforms().count[0] as usize;
+        assert_ne!(h, head);
+        assert!(p.uniforms().hist[h / 4][h % 4] > old);
+        // Less snow: the draw keeps enough instances for what still falls.
+        p.set_params(realistic(0.1));
+        assert!(p.instances() > before);
     }
 
     #[test]
@@ -750,10 +755,11 @@ mod tests {
         let mut p = Particles::new(1);
         p.set_area(0.0, 0.0, 1920.0, 1080.0);
         p.set_params(SnowParams::default());
-        // 50 %: what 4 layers of density 0.5 at 48 px spacing drew (1800 on
-        // 1080p), over the area with its margins.
+        // CLASSIC_SHARE of Realistic's flakes, over the area with its margins.
         let n = f64::from(p.instances());
-        let want = 4.0 * 0.5 / (48.0 * 48.0) * (1920.0 + 2.0 * MARGIN) * (1080.0 + 2.0 * MARGIN);
+        let want =
+            CLASSIC_SHARE * flakes_per_mpx(0.5) * (1920.0 + 2.0 * MARGIN) * (1080.0 + 2.0 * MARGIN)
+                / 1.0e6;
         assert!((n - want).abs() <= 1.0, "{n} {want}");
         let u = p.uniforms();
         assert_eq!(u.cam[2], 1.0);

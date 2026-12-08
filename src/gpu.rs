@@ -772,6 +772,9 @@ fn particle_defines() -> String {
     let size_vecs = (SIZE_STEPS + 1).div_ceil(4);
     [
         ("XS_BINS", format!("{BINS}")),
+        ("XS_HISTORY", format!("{HISTORY}")),
+        ("XS_SLOT", format!("{SLOT:.4}")),
+        ("XS_MAX_FLAKES", format!("{MAX_FLAKES:.1}")),
         ("XS_SIZE_STEPS", format!("{SIZE_STEPS}")),
         ("XS_SIZE_VECS", format!("{size_vecs}")),
         ("XS_FOCAL", format!("{FOCAL:.3}")),
