@@ -18,7 +18,7 @@ use snowdrift::core::ledges::{Ledges, WindowInfo};
 use snowdrift::core::rng::Rng;
 use snowdrift::core::santa::{Area, Pose, SANTA_SHEET, Santa};
 use snowdrift::core::settings::{SantaMonitors, Settings};
-use snowdrift::core::snowfield::{Quality, SnowField, expected_flakes};
+use snowdrift::core::snowfield::{Quality, SnowField, Style, expected_flakes};
 use snowdrift::core::spans::Rect;
 use snowdrift::core::spindrift::{MAX_INTENSITY, Spindrift};
 use snowdrift::core::wind::Wind;
@@ -80,7 +80,7 @@ pub struct Options {
 }
 
 impl Options {
-    /// `--stats --divisor N --quality smooth|fast --layers N --density X
+    /// `--stats --divisor N --quality smooth|fast --style classic|realistic --layers N --density X
     ///  --wind X --gusts X --pile-growth X --no-pile --settings --write-icon PATH`
     pub fn from_args(saved: Settings) -> Self {
         let mut o = Self {
@@ -121,6 +121,13 @@ impl Options {
                     s.snow.quality = match it.next().map(String::as_str) {
                         Some("fast") => Quality::Fast,
                         _ => Quality::Smooth,
+                    };
+                    o.save = false;
+                }
+                "--style" => {
+                    s.snow.style = match it.next().map(String::as_str) {
+                        Some("realistic") => Style::Realistic,
+                        _ => Style::Classic,
                     };
                     o.save = false;
                 }
@@ -245,7 +252,7 @@ pub struct App {
 impl App {
     pub fn new(options: Options) -> Result<Self> {
         let settings = options.settings;
-        let gpu = Gpu::new(settings.snow.quality)?;
+        let gpu = Gpu::new(settings.snow.quality, settings.snow.style)?;
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos())
@@ -941,7 +948,7 @@ impl App {
         self.overlays.clear();
         self.ledge_windows.clear();
         if new_device {
-            self.gpu = Gpu::new(self.settings.snow.quality)?;
+            self.gpu = Gpu::new(self.settings.snow.quality, self.settings.snow.style)?;
         }
         self.build_overlays()
     }
@@ -1172,8 +1179,8 @@ impl App {
     fn apply(&mut self, s: Settings) -> Result<()> {
         let old = self.settings;
         self.settings = s;
-        if s.snow.quality != old.snow.quality {
-            self.gpu.set_quality(s.snow.quality)?;
+        if s.snow.quality != old.snow.quality || s.snow.style != old.snow.style {
+            self.gpu.set_shader(s.snow.quality, s.snow.style)?;
         }
         if s.snow != old.snow {
             self.field.set_params(s.snow);

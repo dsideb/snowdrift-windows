@@ -34,6 +34,39 @@ const MARK_OFF: f64 = 1.0e9;
 
 pub const MAX_LAYERS: usize = 4;
 
+/// The look of the falling snow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    /// Round flakes, as on GNOME.
+    #[default]
+    Classic,
+    /// Motion-blurred streaks that follow the wind and the flakes' sway,
+    /// much faster near layers than far ones, soft out-of-focus flakes in
+    /// front (Nicolas, 2026-12-07; reference clips on a grey background).
+    Realistic,
+}
+
+/// Realistic style: flake radius and sway, in cells. Smaller than Classic's
+/// so a streak (at most REALISTIC_MAX_STREAK cells long) still stays within
+/// half a cell of its own cell, which the shader's 2x2 cell search needs.
+pub const REALISTIC_RADIUS: f64 = 0.12;
+pub const REALISTIC_WOBBLE: f64 = 0.08;
+pub const REALISTIC_MAX_STREAK: f64 = 2.0 * (0.5 - REALISTIC_RADIUS - REALISTIC_WOBBLE - 0.01);
+const _: () = assert!(REALISTIC_RADIUS + REALISTIC_WOBBLE + REALISTIC_MAX_STREAK / 2.0 < 0.5);
+/// Realistic style: how long the "camera shutter" stays open, s. A flake's
+/// streak is the path it covers in that time.
+pub const REALISTIC_EXPOSURE: f64 = 0.07;
+const R_SPACING: f64 = 24.0;
+const R_FALL_BACK: f64 = 14.0;
+const R_FALL_FRONT: f64 = 260.0;
+const R_WIND_BACK: f64 = 0.2;
+const R_WIND_FRONT: f64 = 1.6;
+const R_ALPHA_BACK: f64 = 0.35;
+const R_ALPHA_FRONT: f64 = 0.5;
+/// Share of the density per layer, back to front: many far flakes, few near.
+const R_SHARE_BACK: f64 = 1.5;
+const R_SHARE_FRONT: f64 = 0.12;
+
 /// Neighbourhood the shader searches per layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
@@ -56,6 +89,7 @@ pub struct SnowParams {
     /// Number of depth layers, 1..MAX_LAYERS.
     pub layers: usize,
     pub quality: Quality,
+    pub style: Style,
 }
 
 impl Default for SnowParams {
@@ -67,6 +101,7 @@ impl Default for SnowParams {
             fall_speed: 1.0,
             layers: 4,
             quality: Quality::Smooth,
+            style: Style::Classic,
         }
     }
 }
@@ -90,6 +125,13 @@ pub struct Layer {
     /// Share of the wind speed this layer moves with.
     pub wind_share: f64,
     pub alpha: f64,
+    /// Out of focus, 0 (sharp) .. 1 (soft, Realistic front layer; the
+    /// layers between are partly soft).
+    pub soft: f64,
+    /// Snow this layer adds to a flat pile, px of height per second (see
+    /// heightmap::snowfall_rate). Realistic keeps Classic's, so piles grow
+    /// at the same pace with either look.
+    pub flux: f64,
 }
 
 /// Clamps and normalises user-supplied parameters. Never panics.
@@ -108,27 +150,68 @@ pub fn sanitize(p: SnowParams) -> SnowParams {
         fall_speed: finite(p.fall_speed, d.fall_speed).clamp(0.1, 5.0),
         layers: p.layers.clamp(1, MAX_LAYERS),
         quality: p.quality,
+        style: p.style,
+    }
+}
+
+/// Flake radius in cells for a style.
+pub fn radius(style: Style) -> f64 {
+    match style {
+        Style::Classic => RADIUS,
+        Style::Realistic => REALISTIC_RADIUS,
     }
 }
 
 /// Per-layer constants for a parameter set, back layer first.
 pub fn build_layers(params: SnowParams) -> Vec<Layer> {
     let p = sanitize(params);
-    (0..p.layers)
+    let depth = |i: usize| {
+        if p.layers == 1 {
+            1.0
+        } else {
+            i as f64 / (p.layers - 1) as f64
+        }
+    };
+    let classic: Vec<Layer> = (0..p.layers)
         .map(|i| {
-            let depth = if p.layers == 1 {
-                1.0
-            } else {
-                i as f64 / (p.layers - 1) as f64
-            };
+            let depth = depth(i);
             let diameter = lerp(p.size_min, p.size_max, depth);
             let cell = diameter / (2.0 * RADIUS);
+            let probability = (p.density * (cell / DENSITY_SPACING).powi(2)).clamp(0.0, 1.0);
+            let fall = lerp(FALL_BACK, FALL_FRONT, depth) * p.fall_speed;
+            let r = 0.8 * RADIUS;
             Layer {
                 cell,
-                probability: (p.density * (cell / DENSITY_SPACING).powi(2)).clamp(0.0, 1.0),
-                fall: lerp(FALL_BACK, FALL_FRONT, depth) * p.fall_speed,
+                probability,
+                fall,
                 wind_share: lerp(WIND_BACK, WIND_FRONT, depth),
                 alpha: lerp(ALPHA_BACK, ALPHA_FRONT, depth),
+                soft: 0.0,
+                flux: probability * fall * std::f64::consts::PI * r * r,
+            }
+        })
+        .collect();
+    if p.style == Style::Classic {
+        return classic;
+    }
+    // Realistic: smaller far flakes, big soft near ones; speeds spread much
+    // wider (depth^1.5), far more far flakes than near ones.
+    classic
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let depth = depth(i);
+            let diameter = lerp(0.7 * p.size_min, 1.8 * p.size_max, depth * depth);
+            let cell = diameter / (2.0 * REALISTIC_RADIUS);
+            let share = lerp(R_SHARE_BACK, R_SHARE_FRONT, depth);
+            Layer {
+                cell,
+                probability: (p.density * share * (cell / R_SPACING).powi(2)).clamp(0.0, 1.0),
+                fall: lerp(R_FALL_BACK, R_FALL_FRONT, depth.powf(1.5)) * p.fall_speed,
+                wind_share: lerp(R_WIND_BACK, R_WIND_FRONT, depth),
+                alpha: lerp(R_ALPHA_BACK, R_ALPHA_FRONT, depth),
+                soft: depth,
+                flux: c.flux,
             }
         })
         .collect()
@@ -157,6 +240,11 @@ pub struct Uniforms {
     pub mark_b: [f32; 4],
     pub prob_a: [f32; 4],
     pub prob_b: [f32; 4],
+    /// Realistic style: layer velocity, px/s (x right, y down), and how
+    /// out of focus it is (Layer::soft).
+    pub vel_x: [f32; 4],
+    pub vel_y: [f32; 4],
+    pub soft: [f32; 4],
 }
 
 /// Per-frame state of the snow: layer offsets and wrapped time.
@@ -238,6 +326,8 @@ impl SnowField {
             self.uniforms.cell[i] = l.map_or(0.0, |l| l.cell as f32);
             self.uniforms.prob[i] = l.map_or(0.0, |l| l.probability as f32);
             self.uniforms.alpha[i] = l.map_or(0.0, |l| l.alpha as f32);
+            self.uniforms.soft[i] = l.map_or(0.0, |l| l.soft as f32);
+            self.uniforms.vel_y[i] = l.map_or(0.0, |l| l.fall as f32);
         }
         self.fill();
     }
@@ -317,6 +407,7 @@ impl SnowField {
                 self.off_x[i] + wind * l.wind_share * dt / l.cell,
                 CELL_PERIOD,
             );
+            self.uniforms.vel_x[i] = (wind * l.wind_share) as f32;
             let down = l.fall * dt;
             self.off_y[i] = wrap(self.off_y[i] + down / l.cell, CELL_PERIOD);
             // The fronts fall with the snow; one past the bottom is done.
@@ -387,6 +478,7 @@ mod tests {
             fall_speed: 100.0,
             layers: 9,
             quality: Quality::Fast,
+            style: Style::Realistic,
         });
         assert_eq!(p.density, 0.5);
         assert_eq!((p.size_min, p.size_max), (3.0, 30.0));
@@ -524,5 +616,28 @@ mod tests {
             ..Default::default()
         });
         assert!(!f.falling_in());
+    }
+
+    #[test]
+    fn realistic_spreads_speeds_and_keeps_pile_growth() {
+        let c = build_layers(SnowParams::default());
+        let r = build_layers(SnowParams {
+            style: Style::Realistic,
+            ..Default::default()
+        });
+        assert_eq!(r.len(), 4);
+        // Near flakes much faster than far ones, and more far flakes than near.
+        assert!(r[3].fall / r[0].fall > 15.0);
+        assert!(r[3].fall / r[0].fall > 2.0 * c[3].fall / c[0].fall);
+        assert!(
+            r[0].probability / (r[0].cell * r[0].cell) > r[3].probability / (r[3].cell * r[3].cell)
+        );
+        assert_eq!(r[3].soft, 1.0);
+        assert_eq!(r[0].soft, 0.0);
+        for (a, b) in c.iter().zip(&r) {
+            assert_eq!(a.flux, b.flux);
+        }
+        // More flakes than Classic at the same density.
+        assert!(expected_flakes(&r, 1920.0, 1080.0) > 2.0 * expected_flakes(&c, 1920.0, 1080.0));
     }
 }

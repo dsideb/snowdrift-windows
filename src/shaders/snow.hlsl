@@ -7,7 +7,8 @@
 //
 // The app prepends #defines from src/core/snowfield.rs (XS_CELL_PERIOD,
 // XS_TIME_PERIOD, XS_RADIUS, XS_WOBBLE, XS_WOBBLE_TURNS_MIN/MAX,
-// XS_SPACING_RANDOM, XS_FALL_BAND), XS_REACH
+// XS_SPACING_RANDOM, XS_FALL_BAND, XS_STYLE (0 Classic, 1 Realistic),
+// XS_EXPOSURE, XS_MAX_STREAK), XS_REACH
 // (0 = own cell only, 1 = the 2x2 cells nearest the pixel) and, from
 // src/core/heightmap.rs, XS_PILE_SAMPLES, XS_PILE_VECS (samples / 4) and
 // XS_PILE_STEP_SECONDS.
@@ -65,6 +66,11 @@ cbuffer Snow : register(b0) {
   float4 u_mark_b;
   float4 u_prob_a;
   float4 u_prob_b;
+  // Realistic style (XS_STYLE 1): per layer, velocity in px/s (x right,
+  // y down: fall and wind) and how out of focus it is (0 sharp .. 1 soft).
+  float4 u_vel_x;
+  float4 u_vel_y;
+  float4 u_soft;
 };
 
 // Santa's sprite sheet: one horizontal strip of frames, premultiplied, with mips.
@@ -165,12 +171,16 @@ float xs_row_shift(float row, float seed) {
   return xs_hash12(float2(r + seed * 0.37, seed + 5.1));
 }
 
-// One layer's fall-in fronts and the probabilities below them (see u_mark_a).
+// One layer's fall-in fronts and the probabilities below them (see
+// u_mark_a), and for the Realistic style its velocity and focus.
 struct XsFallIn {
   float mark_a;
   float mark_b;
   float prob_a;
   float prob_b;
+  float vel_x;
+  float vel_y;
+  float soft;
 };
 
 // Coverage (0..1) of the flake in cell c + n, if any, at in-cell position f
@@ -188,12 +198,43 @@ float xs_flake(float2 c, float2 n, float2 f, float prob, float seed, float cell,
   if (t >= prob) return 0.0;
   float3 h = xs_hash32(g + float2(seed, seed * 1.7) + 19.19);
   float turns = floor(lerp(XS_WOBBLE_TURNS_MIN, XS_WOBBLE_TURNS_MAX + 0.999, h.z));
-  float wobble = XS_WOBBLE * sin(u_time * turns * (XS_TAU / XS_TIME_PERIOD) + h.x * XS_TAU);
+  float omega = turns * (XS_TAU / XS_TIME_PERIOD);
+  float phase = u_time * omega + h.x * XS_TAU;
+  float wobble = XS_WOBBLE * sin(phase);
   float2 centre = n + XS_MARGIN + (1.0 - 2.0 * XS_MARGIN) * h.xy;
   centre.x += wobble;
   float radius = XS_RADIUS * lerp(0.6, 1.0, h.y);
+#if XS_STYLE == 1
+  // Realistic: the flake is drawn as the path it covered while the
+  // "shutter" was open (XS_EXPOSURE s): a straight soft streak along its
+  // velocity, the layer's fall and wind plus its own sway, so the streaks
+  // swing as the flakes sway. Out-of-focus layers are bigger and Gaussian.
+  float r = radius * (1.0 + 0.8 * fi.soft);
+  float2 v = float2(fi.vel_x / cell + XS_WOBBLE * omega * cos(phase), fi.vel_y / cell);
+  // Each flake's own speed varies a little (only its streak shows it).
+  float2 sv = v * XS_EXPOSURE * lerp(0.7, 1.3, frac(h.y * 5.17 + h.z * 3.3)); // cells
+  float len = length(sv);
+  // The 2x2 cell search finds a flake only within half a cell of its cell.
+  float max_len = min(XS_MAX_STREAK, max(2.0 * (0.49 - r - XS_WOBBLE), 0.0));
+  if (len > max_len) {
+    sv *= max_len / len;
+    len = max_len;
+  }
+  float2 pa = f - (centre - sv);
+  float along = saturate(dot(pa, sv) / max(dot(sv, sv), 1e-6));
+  float d = length(pa - sv * along);
+  float sharp = 1.0 - smoothstep(r * 0.35, r, d);
+  float blur = exp(-3.0 * d * d / (r * r));
+  float cover = lerp(sharp, blur, fi.soft);
+  // A moving flake spreads its light along its streak.
+  cover *= sqrt(2.0 * r / (2.0 * r + len));
+  // A few bright flakes, most dimmer.
+  float b = frac(h.z * 13.71 + h.x * 7.31);
+  return cover * lerp(0.25, 1.0, b * b * b);
+#else
   float d = length(f - centre);
   return 1.0 - smoothstep(radius * 0.35, radius, d);
+#endif
 }
 
 // Coverage (0..1) of one layer at desktop pixel `px` (logical px).
@@ -234,6 +275,9 @@ XsFallIn xs_fall_in(int i) {
   fi.mark_b = u_mark_b[i];
   fi.prob_a = u_prob_a[i];
   fi.prob_b = u_prob_b[i];
+  fi.vel_x = u_vel_x[i];
+  fi.vel_y = u_vel_y[i];
+  fi.soft = u_soft[i];
   return fi;
 }
 

@@ -20,7 +20,7 @@
 //! sample spacing.
 
 use super::rng::Rng;
-use super::snowfield::{Layer, RADIUS};
+use super::snowfield::Layer;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PileParams {
@@ -166,13 +166,10 @@ pub fn sanitize_pile(p: PileParams) -> PileParams {
 
 /// How fast snow piles up on flat ground under the given layers, px of height
 /// per second (before `growth`): per layer, flakes per px² × fall speed ×
-/// flake area. The flake radius scales with the cell, so the cell cancels out.
+/// flake area (Layer::flux; the flake radius scales with the cell, so the
+/// cell cancels out).
 pub fn snowfall_rate(layers: &[Layer]) -> f64 {
-    let r = 0.8 * RADIUS;
-    let flux: f64 = layers
-        .iter()
-        .map(|l| l.probability * l.fall * std::f64::consts::PI * r * r)
-        .sum();
+    let flux: f64 = layers.iter().map(|l| l.flux).sum();
     flux * PACKING
 }
 

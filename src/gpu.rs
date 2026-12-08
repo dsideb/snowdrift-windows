@@ -7,7 +7,8 @@ use std::ffi::c_void;
 use snowdrift::core::falls::{FALL_GRAVITY, FALL_ROWS, FALL_SECONDS, MAX_FALLS, PUSH_TAU};
 use snowdrift::core::heightmap::{LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS};
 use snowdrift::core::snowfield::{
-    CELL_PERIOD, FALL_BAND, Quality, RADIUS, SPACING_RANDOM, TIME_PERIOD, Uniforms, WOBBLE,
+    CELL_PERIOD, FALL_BAND, Quality, RADIUS, REALISTIC_EXPOSURE, REALISTIC_MAX_STREAK,
+    REALISTIC_RADIUS, REALISTIC_WOBBLE, SPACING_RANDOM, Style, TIME_PERIOD, Uniforms, WOBBLE,
     WOBBLE_TURNS_MAX, WOBBLE_TURNS_MIN,
 };
 use snowdrift::core::spindrift::{DRIFT_CELL, DRIFT_PERIOD, HAZE, STREAMS};
@@ -83,6 +84,10 @@ pub struct SnowConstants {
     pub mark_b: [f32; 4],
     pub prob_a: [f32; 4],
     pub prob_b: [f32; 4],
+    /// Realistic style: layer velocity (px/s) and focus (0 sharp .. 1 soft).
+    pub vel_x: [f32; 4],
+    pub vel_y: [f32; 4],
+    pub soft: [f32; 4],
 }
 
 impl SnowConstants {
@@ -114,11 +119,14 @@ impl SnowConstants {
             mark_b: u.mark_b,
             prob_a: u.prob_a,
             prob_b: u.prob_b,
+            vel_x: u.vel_x,
+            vel_y: u.vel_y,
+            soft: u.soft,
         }
     }
 }
 
-const _: () = assert!(size_of::<SnowConstants>() == 21 * 16);
+const _: () = assert!(size_of::<SnowConstants>() == 24 * 16);
 
 /// `cbuffer Pile` in snow.hlsl: the heights the shader blends to, then from.
 #[repr(C)]
@@ -240,7 +248,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(quality: Quality) -> Result<Self> {
+    pub fn new(quality: Quality, style: Style) -> Result<Self> {
         unsafe {
             let levels = [
                 D3D_FEATURE_LEVEL_11_1,
@@ -269,7 +277,7 @@ impl Gpu {
             let factory: IDXGIFactory2 = adapter.GetParent()?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
 
-            let source = shader_source(quality);
+            let source = shader_source(quality, style);
             let vs_blob = compile(&source, s!("vs_main"), s!("vs_4_0"))?;
             let ps_blob = compile(&source, s!("ps_main"), s!("ps_4_0"))?;
             let mut vs = None;
@@ -331,10 +339,10 @@ impl Gpu {
         self.santa.is_some()
     }
 
-    /// Recompiles the pixel shader for another quality.
-    pub fn set_quality(&mut self, quality: Quality) -> Result<()> {
+    /// Recompiles the pixel shader for another quality or style.
+    pub fn set_shader(&mut self, quality: Quality, style: Style) -> Result<()> {
         unsafe {
-            let blob = compile(&shader_source(quality), s!("ps_main"), s!("ps_4_0"))?;
+            let blob = compile(&shader_source(quality, style), s!("ps_main"), s!("ps_4_0"))?;
             let mut ps = None;
             self.device
                 .CreatePixelShader(blob_bytes(&blob), None, Some(&mut ps))?;
@@ -627,10 +635,15 @@ fn ledge_source() -> String {
     )
 }
 
-fn shader_source(quality: Quality) -> String {
-    let reach = match quality {
-        Quality::Smooth => 1,
-        Quality::Fast => 0,
+fn shader_source(quality: Quality, style: Style) -> String {
+    // Realistic streaks reach past their cell, so it always searches 2x2 cells.
+    let reach = match (quality, style) {
+        (_, Style::Realistic) | (Quality::Smooth, _) => 1,
+        (Quality::Fast, Style::Classic) => 0,
+    };
+    let (style_id, radius, wobble) = match style {
+        Style::Classic => (0, RADIUS, WOBBLE),
+        Style::Realistic => (1, REALISTIC_RADIUS, REALISTIC_WOBBLE),
     };
     let pile_samples = PILE_SAMPLES as f64;
     let pile_vecs = PILE_SAMPLES / 4;
@@ -638,8 +651,11 @@ fn shader_source(quality: Quality) -> String {
     format!(
         "#define XS_CELL_PERIOD {CELL_PERIOD:.1}\n\
          #define XS_TIME_PERIOD {TIME_PERIOD:.1}\n\
-         #define XS_RADIUS {RADIUS}\n\
-         #define XS_WOBBLE {WOBBLE}\n\
+         #define XS_STYLE {style_id}\n\
+         #define XS_RADIUS {radius}\n\
+         #define XS_WOBBLE {wobble}\n\
+         #define XS_EXPOSURE {REALISTIC_EXPOSURE}\n\
+         #define XS_MAX_STREAK {REALISTIC_MAX_STREAK}\n\
          #define XS_WOBBLE_TURNS_MIN {WOBBLE_TURNS_MIN:.1}\n\
          #define XS_WOBBLE_TURNS_MAX {WOBBLE_TURNS_MAX:.1}\n\
          #define XS_SPACING_RANDOM {SPACING_RANDOM:.3}\n\

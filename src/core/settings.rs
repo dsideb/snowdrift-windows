@@ -8,7 +8,7 @@
 use super::heightmap::{PileParams, sanitize_pile};
 use super::layers::Placement;
 use super::santa::{SantaParams, sanitize_santa};
-use super::snowfield::{MAX_LAYERS, Quality, SnowParams, sanitize};
+use super::snowfield::{MAX_LAYERS, Quality, SnowParams, Style, sanitize};
 use super::spindrift::{DriftLayer, HAZE, MAX_INTENSITY, STREAMS};
 use super::wind::{MAX_RANDOMNESS, WindParams};
 
@@ -335,6 +335,10 @@ impl Settings {
             Quality::Smooth => "smooth",
             Quality::Fast => "fast",
         };
+        let style = match s.style {
+            Style::Classic => "classic",
+            Style::Realistic => "realistic",
+        };
         let theme = match self.ui_theme {
             UiTheme::System => "system",
             UiTheme::Light => "light",
@@ -360,6 +364,7 @@ impl Settings {
              fall-speed = {}\n\
              layers = {}\n\
              quality = {quality}\n\
+             style = {style}\n\
              snow-placement = {placement}\n\
              layers-over-windows = {}\n\
              wind = {}\n\
@@ -461,6 +466,11 @@ impl Settings {
                 "quality" => match value {
                     "smooth" => o.snow.quality = Quality::Smooth,
                     "fast" => o.snow.quality = Quality::Fast,
+                    _ => {}
+                },
+                "style" => match value {
+                    "classic" => o.snow.style = Style::Classic,
+                    "realistic" => o.snow.style = Style::Realistic,
                     _ => {}
                 },
                 "snow-placement" => match value {

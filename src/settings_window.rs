@@ -24,7 +24,7 @@ use snowdrift::core::santa::limits as santa_limits;
 use snowdrift::core::settings::{
     MAX_DIVISOR, Monitors, PileSettings, SantaMonitors, Settings, UiTheme, range,
 };
-use snowdrift::core::snowfield::{MAX_LAYERS, Quality, SnowParams};
+use snowdrift::core::snowfield::{MAX_LAYERS, Quality, SnowParams, Style};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
@@ -139,6 +139,7 @@ const ID_PLACEMENT: i32 = 302;
 const ID_SANTA_MONITORS: i32 = 303;
 const ID_MONITORS: i32 = 304;
 const ID_THEME: i32 = 305;
+const ID_STYLE: i32 = 306;
 
 /// A slider with a number box. Positions are integers; the value shown is
 /// `position × step` in `unit`.
@@ -215,6 +216,7 @@ fn pct(v: f64) -> i32 {
 }
 
 const SNOW_ROWS: &[Row] = &[
+    Row::Combo(ID_STYLE, "Snow style"),
     Row::Slider(Slider {
         id: 100,
         label: "Amount of snow",
@@ -580,6 +582,7 @@ static TABS: [Tab; 6] = [
         reset: |s, d| {
             s.snow = SnowParams {
                 quality: s.snow.quality,
+                style: s.snow.style,
                 ..d.snow
             };
             s.placement = d.placement;
@@ -748,6 +751,7 @@ fn combo_items(id: i32, s: &Settings) -> Vec<String> {
         ID_PLACEMENT => owned(&["Behind windows", "In front of windows"]),
         ID_SANTA_MONITORS => owned(&["All monitors", "The main monitor only"]),
         ID_QUALITY => owned(&["Smooth", "Fast (less GPU work)"]),
+        ID_STYLE => owned(&["Classic", "Realistic (more GPU work)"]),
         ID_THEME => owned(&["Same as system", "Light", "Dark"]),
         ID_RATE => {
             let rates: Vec<u32> = crate::app::monitors()
@@ -775,6 +779,7 @@ fn combo_get(id: i32, s: &Settings) -> usize {
         ID_PLACEMENT => usize::from(s.placement == Placement::AboveWindows),
         ID_SANTA_MONITORS => usize::from(s.santa.monitors == SantaMonitors::Primary),
         ID_QUALITY => usize::from(s.snow.quality == Quality::Fast),
+        ID_STYLE => usize::from(s.snow.style == Style::Realistic),
         ID_THEME => match s.ui_theme {
             UiTheme::System => 0,
             UiTheme::Light => 1,
@@ -810,6 +815,13 @@ fn combo_set(id: i32, i: usize) {
                 Quality::Fast
             } else {
                 Quality::Smooth
+            }
+        }
+        ID_STYLE => {
+            s.snow.style = if i == 1 {
+                Style::Realistic
+            } else {
+                Style::Classic
             }
         }
         ID_THEME => {
