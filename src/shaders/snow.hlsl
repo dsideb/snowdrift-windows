@@ -7,7 +7,7 @@
 //
 // The app prepends #defines from src/core/snowfield.rs (XS_CELL_PERIOD,
 // XS_TIME_PERIOD, XS_RADIUS, XS_WOBBLE, XS_WOBBLE_TURNS_MIN/MAX,
-// XS_SPACING_RANDOM), XS_REACH
+// XS_SPACING_RANDOM, XS_FALL_BAND), XS_REACH
 // (0 = own cell only, 1 = the 2x2 cells nearest the pixel) and, from
 // src/core/heightmap.rs, XS_PILE_SAMPLES, XS_PILE_VECS (samples / 4) and
 // XS_PILE_STEP_SECONDS.
@@ -57,6 +57,14 @@ cbuffer Snow : register(b0) {
   float4 u_lay_hi;  // desktop pass: the layers over Santa (the front one)
   float4 u_santa_rect;  // Santa in this window, logical px: x, y, width, height (0: none)
   float4 u_santa_frame; // frame, frames in the sheet, mirrored (0/1), texture LOD
+  // Fall-in (src/core/snowfield.rs, SnowField): per layer, the desktop y
+  // (logical px) of the older and newer fronts of snow falling in, and the
+  // probability of the rows below each (1e9: no front). Rows above both
+  // fronts use u_prob.
+  float4 u_mark_a;
+  float4 u_mark_b;
+  float4 u_prob_a;
+  float4 u_prob_b;
 };
 
 // Santa's sprite sheet: one horizontal strip of frames, premultiplied, with mips.
@@ -139,9 +147,11 @@ uint xs_bayer16(uint2 g) {
 // a share XS_SPACING_RANDOM takes a plain random value, which keeps a little
 // natural clumping. Both are uniform, so a layer still holds `prob` flakes
 // per cell on average, and a higher probability keeps every flake a lower
-// one had.
-float xs_threshold(float2 g, float seed) {
+// one had. `lag` (0..1, random) is how far behind the front of snow falling
+// in the flake joins, in XS_FALL_BAND units.
+float xs_threshold(float2 g, float seed, out float lag) {
   float3 r = xs_hash32(g + float2(seed, seed * 1.7));
+  lag = r.z;
   if (r.y < XS_SPACING_RANDOM) return r.x;
   float3 t = xs_hash32(floor(g / 16.0) + float2(seed + 3.1, 7.7));
   float2 shift = floor(t.xy * 16.0);
@@ -155,11 +165,27 @@ float xs_row_shift(float row, float seed) {
   return xs_hash12(float2(r + seed * 0.37, seed + 5.1));
 }
 
+// One layer's fall-in fronts and the probabilities below them (see u_mark_a).
+struct XsFallIn {
+  float mark_a;
+  float mark_b;
+  float prob_a;
+  float prob_b;
+};
+
 // Coverage (0..1) of the flake in cell c + n, if any, at in-cell position f
 // (f is relative to cell c, in the shifted frame of the row of c + n).
-float xs_flake(float2 c, float2 n, float2 f, float prob, float seed) {
+float xs_flake(float2 c, float2 n, float2 f, float prob, float seed, float cell, float offy, XsFallIn fi) {
   float2 g = xs_mod(c + n, XS_CELL_PERIOD);
-  if (xs_threshold(g, seed) >= prob) return 0.0;
+  float lag;
+  float t = xs_threshold(g, seed, lag);
+  // Snow falling in: a row below a front still has the density from before
+  // it. Each flake joins once the front is up to XS_FALL_BAND px past it,
+  // so the front is a loose band and no flake appears ahead of it. The row's desktop y is exact however the grid
+  // offset wrapped, as c.y wraps with it.
+  float y = (c.y + n.y + offy) * cell + lag * XS_FALL_BAND;
+  prob = y >= fi.mark_a ? fi.prob_a : (y >= fi.mark_b ? fi.prob_b : prob);
+  if (t >= prob) return 0.0;
   float3 h = xs_hash32(g + float2(seed, seed * 1.7) + 19.19);
   float turns = floor(lerp(XS_WOBBLE_TURNS_MIN, XS_WOBBLE_TURNS_MAX + 0.999, h.z));
   float wobble = XS_WOBBLE * sin(u_time * turns * (XS_TAU / XS_TIME_PERIOD) + h.x * XS_TAU);
@@ -170,8 +196,8 @@ float xs_flake(float2 c, float2 n, float2 f, float prob, float seed) {
   return 1.0 - smoothstep(radius * 0.35, radius, d);
 }
 
-// Coverage (0..1) of one layer at logical pixel `px`.
-float xs_layer(float2 px, float cell, float prob, float2 off, float seed) {
+// Coverage (0..1) of one layer at desktop pixel `px` (logical px).
+float xs_layer(float2 px, float cell, float prob, float2 off, float seed, XsFallIn fi) {
   if (cell <= 0.0) return 0.0;
   float2 p = px / cell - off;
   float row = floor(p.y);
@@ -179,7 +205,7 @@ float xs_layer(float2 px, float cell, float prob, float2 off, float seed) {
 #if XS_REACH == 0
   float x = p.x - xs_row_shift(row, seed);
   float cx = floor(x);
-  return xs_flake(float2(cx, row), float2(0.0, 0.0), float2(x - cx, fy), prob, seed);
+  return xs_flake(float2(cx, row), float2(0.0, 0.0), float2(x - cx, fy), prob, seed, cell, off.y, fi);
 #else
   // A flake reaches at most XS_RADIUS + XS_WOBBLE (0.28 cell) past its own
   // cell, so only the neighbours on the side of the pixel's nearer edges can
@@ -195,10 +221,20 @@ float xs_layer(float2 px, float cell, float prob, float2 off, float seed) {
     float sx = fx < 0.5 ? -1.0 : 1.0;
     float2 c = float2(cx, row);
     float2 f = float2(fx, fy);
-    cover = max(cover, max(xs_flake(c, float2(0.0, ny), f, prob, seed), xs_flake(c, float2(sx, ny), f, prob, seed)));
+    cover = max(cover, max(xs_flake(c, float2(0.0, ny), f, prob, seed, cell, off.y, fi),
+                           xs_flake(c, float2(sx, ny), f, prob, seed, cell, off.y, fi)));
   }
   return cover;
 #endif
+}
+
+XsFallIn xs_fall_in(int i) {
+  XsFallIn fi;
+  fi.mark_a = u_mark_a[i];
+  fi.mark_b = u_mark_b[i];
+  fi.prob_a = u_prob_a[i];
+  fi.prob_b = u_prob_b[i];
+  return fi;
 }
 
 // Coverage (0..1) of the layers weighted by `w` at logical pixel `px`.
@@ -206,10 +242,10 @@ float xs_layer(float2 px, float cell, float prob, float2 off, float seed) {
 float xs_cover(float2 px, float4 w) {
   float4 cell = u_cell * float4(w > 0.0);
   float clear = 1.0;
-  clear *= 1.0 - w.x * u_alpha.x * xs_layer(px, cell.x, u_prob.x, float2(u_offx.x, u_offy.x), 11.0);
-  clear *= 1.0 - w.y * u_alpha.y * xs_layer(px, cell.y, u_prob.y, float2(u_offx.y, u_offy.y), 37.0);
-  clear *= 1.0 - w.z * u_alpha.z * xs_layer(px, cell.z, u_prob.z, float2(u_offx.z, u_offy.z), 71.0);
-  clear *= 1.0 - w.w * u_alpha.w * xs_layer(px, cell.w, u_prob.w, float2(u_offx.w, u_offy.w), 113.0);
+  clear *= 1.0 - w.x * u_alpha.x * xs_layer(px, cell.x, u_prob.x, float2(u_offx.x, u_offy.x), 11.0, xs_fall_in(0));
+  clear *= 1.0 - w.y * u_alpha.y * xs_layer(px, cell.y, u_prob.y, float2(u_offx.y, u_offy.y), 37.0, xs_fall_in(1));
+  clear *= 1.0 - w.z * u_alpha.z * xs_layer(px, cell.z, u_prob.z, float2(u_offx.z, u_offy.z), 71.0, xs_fall_in(2));
+  clear *= 1.0 - w.w * u_alpha.w * xs_layer(px, cell.w, u_prob.w, float2(u_offx.w, u_offy.w), 113.0, xs_fall_in(3));
   return 1.0 - clear;
 }
 

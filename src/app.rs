@@ -306,6 +306,8 @@ impl App {
         app.masks = masks_for(&settings);
         app.sync_santa(false);
         app.build_overlays()?;
+        // The screen starts empty and the snow falls in from the top.
+        app.field.fall_in();
         Ok(app)
     }
 
@@ -373,6 +375,19 @@ impl App {
                 self.render_scale,
             )?);
         }
+        // Snow falling in starts at the top of the highest monitor and ends
+        // past the bottom of the lowest.
+        let (top, bottom) = self
+            .overlays
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(t, b), o| {
+                let s = f64::from(o.monitor.scale);
+                (
+                    t.min(f64::from(o.rect.top) / s),
+                    b.max(f64::from(o.rect.bottom) / s),
+                )
+            });
+        self.field.set_span(top, bottom);
         self.neighbours = neighbours(&self.overlays);
         self.apply_seams();
         self.update_pile_layers()?;
@@ -560,8 +575,11 @@ impl App {
             }
         }
         for (o, pile) in self.overlays.iter().zip(&mut self.piles) {
+            // At startup a pile grows once the first snow got down to it.
+            let ground = f64::from(o.rect.bottom) / f64::from(o.monitor.scale);
             if let Some(pile) = pile
                 && o.visible
+                && self.field.snow_reached(ground)
             {
                 pile.step(PILE_STEP_SECONDS, self.pile_rate, wind, time);
                 self.pile_steps += 1;
@@ -581,7 +599,9 @@ impl App {
             }
         }
         if self.overlays.iter().any(|o| o.visible) {
-            if self.settings.pile.windows {
+            // At startup windows get snow once the first snow reached the
+            // bottom of the screens (Nicolas, 2026-12-08).
+            if self.settings.pile.windows && self.field.snow_reached(f64::MAX) {
                 self.ledges.step(
                     PILE_STEP_SECONDS,
                     self.pile_rate,
