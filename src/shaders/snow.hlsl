@@ -619,6 +619,7 @@ cbuffer Particles : register(b4) {
   float4 u_pt_area;          // repeating area: left, top, width, height (logical px)
   float4 u_pt_count;         // flakes drawn: now, below front a, below front b; layers
   float4 u_pt_size[XS_SIZE_VECS]; // diameter quantiles, m
+  float4 u_pt_cam;           // smallest flake drawn (px), farthest depth (m)
 };
 
 struct XsParticle {
@@ -653,12 +654,13 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float3 h2 = xs_hash32(id + float2(57.1, 419.0));
   float3 h3 = xs_hash32(id + float2(131.7, 17.0));
 
-  // Size, then depth: uniform in the volume out to where it looks XS_S_MIN px.
+  // Size, then depth: uniform in the volume out to where it looks
+  // u_pt_cam.x px (so small flakes stay near, big ones are seen far).
   float d = xs_pt_size(h1.x);
-  float zmax = min(d * XS_FOCAL / XS_S_MIN, XS_Z_FAR);
+  float zmax = min(d * XS_FOCAL / u_pt_cam.x, u_pt_cam.y);
   float zn3 = XS_Z_NEAR * XS_Z_NEAR * XS_Z_NEAR;
   float z = pow(zn3 + h1.y * (zmax * zmax * zmax - zn3), 1.0 / 3.0);
-  float t = (1.0 / z - 1.0 / XS_Z_FAR) / (1.0 / XS_Z_NEAR - 1.0 / XS_Z_FAR);
+  float t = (1.0 / z - 1.0 / u_pt_cam.y) / (1.0 / XS_Z_NEAR - 1.0 / u_pt_cam.y);
   int b = clamp((int)(t * XS_BINS), 0, XS_BINS - 1);
   float4 bin = u_pt_bin[b];
   float4 vel = u_pt_vel[b];
@@ -678,13 +680,15 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float count = y >= bin.z ? u_pt_count.y : (y >= bin.w ? u_pt_count.z : u_pt_count.x);
   if ((float)iid >= count) return o;
 
-  // Sway: a whole number of turns per XS_TIME_PERIOD, 0.5..1.5 x XS_FLUTTER m.
-  float turns = floor(lerp(16.0, 40.999, h3.x));
+  // Sway: XS_FLUTTER diameters wide, about XS_FLUTTER_HZ turns a second
+  // (slower for big flakes), a whole number of turns per XS_TIME_PERIOD.
+  float hz = XS_FLUTTER_HZ * (0.75 + 0.5 * h3.x) * pow(saturate(0.004 / d), 0.25);
+  float turns = max(1.0, floor(hz * XS_TIME_PERIOD + 0.5));
   float omega = turns * (XS_TAU / XS_TIME_PERIOD);
   float phase = u_time * omega + h3.y * XS_TAU;
-  float amp = XS_FLUTTER * (0.5 + h3.z) * XS_FOCAL / z; // px
-  p.x += amp * sin(phase);
-  float2 v = vel.xy + float2(amp * omega * cos(phase), 0.0);
+  float amp = XS_FLUTTER * d * XS_FOCAL / z; // px
+  p += amp * float2(sin(phase), -0.25 * sin(2.0 * phase));
+  float2 v = vel.xy + amp * omega * float2(cos(phase), -0.5 * cos(2.0 * phase));
 
   float dpx = d * XS_FOCAL / z;
   float coc = XS_APERTURE * XS_FOCAL * abs(1.0 / XS_FOCUS - 1.0 / z);
@@ -699,6 +703,8 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float spread = (coc + 0.5 * len) / max(dpx, 0.5);
   float fore = saturate((XS_FOCUS - z) / XS_FOCUS * 2.5);
   energy *= lerp(1.0, XS_RADIANCE, saturate((spread - 0.5) / 1.5) * fore);
+  // Tiny bright dots look bigger and brighter than they are (irradiation).
+  energy *= lerp(XS_SMALL_BOOST, 1.0, saturate((dpx - 1.0) / 3.0));
   // Its light spread over the blur and along the streak.
   float peak = energy * min(1.0, dpx * dpx / (8.0 * sigma2)) * (2.5066 * sigma / (2.5066 * sigma + len));
   peak *= w_lo + w_hi;

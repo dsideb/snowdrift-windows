@@ -12,57 +12,55 @@
 //! of it (many far, few near), their image size is focal × size / depth,
 //! out-of-focus flakes spread into a circle of confusion (thin lens), a moving
 //! flake smears into a streak over the exposure time, and each flake keeps its
-//! light when it spreads, so small and blurred flakes are faint. Tuned
-//! against SnowPane's look at its lowest density with a gentle wind
-//! (Nicolas's reference frames, 2026-12-08). Only the technique is shared:
-//! none of its code or data is used.
+//! light when it spreads, so small and blurred flakes are faint. The camera,
+//! lens, flake sizes, fall speeds and density curve use SnowPane's values
+//! (read from its app, 2026-12-08) so the look matches it (Nicolas's goal);
+//! the code is our own.
 
-/// Focal length, logical px: the same on every monitor, so a flake looks the
-/// same size whichever monitor it falls on (about 57° vertical view on a
-/// 1200 px tall screen).
-pub const FOCAL: f64 = 1100.0;
+/// Camera: the viewer sits 65 cm from a 96 dpi screen, so the focal length
+/// in logical px is 0.65 m / (25.4 mm / 96) (SnowPane's camera).
+pub const FOCAL: f64 = 0.65 / (0.0254 / 96.0);
 /// Nearest flake, m from the eye.
-pub const Z_NEAR: f64 = 0.3;
-/// Flake diameter range, m (most flakes small).
-pub const D_MIN: f64 = 0.002;
-pub const D_MAX: f64 = 0.007;
-/// Each flake exists out to where it would look this small (px): farther, it
-/// is not worth drawing. So small flakes stay near, big ones reach farther.
-pub const S_MIN: f64 = 0.8;
-/// Farthest flake, m: where the biggest flake is S_MIN px.
-pub const Z_FAR: f64 = D_MAX * FOCAL / S_MIN;
+pub const Z_NEAR: f64 = 1.05;
+/// No flake farther than this, m.
+pub const Z_CAP: f64 = 70.0;
 /// Lens: distance in focus (m) and aperture (m). Nearer and farther flakes
 /// are out of focus.
-pub const FOCUS: f64 = 2.0;
-pub const APERTURE: f64 = 0.012;
+pub const FOCUS: f64 = 3.0;
+pub const APERTURE: f64 = 0.01;
 /// Smallest blur (px, Gaussian sigma): even a sharp flake is a soft dot.
-pub const MIN_SIGMA: f64 = 1.2;
-/// Shutter time, s: a flake's streak is the path it covers in this time.
-pub const EXPOSURE: f64 = 0.012;
-/// Light of a flake (opacity it would have as a sharp disc).
-pub const OPACITY: f64 = 1.2;
+pub const MIN_SIGMA: f64 = 0.8;
+/// Shutter time, s: half a frame at 30 fps (Snowdrift's default frame rate,
+/// SnowPane's shutter). A flake's streak is the path it covers in this time.
+pub const EXPOSURE: f64 = 0.5 / 30.0;
+/// Light of a flake (opacity it would have as a sharp disc): a flake's own
+/// opacity (0.92) times how much of its disc it fills. The fill is a guess
+/// (SnowPane takes it from its flake shape textures).
+pub const OPACITY: f64 = 0.92 * 0.4;
+/// Flakes under 1 px look up to this much brighter (irradiation).
+pub const SMALL_BOOST: f64 = 1.25;
 /// Out-of-focus near flakes keep up to this much more light (bright bokeh).
-pub const RADIANCE: f64 = 2.0;
+pub const RADIANCE: f64 = 3.0;
 /// Aerial perspective: far flakes lose up to FOG_LOSS of their light, with
 /// FOG_DIST m the scale.
-pub const FOG_DIST: f64 = 6.0;
+pub const FOG_DIST: f64 = 20.0;
 pub const FOG_LOSS: f64 = 0.45;
 /// No pixel of a flake is more opaque than this: flakes stay see-through.
-pub const MAX_OPACITY: f64 = 0.85;
-/// Fall speed in the air, m/s, at fall-speed 1.
-pub const FALL: f64 = 1.0;
-/// Sideways sway of a flake, m (each flake 0.5 to 1.5 times this).
-pub const FLUTTER: f64 = 0.02;
-/// Flakes per m³ at density 1 (density^1.5 below that). SnowPane's lowest
-/// density is about density 0.25 here.
-pub const N_MAX: f64 = 200.0;
+pub const MAX_OPACITY: f64 = 0.8;
+/// Fall speed in the air, m/s, at fall-speed 1: about the terminal velocity
+/// of the usual 2-5 mm aggregates (each depth bin varies it by ±15 %).
+pub const FALL: f64 = 0.55;
+/// Sway: amplitude FLUTTER × diameter, about FLUTTER_HZ turns a second
+/// (fewer for big flakes).
+pub const FLUTTER: f64 = 2.6;
+pub const FLUTTER_HZ: f64 = 0.8;
 /// Depth bins: flakes are spread over this many depths (even in 1/depth).
 pub const BINS: usize = 64;
 /// Size quantiles the shader picks a flake's diameter from.
 pub const SIZE_STEPS: usize = 16;
 const SIZE_VECS: usize = (SIZE_STEPS + 1).div_ceil(4);
 /// Flakes drawn at most (all monitors share one set).
-pub const MAX_FLAKES: f64 = 131072.0;
+pub const MAX_FLAKES: f64 = 262144.0;
 /// The repeating area reaches this far (logical px) past every side of the
 /// desktop, so a flake's streak or blur leaves the screen before it wraps.
 pub const MARGIN: f64 = 96.0;
@@ -71,6 +69,205 @@ pub const MARGIN: f64 = 96.0;
 const CLASSIC_FRONT_FALL: f64 = 85.0;
 /// A front that is not in use: below everything.
 const MARK_OFF: f64 = 1.0e9;
+/// The density whose flake budget sets the smallest flake drawn (S_MIN):
+/// the look Nicolas matches against SnowPane (2026-12-08).
+const REFERENCE_DENSITY: f64 = 0.25;
+
+/// Snow crystal types: share of the flakes, diameter range (mm), slope of
+/// the exponential size spectrum (1/mm), mass (mg) = a·D^b and terminal
+/// velocity (m/s) = a·D^b with D in mm (light snowfall, after measured
+/// snowflake data as SnowPane uses them).
+struct Habit {
+    share: f64,
+    range: (f64, f64),
+    lambda: f64,
+    mass: (f64, f64),
+    fall: (f64, f64),
+}
+
+const HABITS: [Habit; 4] = [
+    // Aggregates.
+    Habit {
+        share: 0.78,
+        range: (0.4, 22.0),
+        lambda: 0.36,
+        mass: (0.073, 1.4),
+        fall: (0.52, 0.16),
+    },
+    // Rimed.
+    Habit {
+        share: 0.10,
+        range: (0.4, 10.0),
+        lambda: 0.54,
+        mass: (0.037, 1.9),
+        fall: (0.66, 0.27),
+    },
+    // Dendrites.
+    Habit {
+        share: 0.09,
+        range: (0.4, 5.0),
+        lambda: 1.0 / 1.3,
+        mass: (0.0038, 2.0),
+        fall: (0.32, 0.25),
+    },
+    // Graupel.
+    Habit {
+        share: 0.03,
+        range: (0.4, 2.2),
+        lambda: 1.25,
+        mass: (0.021, 3.0),
+        fall: (1.0, 0.5),
+    },
+];
+
+/// Size spectrum of one type at diameter `d` (mm): truncated exponential.
+fn habit_pdf(h: &Habit, d: f64) -> f64 {
+    let (a, b) = h.range;
+    if d < a || d > b {
+        return 0.0;
+    }
+    h.lambda * (-h.lambda * (d - a)).exp() / (1.0 - (-h.lambda * (b - a)).exp())
+}
+
+/// Calls `f(diameter mm, flakes share per mm step × step)` over every type's spectrum.
+fn spectrum(mut f: impl FnMut(&Habit, f64, f64)) {
+    for h in &HABITS {
+        const N: usize = 400;
+        let (a, b) = h.range;
+        let step = (b - a) / N as f64;
+        for i in 0..N {
+            let d = a + (i as f64 + 0.5) * step;
+            f(h, d, h.share * habit_pdf(h, d) * step);
+        }
+    }
+}
+
+/// Snowfall (mm/h of water) for a density setting, SnowPane's amount curve
+/// (light 0.45, moderate 1.2, heavy 3.2 mm/h).
+pub fn snowfall_rate(density: f64) -> f64 {
+    let s = density.clamp(0.0, 1.0);
+    if s <= 0.22 {
+        0.08 + (0.45 - 0.08) * s / 0.22
+    } else if s <= 0.5 {
+        lerp(0.45, 1.2, (s - 0.22) / 0.28)
+    } else if s <= 0.85 {
+        lerp(1.2, 3.2, (s - 0.5) / 0.35)
+    } else {
+        lerp(3.2, 4.2, (s - 0.85) / 0.15)
+    }
+}
+
+/// The budget counts flakes in a volume 10 % wider and 12 % taller than the
+/// view (SnowPane spawns them there).
+const SPAWN_MARGIN: f64 = 1.1 * 1.12;
+
+/// Most flakes per million px of screen for a density setting.
+fn budget_per_mpx(density: f64) -> f64 {
+    let s = density.clamp(0.0, 1.0);
+    if s <= 0.22 {
+        lerp(5000.0, 13000.0, s / 0.22)
+    } else if s <= 0.5 {
+        lerp(13000.0, 26000.0, (s - 0.22) / 0.28)
+    } else if s <= 0.85 {
+        lerp(26000.0, 38000.0, (s - 0.5) / 0.35)
+    } else {
+        lerp(38000.0, 44000.0, (s - 0.85) / 0.15)
+    }
+}
+
+/// Flakes per m³ in the air for a snowfall (mm/h): the water that falls
+/// is flakes × mass × fall speed.
+fn flakes_per_m3(rate: f64) -> f64 {
+    let mut flux = 0.0;
+    spectrum(|h, d, w| flux += w * h.mass.0 * d.powf(h.mass.1) * h.fall.0 * d.powf(h.fall.1));
+    rate * 1.0e6 / 3600.0 / flux
+}
+
+/// The camera's population: the smallest flake drawn (px), the farthest
+/// depth (m), the size quantiles (m) and the mean of z_max³ − Z_NEAR³.
+struct Population {
+    s_min: f64,
+    z_far: f64,
+    table: [f64; SIZE_STEPS + 1],
+    mean_volume: f64,
+}
+
+/// A flake's farthest depth, m: where it would look `s_min` px.
+fn z_max(d_mm: f64, s_min: f64) -> f64 {
+    (d_mm * 1.0e-3 * FOCAL / s_min).min(Z_CAP)
+}
+
+fn mean_volume(s_min: f64) -> f64 {
+    let mut v = 0.0;
+    spectrum(|_, d, w| v += w * (z_max(d, s_min).max(Z_NEAR).powi(3) - Z_NEAR.powi(3)));
+    v
+}
+
+/// Flakes per million px of screen for `n` flakes per m³.
+fn per_mpx(n: f64, mean_volume: f64) -> f64 {
+    n * 1.0e6 / (FOCAL * FOCAL) * mean_volume / 3.0
+}
+
+impl Population {
+    /// The smallest flake drawn grows until the reference density fits its
+    /// budget, so far, tiny flakes give way first.
+    fn new() -> Self {
+        let n = flakes_per_m3(snowfall_rate(REFERENCE_DENSITY));
+        let budget = budget_per_mpx(REFERENCE_DENSITY);
+        let mut s_min = 0.55;
+        for _ in 0..40 {
+            if per_mpx(n, mean_volume(s_min)) * SPAWN_MARGIN <= budget {
+                break;
+            }
+            s_min *= 1.12;
+        }
+        // Instances by size: each size weighted by the volume it is seen in.
+        let mut w: Vec<(f64, f64)> = Vec::new();
+        spectrum(|_, d, share| {
+            w.push((
+                d,
+                share * (z_max(d, s_min).max(Z_NEAR).powi(3) - Z_NEAR.powi(3)),
+            ))
+        });
+        w.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total: f64 = w.iter().map(|v| v.1).sum();
+        let d_min = w.first().map_or(0.4, |v| v.0);
+        let d_max = w.last().map_or(22.0, |v| v.0);
+        let mut table = [d_min; SIZE_STEPS + 1];
+        let mut acc = 0.0;
+        let mut k = 1;
+        for &(d, v) in &w {
+            acc += v;
+            while k < SIZE_STEPS && acc >= total * k as f64 / SIZE_STEPS as f64 {
+                table[k] = d;
+                k += 1;
+            }
+        }
+        table[SIZE_STEPS] = d_max;
+        Self {
+            s_min,
+            z_far: z_max(d_max, s_min),
+            table: table.map(|d| d * 1.0e-3),
+            mean_volume: mean_volume(s_min),
+        }
+    }
+}
+
+/// Flakes per million px of screen for a density setting (0..1): the
+/// snowfall's flakes, at most the density's budget.
+pub fn flakes_per_mpx(density: f64) -> f64 {
+    if density <= 0.0 {
+        return 0.0;
+    }
+    let pop = population();
+    per_mpx(flakes_per_m3(snowfall_rate(density)), pop.mean_volume)
+        .min(budget_per_mpx(density) / SPAWN_MARGIN)
+}
+
+fn population() -> &'static Population {
+    static POP: std::sync::OnceLock<Population> = std::sync::OnceLock::new();
+    POP.get_or_init(Population::new)
+}
 
 /// `cbuffer Particles` in snow.hlsl.
 #[repr(C)]
@@ -87,6 +284,8 @@ pub struct ParticleUniforms {
     pub count: [f32; 4],
     /// Size quantiles, m, 4 per float4.
     pub size: [[f32; 4]; SIZE_VECS],
+    /// Smallest flake drawn (px), farthest depth (m), unused x2.
+    pub cam: [f32; 4],
 }
 
 impl Default for ParticleUniforms {
@@ -97,52 +296,17 @@ impl Default for ParticleUniforms {
             area: [0.0, 0.0, 1.0, 1.0],
             count: [0.0, 0.0, 0.0, 1.0],
             size: [[0.0; 4]; SIZE_VECS],
+            cam: [1.0, 10.0, 0.0, 0.0],
         }
     }
 }
 
 const _: () = assert!(size_of::<ParticleUniforms>() <= 65536);
 
-/// A flake's farthest depth, m: where it would look S_MIN px.
-fn z_max(d: f64) -> f64 {
-    (d * FOCAL / S_MIN).min(Z_FAR)
-}
-
-/// The size distribution most flakes are drawn from: d = lerp(D_MIN, D_MAX, u²).
-fn base_size(u: f64) -> f64 {
-    D_MIN + (D_MAX - D_MIN) * u * u
-}
-
-/// Size quantiles for instances, and the mean of z_max³ − Z_NEAR³ over the
-/// base distribution. Bigger flakes are seen farther, so more instances are
-/// big ones: an instance's size is weighted by its volume.
-fn size_table() -> ([f64; SIZE_STEPS + 1], f64) {
-    const N: usize = 4096;
-    let w: Vec<(f64, f64)> = (0..N)
-        .map(|i| {
-            let d = base_size((i as f64 + 0.5) / N as f64);
-            (d, z_max(d).powi(3) - Z_NEAR.powi(3))
-        })
-        .collect();
-    let total: f64 = w.iter().map(|v| v.1).sum();
-    let mut table = [D_MIN; SIZE_STEPS + 1];
-    let mut acc = 0.0;
-    let mut k = 1;
-    for &(d, v) in &w {
-        acc += v;
-        while k < SIZE_STEPS && acc >= total * k as f64 / SIZE_STEPS as f64 {
-            table[k] = d;
-            k += 1;
-        }
-    }
-    table[SIZE_STEPS] = D_MAX;
-    (table, total / N as f64)
-}
-
 /// Depth (m) of bin `b`: bins are even in 1/depth, nearest last.
 pub fn bin_depth(b: usize) -> f64 {
     let t = (b as f64 + 0.5) / BINS as f64;
-    1.0 / lerp(1.0 / Z_FAR, 1.0 / Z_NEAR, t)
+    1.0 / lerp(1.0 / population().z_far, 1.0 / Z_NEAR, t)
 }
 
 /// Small per-bin variety (0..1), so neighbouring depths do not fall in step.
@@ -156,15 +320,10 @@ fn bin_hash(b: usize, salt: u32) -> f64 {
     f64::from(x) / f64::from(u32::MAX)
 }
 
-/// Flakes per m³ for a density setting (0..1).
-pub fn flakes_per_m3(density: f64) -> f64 {
-    N_MAX * density.clamp(0.0, 1.0).powf(1.5)
-}
-
 /// Per-frame state of the Realistic snow.
 pub struct Particles {
     on: bool,
-    /// Flakes per m³ now.
+    /// Flakes per million px of screen now.
     n: f64,
     fall_speed: f64,
     layers: usize,
@@ -180,16 +339,15 @@ pub struct Particles {
     area: [f64; 4],
     /// Top and bottom of the desktop, logical px.
     span: (f64, f64),
-    /// Instances per (flake per m³) over the area.
-    per_n: f64,
-    mean_volume: f64,
+    /// The area in million px.
+    mpx: f64,
     startup_front: Option<f64>,
     uniforms: ParticleUniforms,
 }
 
 impl Particles {
     pub fn new(seed: u32) -> Self {
-        let (table, mean_volume) = size_table();
+        let pop = population();
         let mut p = Self {
             on: false,
             n: 0.0,
@@ -203,14 +361,14 @@ impl Particles {
             count_b: 0.0,
             area: [0.0; 4],
             span: (0.0, 1080.0),
-            per_n: 0.0,
-            mean_volume,
+            mpx: 0.0,
             startup_front: None,
             uniforms: ParticleUniforms::default(),
         };
-        for (k, d) in table.iter().enumerate() {
+        for (k, d) in pop.table.iter().enumerate() {
             p.uniforms.size[k / 4][k % 4] = *d as f32;
         }
+        p.uniforms.cam = [pop.s_min as f32, pop.z_far as f32, 0.0, 0.0];
         for b in 0..BINS {
             p.off_x[b] = bin_hash(b, seed.wrapping_add(11)) * 4096.0;
             p.off_y[b] = bin_hash(b, seed.wrapping_add(23)) * 4096.0;
@@ -224,7 +382,7 @@ impl Particles {
     /// windows or under Santa: core::layers). A density change falls in from
     /// the top, like Classic's.
     pub fn set_params(&mut self, on: bool, density: f64, fall_speed: f64, layers: usize) {
-        let n = if on { flakes_per_m3(density) } else { 0.0 };
+        let n = if on { flakes_per_mpx(density) } else { 0.0 };
         if self.on && on && (n - self.n).abs() > 1e-12 {
             self.push_front(self.count(self.n));
         } else if !on || !self.on {
@@ -255,8 +413,7 @@ impl Particles {
         }
         self.area = area;
         self.span = (top, bottom);
-        let m2 = area[2] * area[3] / (FOCAL * FOCAL);
-        self.per_n = m2 * self.mean_volume / 3.0;
+        self.mpx = area[2] * area[3] / 1.0e6;
         for b in 0..BINS {
             self.off_x[b] = wrap(self.off_x[b], area[2]);
             self.off_y[b] = wrap(self.off_y[b], area[3]);
@@ -264,9 +421,9 @@ impl Particles {
         self.fill();
     }
 
-    /// Instances for `n` flakes per m³.
+    /// Instances for `n` flakes per million px.
     fn count(&self, n: f64) -> f64 {
-        (n * self.per_n).min(MAX_FLAKES).floor()
+        (n * self.mpx).min(MAX_FLAKES).floor()
     }
 
     /// Instances to draw this frame (0: nothing).
@@ -391,7 +548,8 @@ impl Particles {
 
 /// The bin nearest the focus distance.
 fn focus_bin() -> usize {
-    let t = (1.0 / FOCUS - 1.0 / Z_FAR) / (1.0 / Z_NEAR - 1.0 / Z_FAR);
+    let z_far = population().z_far;
+    let t = (1.0 / FOCUS - 1.0 / z_far) / (1.0 / Z_NEAR - 1.0 / z_far);
     ((t * BINS as f64) as usize).min(BINS - 1)
 }
 
@@ -416,22 +574,26 @@ mod tests {
     }
 
     #[test]
-    fn size_table_is_sorted_and_spans_the_range() {
-        let (t, mean) = size_table();
-        assert!(t.windows(2).all(|w| w[0] <= w[1]));
-        assert_eq!(t[0], D_MIN);
-        assert_eq!(t[SIZE_STEPS], D_MAX);
-        // Bigger flakes are seen farther, so instances lean to big sizes.
-        assert!(t[SIZE_STEPS / 2] > base_size(0.5));
-        assert!(mean > 0.0);
+    fn population_matches_the_reference_budget() {
+        let pop = population();
+        assert!(pop.table.windows(2).all(|w| w[0] <= w[1]));
+        assert!(pop.s_min >= 0.55 && pop.s_min < 5.0, "{}", pop.s_min);
+        assert!(pop.z_far > FOCUS && pop.z_far <= Z_CAP);
+        // At the reference density the snowfall fills its budget.
+        let r = flakes_per_mpx(REFERENCE_DENSITY);
+        assert!(
+            (r * SPAWN_MARGIN - budget_per_mpx(REFERENCE_DENSITY)).abs() / r < 0.2,
+            "{r}"
+        );
+        assert!(flakes_per_mpx(0.1) < r && r < flakes_per_mpx(0.6));
     }
 
     #[test]
     fn bins_go_from_far_to_near() {
-        assert!(bin_depth(0) < Z_FAR && bin_depth(0) > bin_depth(1));
+        assert!(bin_depth(0) < population().z_far && bin_depth(0) > bin_depth(1));
         assert!(bin_depth(BINS - 1) > Z_NEAR);
         let f = bin_depth(focus_bin());
-        assert!((f - FOCUS).abs() < 0.2, "{f}");
+        assert!((f - FOCUS).abs() < 0.3, "{f}");
     }
 
     #[test]
@@ -439,7 +601,7 @@ mod tests {
         let low = on(0.25).instances();
         let mid = on(0.5).instances();
         let full = on(1.0).instances();
-        assert!(low > 1000 && low < mid && mid < full, "{low} {mid} {full}");
+        assert!(low > 10000 && low < mid && mid < full, "{low} {mid} {full}");
         assert!(f64::from(full) <= MAX_FLAKES);
         assert_eq!(on(0.0).instances(), 0);
         let mut p = on(0.5);

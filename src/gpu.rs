@@ -777,18 +777,18 @@ fn particle_defines() -> String {
         ("XS_SIZE_VECS", format!("{size_vecs}")),
         ("XS_FOCAL", format!("{FOCAL:.3}")),
         ("XS_Z_NEAR", format!("{Z_NEAR:.4}")),
-        ("XS_Z_FAR", format!("{Z_FAR:.4}")),
-        ("XS_S_MIN", format!("{S_MIN:.4}")),
         ("XS_FOCUS", format!("{FOCUS:.4}")),
         ("XS_APERTURE", format!("{APERTURE:.5}")),
         ("XS_MIN_SIGMA", format!("{MIN_SIGMA:.4}")),
-        ("XS_EXPOSURE", format!("{EXPOSURE:.5}")),
+        ("XS_EXPOSURE", format!("{EXPOSURE:.6}")),
         ("XS_OPACITY", format!("{OPACITY:.4}")),
         ("XS_RADIANCE", format!("{RADIANCE:.4}")),
         ("XS_FOG_DIST", format!("{FOG_DIST:.4}")),
         ("XS_FOG_LOSS", format!("{FOG_LOSS:.4}")),
         ("XS_MAX_OPACITY", format!("{MAX_OPACITY:.4}")),
         ("XS_FLUTTER", format!("{FLUTTER:.5}")),
+        ("XS_FLUTTER_HZ", format!("{FLUTTER_HZ:.5}")),
+        ("XS_SMALL_BOOST", format!("{SMALL_BOOST:.4}")),
     ]
     .iter()
     .map(|(k, v)| format!("#define {k} {v}\n"))
