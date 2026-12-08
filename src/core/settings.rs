@@ -8,7 +8,7 @@
 use super::heightmap::{PileParams, sanitize_pile};
 use super::layers::Placement;
 use super::santa::{SantaParams, sanitize_santa};
-use super::snowfield::{MAX_LAYERS, Quality, SnowParams, Style, sanitize};
+use super::snowfield::{MAX_LAYERS, SnowParams, Style, sanitize};
 use super::spindrift::{DriftLayer, HAZE, MAX_INTENSITY, STREAMS};
 use super::wind::{MAX_RANDOMNESS, WindParams};
 
@@ -214,13 +214,10 @@ impl Default for PileSettings {
 
 impl Default for Settings {
     /// GNOME's defaults, except where Nicolas set Windows ones (2026-12-05):
-    /// stronger wind, more gusts, fast flakes, and the pile depths.
+    /// stronger wind, more gusts, and the pile depths.
     fn default() -> Self {
         Self {
-            snow: SnowParams {
-                quality: Quality::Fast,
-                ..SnowParams::default()
-            },
+            snow: SnowParams::default(),
             wind: WindParams {
                 strength: 80.0,
                 gusts_per_minute: 3.0,
@@ -331,10 +328,6 @@ impl Settings {
             SantaMonitors::All => "all",
             SantaMonitors::Primary => "primary",
         };
-        let quality = match s.quality {
-            Quality::Smooth => "smooth",
-            Quality::Fast => "fast",
-        };
         let style = match s.style {
             Style::Classic => "classic",
             Style::Realistic => "realistic",
@@ -363,7 +356,6 @@ impl Settings {
              size-max = {}\n\
              fall-speed = {}\n\
              layers = {}\n\
-             quality = {quality}\n\
              style = {style}\n\
              snow-placement = {placement}\n\
              layers-over-windows = {}\n\
@@ -463,11 +455,6 @@ impl Settings {
                     &mut o.snow.layers,
                     value.parse::<usize>().ok().map(|n| n.clamp(1, MAX_LAYERS)),
                 ),
-                "quality" => match value {
-                    "smooth" => o.snow.quality = Quality::Smooth,
-                    "fast" => o.snow.quality = Quality::Fast,
-                    _ => {}
-                },
                 "style" => match value {
                     "classic" => o.snow.style = Style::Classic,
                     "realistic" => o.snow.style = Style::Realistic,
@@ -562,7 +549,6 @@ mod tests {
         s.snow.size_min = 3.0;
         s.snow.size_max = 9.5;
         s.snow.layers = 2;
-        s.snow.quality = Quality::Fast;
         s.wind.enabled = false;
         s.wind.strength = 120.0;
         s.frame_divisor = 1;
@@ -618,11 +604,18 @@ mod tests {
     }
 
     #[test]
+    fn old_quality_key_is_ignored() {
+        // Flake quality was removed in 0.10.11; files that still have it load.
+        let s = Settings::from_text("quality = smooth\ndensity = 0.7\n");
+        assert_eq!(s.snow.density, 0.7);
+        assert!(!s.to_text().contains("quality"));
+    }
+
+    #[test]
     fn windows_defaults() {
         let d = Settings::default();
         assert_eq!(d.wind.strength, 80.0);
         assert_eq!(d.wind.gusts_per_minute, 3.0);
-        assert_eq!(d.snow.quality, Quality::Fast);
         assert_eq!(d.pile.params.max_depth, 94.0);
         assert_eq!(d.pile.min_depth, 14.0);
         assert_eq!(d.pile.params.melt_rate, 2.0);

@@ -17,11 +17,10 @@ $phases = [ordered]@{
     'default'               = @()
     'no pile'               = @('--no-pile')
     'empty (present only)'  = @('--empty')
-    'fast'                  = @('--quality', 'fast')
     'divisor 3'             = @('--divisor', '3')
     'divisor 4'             = @('--divisor', '4')
     'render-scale 0.5'      = @('--render-scale', '0.5')
-    'fast + scale 0.5 + /3' = @('--quality', 'fast', '--render-scale', '0.5', '--divisor', '3')
+    'scale 0.5 + /3'        = @('--render-scale', '0.5', '--divisor', '3')
 }
 
 function Sample-Gpu([int]$secs) {

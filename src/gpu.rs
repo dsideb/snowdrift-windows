@@ -8,7 +8,7 @@ use snowdrift::core::falls::{FALL_GRAVITY, FALL_ROWS, FALL_SECONDS, MAX_FALLS, P
 use snowdrift::core::heightmap::{LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS};
 use snowdrift::core::particles::{self, ParticleUniforms};
 use snowdrift::core::snowfield::{
-    CELL_PERIOD, FALL_BAND, Quality, RADIUS, SPACING_RANDOM, TIME_PERIOD, Uniforms, WOBBLE,
+    CELL_PERIOD, FALL_BAND, RADIUS, SPACING_RANDOM, TIME_PERIOD, Uniforms, WOBBLE,
     WOBBLE_TURNS_MAX, WOBBLE_TURNS_MIN,
 };
 use snowdrift::core::spindrift::{DRIFT_CELL, DRIFT_PERIOD, HAZE, STREAMS};
@@ -255,7 +255,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(quality: Quality) -> Result<Self> {
+    pub fn new() -> Result<Self> {
         unsafe {
             let levels = [
                 D3D_FEATURE_LEVEL_11_1,
@@ -284,7 +284,7 @@ impl Gpu {
             let factory: IDXGIFactory2 = adapter.GetParent()?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
 
-            let source = shader_source(quality);
+            let source = shader_source();
             let vs_blob = compile(&source, s!("vs_main"), s!("vs_4_0"))?;
             let ps_blob = compile(&source, s!("ps_main"), s!("ps_4_0"))?;
             let mut vs = None;
@@ -389,18 +389,6 @@ impl Gpu {
     /// Santa's sprite loaded: he can fly.
     pub fn has_santa(&self) -> bool {
         self.santa.is_some()
-    }
-
-    /// Recompiles the pixel shader for another quality.
-    pub fn set_shader(&mut self, quality: Quality) -> Result<()> {
-        unsafe {
-            let blob = compile(&shader_source(quality), s!("ps_main"), s!("ps_4_0"))?;
-            let mut ps = None;
-            self.device
-                .CreatePixelShader(blob_bytes(&blob), None, Some(&mut ps))?;
-            self.ps = ps.expect("no pixel shader");
-        }
-        Ok(())
     }
 
     /// A constant buffer for one monitor's pile heights (zero: no snow).
@@ -781,11 +769,7 @@ fn ledge_source() -> String {
     )
 }
 
-fn shader_source(quality: Quality) -> String {
-    let reach = match quality {
-        Quality::Smooth => 1,
-        Quality::Fast => 0,
-    };
+fn shader_source() -> String {
     let pile_samples = PILE_SAMPLES as f64;
     let pile_vecs = PILE_SAMPLES / 4;
     let ledge_samples = LEDGE_SAMPLES as f64;
@@ -798,7 +782,6 @@ fn shader_source(quality: Quality) -> String {
          #define XS_WOBBLE_TURNS_MAX {WOBBLE_TURNS_MAX:.1}\n\
          #define XS_SPACING_RANDOM {SPACING_RANDOM:.3}\n\
          #define XS_FALL_BAND {FALL_BAND:.1}\n\
-         #define XS_REACH {reach}\n\
          #define XS_PILE_SAMPLES {pile_samples:.1}\n\
          #define XS_PILE_VECS {pile_vecs}\n\
          #define XS_PILE_STEP_SECONDS {PILE_STEP_SECONDS:.1}\n\

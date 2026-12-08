@@ -7,8 +7,7 @@
 //
 // The app prepends #defines from src/core/snowfield.rs (XS_CELL_PERIOD,
 // XS_TIME_PERIOD, XS_RADIUS, XS_WOBBLE, XS_WOBBLE_TURNS_MIN/MAX,
-// XS_SPACING_RANDOM, XS_FALL_BAND), XS_REACH
-// (0 = own cell only, 1 = the 2x2 cells nearest the pixel) and, from
+// XS_SPACING_RANDOM, XS_FALL_BAND) and, from
 // src/core/heightmap.rs, XS_PILE_SAMPLES, XS_PILE_VECS (samples / 4) and
 // XS_PILE_STEP_SECONDS.
 //
@@ -99,11 +98,9 @@ cbuffer Falls : register(b3) {
 
 #define XS_TAU 6.28318530718
 
-#if XS_REACH == 0
+// Each flake stays inside its own cell (wobble included), so a pixel only
+// checks the cell under it.
 #define XS_MARGIN (XS_RADIUS + XS_WOBBLE + 0.02)
-#else
-#define XS_MARGIN 0.0
-#endif
 
 // Full-screen triangle, no vertex buffer.
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
@@ -202,30 +199,9 @@ float xs_layer(float2 px, float cell, float prob, float2 off, float seed, XsFall
   float2 p = px / cell - off;
   float row = floor(p.y);
   float fy = p.y - row;
-#if XS_REACH == 0
   float x = p.x - xs_row_shift(row, seed);
   float cx = floor(x);
   return xs_flake(float2(cx, row), float2(0.0, 0.0), float2(x - cx, fy), prob, seed, cell, off.y, fi);
-#else
-  // A flake reaches at most XS_RADIUS + XS_WOBBLE (0.28 cell) past its own
-  // cell, so only the neighbours on the side of the pixel's nearer edges can
-  // cover it: in this row and the nearer neighbouring row (each with its own
-  // shift), the cell under the pixel and its nearer neighbour: 4 cells.
-  float sy = fy < 0.5 ? -1.0 : 1.0;
-  float cover = 0.0;
-  [unroll] for (int k = 0; k < 2; k++) {
-    float ny = sy * (float)k;
-    float x = p.x - xs_row_shift(row + ny, seed);
-    float cx = floor(x);
-    float fx = x - cx;
-    float sx = fx < 0.5 ? -1.0 : 1.0;
-    float2 c = float2(cx, row);
-    float2 f = float2(fx, fy);
-    cover = max(cover, max(xs_flake(c, float2(0.0, ny), f, prob, seed, cell, off.y, fi),
-                           xs_flake(c, float2(sx, ny), f, prob, seed, cell, off.y, fi)));
-  }
-  return cover;
-#endif
 }
 
 XsFallIn xs_fall_in(int i) {
