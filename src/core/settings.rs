@@ -22,6 +22,10 @@ pub struct Settings {
     /// AboveWindows placement: the share of the depth, nearest first, that
     /// falls in front of windows (0..1; "Amount of coverage").
     pub coverage: f64,
+    /// What each snow style keeps of the Snow tab, by style_index. The
+    /// current style's is the live values above (snow, placement,
+    /// coverage); sanitized() copies them here.
+    pub styles: [StyleSettings; 2],
     pub santa: SantaSettings,
     /// Draw every Nth refresh: 1 = refresh rate, 2 = half (default), up to MAX_DIVISOR.
     pub frame_divisor: u32,
@@ -142,7 +146,12 @@ impl Default for SantaSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            params: SantaParams::default(),
+            // Nicolas's Windows defaults (2026-12-08); GNOME's are 100-150 %.
+            params: SantaParams {
+                size_min: 0.6,
+                size_max: 1.1,
+                ..SantaParams::default()
+            },
             front_snow: true,
             monitors: SantaMonitors::All,
         }
@@ -196,7 +205,7 @@ impl Default for PileSettings {
             // Deeper than GNOME's 48 px: the pile rests on the screen bottom,
             // and a Windows 10 taskbar covers its first 40 px.
             params: PileParams {
-                max_depth: 94.0,
+                max_depth: 86.0,
                 melt_rate: 2.0,
                 growth: 4.0,
                 erosion: 2.0,
@@ -207,26 +216,93 @@ impl Default for PileSettings {
             window_max_depth: 26.0,
             window_erosion: 2.0,
             window_crumble: true,
-            streams: STREAMS,
-            haze: HAZE,
+            // Nicolas's Windows defaults (2026-12-08).
+            streams: DriftLayer {
+                opacity: 0.8,
+                ..STREAMS
+            },
+            haze: DriftLayer {
+                opacity: 0.1,
+                ..HAZE
+            },
         }
     }
 }
 
+/// The Snow tab settings each snow style keeps for itself, with defaults
+/// of its own (Nicolas, 2026-12-08): switching style brings back what was
+/// set for that style. The monitors are shared.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StyleSettings {
+    /// Amount of snow.
+    pub density: f64,
+    pub size: f64,
+    pub fall_speed: f64,
+    /// Used by Classic only.
+    pub sway: f64,
+    pub placement: Placement,
+    pub coverage: f64,
+}
+
+impl StyleSettings {
+    /// A style's defaults (Nicolas, 2026-12-08).
+    pub fn defaults(style: Style) -> Self {
+        match style {
+            Style::Classic => Self {
+                density: 0.26,
+                size: 1.0,
+                fall_speed: 0.95,
+                sway: 1.0,
+                placement: Placement::Desktop,
+                coverage: 0.25,
+            },
+            Style::Realistic => Self {
+                density: 0.25,
+                size: 0.9,
+                fall_speed: 0.8,
+                sway: 1.0,
+                placement: Placement::Desktop,
+                coverage: 0.25,
+            },
+        }
+    }
+}
+
+/// The slot of a style in Settings::styles.
+pub fn style_index(style: Style) -> usize {
+    match style {
+        Style::Classic => 0,
+        Style::Realistic => 1,
+    }
+}
+
+const STYLES: [Style; 2] = [Style::Classic, Style::Realistic];
+
+fn style_key(style: Style) -> &'static str {
+    match style {
+        Style::Classic => "classic",
+        Style::Realistic => "realistic",
+    }
+}
+
 impl Default for Settings {
-    /// GNOME's defaults, except where Nicolas set Windows ones (2026-12-05):
-    /// stronger wind, more gusts, and the pile depths.
+    /// GNOME's defaults, except where Nicolas set Windows ones (2026-12-05,
+    /// 2026-12-08): wind, gusts, pile depths, spindrift opacity, Santa's
+    /// size and each snow style's defaults.
     fn default() -> Self {
-        Self {
+        let mut s = Self {
             snow: SnowParams::default(),
             wind: WindParams {
-                strength: 80.0,
+                strength: 60.0,
                 gusts_per_minute: 3.0,
+                gust_seconds: 4.0,
+                randomness: 1.0,
                 ..WindParams::default()
             },
             pile: PileSettings::default(),
             placement: Placement::Desktop,
             coverage: 0.25,
+            styles: STYLES.map(StyleSettings::defaults),
             santa: SantaSettings::default(),
             frame_divisor: 2,
             pause_on_battery: true,
@@ -235,7 +311,9 @@ impl Default for Settings {
             debug_stats: false,
             ui_theme: UiTheme::System,
             paused: false,
-        }
+        };
+        s.load_style(StyleSettings::defaults(s.snow.style));
+        s
     }
 }
 
@@ -268,6 +346,43 @@ fn sanitize_drift(l: DriftLayer, d: DriftLayer) -> DriftLayer {
 }
 
 impl Settings {
+    /// The current style's Snow tab values, as they are now.
+    pub fn style_settings(&self) -> StyleSettings {
+        StyleSettings {
+            density: self.snow.density,
+            size: self.snow.size,
+            fall_speed: self.snow.fall_speed,
+            sway: self.snow.sway,
+            placement: self.placement,
+            coverage: self.coverage,
+        }
+    }
+
+    fn load_style(&mut self, v: StyleSettings) {
+        self.snow.density = v.density;
+        self.snow.size = v.size;
+        self.snow.fall_speed = v.fall_speed;
+        self.snow.sway = v.sway;
+        self.placement = v.placement;
+        self.coverage = v.coverage;
+    }
+
+    /// Another snow style: the current one keeps its values, the new one's
+    /// come back.
+    pub fn switch_style(&mut self, style: Style) {
+        if style == self.snow.style {
+            return;
+        }
+        self.styles[style_index(self.snow.style)] = self.style_settings();
+        self.snow.style = style;
+        self.load_style(self.styles[style_index(style)]);
+    }
+
+    /// The current style's Snow tab values back to its defaults.
+    pub fn reset_style(&mut self) {
+        self.load_style(StyleSettings::defaults(self.snow.style));
+    }
+
     /// Clamps every value to its range and keeps min ≤ max.
     pub fn sanitized(mut self) -> Self {
         let clamp = |v: f64, (lo, hi): (f64, f64), d: f64| {
@@ -310,6 +425,16 @@ impl Settings {
         self.pile.streams = sanitize_drift(self.pile.streams, STREAMS);
         self.pile.haze = sanitize_drift(self.pile.haze, HAZE);
         self.coverage = clamp(self.coverage, (0.0, 1.0), d.coverage);
+        for style in STYLES {
+            let dv = StyleSettings::defaults(style);
+            let v = &mut self.styles[style_index(style)];
+            v.density = clamp(v.density, range::DENSITY, dv.density);
+            v.size = clamp(v.size, range::SIZE, dv.size);
+            v.fall_speed = clamp(v.fall_speed, range::FALL_SPEED, dv.fall_speed);
+            v.sway = clamp(v.sway, (0.0, 2.0), dv.sway);
+            v.coverage = clamp(v.coverage, (0.0, 1.0), dv.coverage);
+        }
+        self.styles[style_index(self.snow.style)] = self.style_settings();
         self.santa.params = sanitize_santa(self.santa.params);
         self.frame_divisor = self.frame_divisor.clamp(1, MAX_DIVISOR);
         self
@@ -320,10 +445,35 @@ impl Settings {
         let w = &self.wind;
         let p = &self.pile;
         let sa = &self.santa;
-        let placement = match self.placement {
+        let placement_text = |p: Placement| match p {
             Placement::Desktop => "desktop",
             Placement::AboveWindows => "above-windows",
         };
+        let styles: String = STYLES
+            .iter()
+            .map(|&st| {
+                let v = if st == s.style {
+                    self.style_settings()
+                } else {
+                    self.styles[style_index(st)]
+                };
+                let k = style_key(st);
+                format!(
+                    "{k}-density = {}\n\
+                     {k}-snow-size = {}\n\
+                     {k}-fall-speed = {}\n\
+                     {k}-sway = {}\n\
+                     {k}-snow-placement = {}\n\
+                     {k}-coverage = {}\n",
+                    v.density,
+                    v.size,
+                    v.fall_speed,
+                    v.sway,
+                    placement_text(v.placement),
+                    v.coverage
+                )
+            })
+            .collect();
         let santa_monitors = match sa.monitors {
             SantaMonitors::All => "all",
             SantaMonitors::Primary => "primary",
@@ -351,13 +501,8 @@ impl Settings {
         let haze = drift("haze", &p.haze);
         format!(
             "# Snowdrift settings. Edited by the settings window; safe to edit by hand.\n\
-             density = {}\n\
-             snow-size = {}\n\
-             fall-speed = {}\n\
-             classic-sway = {}\n\
              style = {style}\n\
-             snow-placement = {placement}\n\
-             coverage = {}\n\
+             {styles}\
              wind = {}\n\
              wind-strength = {}\n\
              gusts-per-minute = {}\n\
@@ -391,11 +536,6 @@ impl Settings {
              debug-stats = {}\n\
              settings-theme = {theme}\n\
              paused = {}\n",
-            s.density,
-            s.size,
-            s.fall_speed,
-            s.sway,
-            self.coverage,
             w.enabled,
             w.strength,
             w.gusts_per_minute,
@@ -429,6 +569,16 @@ impl Settings {
 
     pub fn from_text(text: &str) -> Self {
         let mut o = Settings::default();
+        // Before 0.12.0 the Snow tab values were not kept per style: they
+        // go to the style the file was saved with, unless it has its own.
+        // Per field (size, fall speed, sway, placement, coverage): the old
+        // key's value, and which styles had their own.
+        let mut legacy_density = None;
+        let mut legacy_size = None;
+        let mut legacy_fall = None;
+        let mut legacy_placement = None;
+        let mut legacy_coverage = None;
+        let mut own = [[false; 6]; 2];
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -445,21 +595,35 @@ impl Settings {
                 _ => None,
             };
             match key {
-                "density" => set(&mut o.snow.density, num(value)),
-                "snow-size" => set(&mut o.snow.size, num(value)),
-                "fall-speed" => set(&mut o.snow.fall_speed, num(value)),
-                "classic-sway" => set(&mut o.snow.sway, num(value)),
+                "density" => legacy_density = num(value),
+                "snow-size" => legacy_size = num(value),
+                "fall-speed" => legacy_fall = num(value),
+                "snow-placement" => legacy_placement = parse_placement(value),
+                "coverage" => legacy_coverage = num(value),
                 "style" => match value {
                     "classic" => o.snow.style = Style::Classic,
                     "realistic" => o.snow.style = Style::Realistic,
                     _ => {}
                 },
-                "snow-placement" => match value {
-                    "desktop" => o.placement = Placement::Desktop,
-                    "above-windows" => o.placement = Placement::AboveWindows,
-                    _ => {}
-                },
-                "coverage" => set(&mut o.coverage, num(value)),
+                _ if let Some((st, field)) = STYLES.iter().find_map(|&st| {
+                    key.strip_prefix(style_key(st))
+                        .and_then(|r| r.strip_prefix('-'))
+                        .map(|f| (st, f))
+                }) =>
+                {
+                    let i = style_index(st);
+                    let v = &mut o.styles[i];
+                    let (f, known) = match field {
+                        "snow-size" => (0, put(&mut v.size, num(value))),
+                        "fall-speed" => (1, put(&mut v.fall_speed, num(value))),
+                        "sway" => (2, put(&mut v.sway, num(value))),
+                        "snow-placement" => (3, put(&mut v.placement, parse_placement(value))),
+                        "coverage" => (4, put(&mut v.coverage, num(value))),
+                        "density" => (5, put(&mut v.density, num(value))),
+                        _ => (0, false),
+                    };
+                    own[i][f] |= known;
+                }
                 "santa-enabled" => set(&mut o.santa.enabled, flag(value)),
                 "santa-interval" => set(&mut o.santa.params.interval, num(value)),
                 "santa-speed" => set(&mut o.santa.params.speed, num(value)),
@@ -520,7 +684,33 @@ impl Settings {
                 _ => {}
             }
         }
+        let i = style_index(o.snow.style);
+        let v = &mut o.styles[i];
+        if !own[i][0] {
+            set(&mut v.size, legacy_size);
+        }
+        if !own[i][1] {
+            set(&mut v.fall_speed, legacy_fall);
+        }
+        if !own[i][3] {
+            set(&mut v.placement, legacy_placement);
+        }
+        if !own[i][4] {
+            set(&mut v.coverage, legacy_coverage);
+        }
+        if !own[i][5] {
+            set(&mut v.density, legacy_density);
+        }
+        o.load_style(o.styles[i]);
         o.sanitized()
+    }
+}
+
+fn parse_placement(value: &str) -> Option<Placement> {
+    match value {
+        "desktop" => Some(Placement::Desktop),
+        "above-windows" => Some(Placement::AboveWindows),
+        _ => None,
     }
 }
 
@@ -528,6 +718,13 @@ fn set<T>(slot: &mut T, value: Option<T>) {
     if let Some(v) = value {
         *slot = v;
     }
+}
+
+/// As set; true when there was a value.
+fn put<T>(slot: &mut T, value: Option<T>) -> bool {
+    let some = value.is_some();
+    set(slot, value);
+    some
 }
 
 #[cfg(test)]
@@ -574,6 +771,9 @@ mod tests {
         s.debug_stats = true;
         s.monitors = Monitors(1 | 1 << 2);
         s.ui_theme = UiTheme::Dark;
+        s.styles[1].size = 2.0;
+        s.styles[1].placement = Placement::AboveWindows;
+        let s = s.sanitized();
         assert_eq!(Settings::from_text(&s.to_text()), s);
     }
 
@@ -611,9 +811,17 @@ mod tests {
     #[test]
     fn windows_defaults() {
         let d = Settings::default();
-        assert_eq!(d.wind.strength, 80.0);
+        assert_eq!(d.wind.strength, 60.0);
         assert_eq!(d.wind.gusts_per_minute, 3.0);
-        assert_eq!(d.pile.params.max_depth, 94.0);
+        assert_eq!(d.pile.params.max_depth, 86.0);
+        assert_eq!((d.pile.streams.opacity, d.pile.haze.opacity), (0.8, 0.1));
+        assert_eq!(
+            (d.santa.params.size_min, d.santa.params.size_max),
+            (0.6, 1.1)
+        );
+        assert_eq!((d.snow.density, d.snow.fall_speed), (0.26, 0.95));
+        let r = StyleSettings::defaults(Style::Realistic);
+        assert_eq!((r.density, r.size, r.fall_speed), (0.25, 0.9, 0.8));
         assert_eq!(d.pile.min_depth, 14.0);
         assert_eq!(d.pile.params.melt_rate, 2.0);
         assert_eq!(d.pile.params.erosion, 2.0);
@@ -672,5 +880,42 @@ mod tests {
         let s = Settings::from_text("  ; comment\n# other\n  fall-speed=2.5  \r\nwind=off\r\n");
         assert_eq!(s.snow.fall_speed, 2.5);
         assert!(!s.wind.enabled);
+    }
+
+    #[test]
+    fn each_style_keeps_its_own_snow_tab() {
+        let mut s = Settings::default();
+        s.snow.size = 2.0;
+        s.placement = Placement::AboveWindows;
+        s.snow.density = 0.8;
+        s.switch_style(Style::Realistic);
+        assert_eq!(
+            s.style_settings(),
+            StyleSettings::defaults(Style::Realistic)
+        );
+        assert_eq!(s.snow.density, 0.25, "each style has its own amount");
+        s.snow.fall_speed = 1.5;
+        let s = Settings::from_text(&s.sanitized().to_text());
+        assert_eq!(s.snow.fall_speed, 1.5);
+        let mut s = s;
+        s.switch_style(Style::Classic);
+        assert_eq!((s.snow.size, s.placement), (2.0, Placement::AboveWindows));
+        assert_eq!(s.snow.density, 0.8);
+        s.reset_style();
+        assert_eq!(s.style_settings(), StyleSettings::defaults(Style::Classic));
+    }
+
+    #[test]
+    fn old_snow_tab_keys_go_to_the_saved_style() {
+        let s = Settings::from_text(
+            "style = realistic\nsnow-size = 1.5\nfall-speed = 0.5\nclassic-sway = 0.3\ncoverage = 0.6\n",
+        );
+        assert_eq!(s.snow.style, Style::Realistic);
+        assert_eq!(
+            (s.snow.size, s.snow.fall_speed, s.coverage),
+            (1.5, 0.5, 0.6)
+        );
+        let c = s.styles[style_index(Style::Classic)];
+        assert_eq!((c.size, c.sway), (1.0, 0.3));
     }
 }
