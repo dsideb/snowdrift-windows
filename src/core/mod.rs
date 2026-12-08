@@ -8,6 +8,7 @@ pub mod heightmap;
 pub mod icon;
 pub mod layers;
 pub mod ledges;
+pub mod particles;
 pub mod rng;
 pub mod santa;
 pub mod settings;

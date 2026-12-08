@@ -751,7 +751,7 @@ fn combo_items(id: i32, s: &Settings) -> Vec<String> {
         ID_PLACEMENT => owned(&["Behind windows", "In front of windows"]),
         ID_SANTA_MONITORS => owned(&["All monitors", "The main monitor only"]),
         ID_QUALITY => owned(&["Smooth", "Fast (less GPU work)"]),
-        ID_STYLE => owned(&["Classic", "Realistic (more GPU work)"]),
+        ID_STYLE => owned(&["Classic", "Realistic"]),
         ID_THEME => owned(&["Same as system", "Light", "Dark"]),
         ID_RATE => {
             let rates: Vec<u32> = crate::app::monitors()

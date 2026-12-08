@@ -6,9 +6,9 @@ use std::ffi::c_void;
 
 use snowdrift::core::falls::{FALL_GRAVITY, FALL_ROWS, FALL_SECONDS, MAX_FALLS, PUSH_TAU};
 use snowdrift::core::heightmap::{LEDGE_SAMPLES, PILE_SAMPLES, PILE_STEP_SECONDS};
+use snowdrift::core::particles::{self, ParticleUniforms};
 use snowdrift::core::snowfield::{
-    CELL_PERIOD, FALL_BAND, Quality, RADIUS, REALISTIC_EXPOSURE, REALISTIC_MAX_STREAK,
-    REALISTIC_RADIUS, REALISTIC_WOBBLE, SPACING_RANDOM, Style, TIME_PERIOD, Uniforms, WOBBLE,
+    CELL_PERIOD, FALL_BAND, Quality, RADIUS, SPACING_RANDOM, TIME_PERIOD, Uniforms, WOBBLE,
     WOBBLE_TURNS_MAX, WOBBLE_TURNS_MIN,
 };
 use snowdrift::core::spindrift::{DRIFT_CELL, DRIFT_PERIOD, HAZE, STREAMS};
@@ -21,13 +21,15 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
-    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-    D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11Buffer, ID3D11Device,
-    ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState,
-    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD,
+    D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_WRITE_DISCARD,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_RESOURCE_MISC_GENERATE_MIPS,
+    D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
+    D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
@@ -62,7 +64,8 @@ pub struct SnowConstants {
     pub pile_geom: [f32; 4],
     /// Monitor size, logical px.
     pub res: [f32; 2],
-    pub _pad2: [f32; 2],
+    /// The draw's viewport, logical px (set by Gpu::draw).
+    pub view: [f32; 2],
     /// Spindrift: strength, slow and fast offsets, height gain (see core::spindrift).
     pub drift: [f32; 4],
     pub stream: [f32; 4],
@@ -84,10 +87,6 @@ pub struct SnowConstants {
     pub mark_b: [f32; 4],
     pub prob_a: [f32; 4],
     pub prob_b: [f32; 4],
-    /// Realistic style: layer velocity (px/s) and focus (0 sharp .. 1 soft).
-    pub vel_x: [f32; 4],
-    pub vel_y: [f32; 4],
-    pub soft: [f32; 4],
 }
 
 impl SnowConstants {
@@ -105,7 +104,7 @@ impl SnowConstants {
             pass: 0.0,
             pile_geom: [0.0, 0.0, -1.0, 0.0],
             res: [1.0, 1.0],
-            _pad2: [0.0; 2],
+            view: [1.0, 1.0],
             drift: [0.0, 0.0, 0.0, 1.0],
             stream: STREAMS.uniform(),
             haze: HAZE.uniform(),
@@ -119,14 +118,11 @@ impl SnowConstants {
             mark_b: u.mark_b,
             prob_a: u.prob_a,
             prob_b: u.prob_b,
-            vel_x: u.vel_x,
-            vel_y: u.vel_y,
-            soft: u.soft,
         }
     }
 }
 
-const _: () = assert!(size_of::<SnowConstants>() == 24 * 16);
+const _: () = assert!(size_of::<SnowConstants>() == 21 * 16);
 
 /// `cbuffer Pile` in snow.hlsl: the heights the shader blends to, then from.
 #[repr(C)]
@@ -242,13 +238,20 @@ pub struct Gpu {
     ps: ID3D11PixelShader,
     constants: ID3D11Buffer,
     ledge_ps: ID3D11PixelShader,
+    /// Realistic style: one quad per flake (vs_particle / ps_particle in
+    /// snow.hlsl), its constant buffer and blend state, and the flakes to draw.
+    particle_vs: ID3D11VertexShader,
+    particle_ps: ID3D11PixelShader,
+    particle_buffer: ID3D11Buffer,
+    blend: ID3D11BlendState,
+    particle_count: u32,
     /// Santa's sprite sheet (premultiplied BGRA, with mipmaps), and its sampler.
     santa: Option<ID3D11ShaderResourceView>,
     sampler: ID3D11SamplerState,
 }
 
 impl Gpu {
-    pub fn new(quality: Quality, style: Style) -> Result<Self> {
+    pub fn new(quality: Quality) -> Result<Self> {
         unsafe {
             let levels = [
                 D3D_FEATURE_LEVEL_11_1,
@@ -277,13 +280,45 @@ impl Gpu {
             let factory: IDXGIFactory2 = adapter.GetParent()?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
 
-            let source = shader_source(quality, style);
+            let source = shader_source(quality);
             let vs_blob = compile(&source, s!("vs_main"), s!("vs_4_0"))?;
             let ps_blob = compile(&source, s!("ps_main"), s!("ps_4_0"))?;
             let mut vs = None;
             device.CreateVertexShader(blob_bytes(&vs_blob), None, Some(&mut vs))?;
             let mut ps = None;
             device.CreatePixelShader(blob_bytes(&ps_blob), None, Some(&mut ps))?;
+            let pvs_blob = compile(&source, s!("vs_particle"), s!("vs_4_0"))?;
+            let pps_blob = compile(&source, s!("ps_particle"), s!("ps_4_0"))?;
+            let mut particle_vs = None;
+            device.CreateVertexShader(blob_bytes(&pvs_blob), None, Some(&mut particle_vs))?;
+            let mut particle_ps = None;
+            device.CreatePixelShader(blob_bytes(&pps_blob), None, Some(&mut particle_ps))?;
+            let mut particle_buffer = None;
+            device.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: size_of::<ParticleUniforms>() as u32,
+                    Usage: D3D11_USAGE_DYNAMIC,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut particle_buffer),
+            )?;
+            // Premultiplied "over": the flakes on what ps_main drew.
+            let mut blend_desc = D3D11_BLEND_DESC::default();
+            blend_desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: D3D11_BLEND_ONE,
+                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            let mut blend = None;
+            device.CreateBlendState(&blend_desc, Some(&mut blend))?;
 
             let ledge_blob = compile(&ledge_source(), s!("ps_main"), s!("ps_4_0"))?;
             let mut ledge_ps = None;
@@ -328,6 +363,11 @@ impl Gpu {
                 ps: ps.expect("no pixel shader"),
                 constants: constants.expect("no constant buffer"),
                 ledge_ps: ledge_ps.expect("no ledge pixel shader"),
+                particle_vs: particle_vs.expect("no particle vertex shader"),
+                particle_ps: particle_ps.expect("no particle pixel shader"),
+                particle_buffer: particle_buffer.expect("no particle buffer"),
+                blend: blend.expect("no blend state"),
+                particle_count: 0,
                 santa,
                 sampler: sampler.expect("no sampler"),
             })
@@ -339,10 +379,10 @@ impl Gpu {
         self.santa.is_some()
     }
 
-    /// Recompiles the pixel shader for another quality or style.
-    pub fn set_shader(&mut self, quality: Quality, style: Style) -> Result<()> {
+    /// Recompiles the pixel shader for another quality.
+    pub fn set_shader(&mut self, quality: Quality) -> Result<()> {
         unsafe {
-            let blob = compile(&shader_source(quality, style), s!("ps_main"), s!("ps_4_0"))?;
+            let blob = compile(&shader_source(quality), s!("ps_main"), s!("ps_4_0"))?;
             let mut ps = None;
             self.device
                 .CreatePixelShader(blob_bytes(&blob), None, Some(&mut ps))?;
@@ -462,6 +502,31 @@ impl Gpu {
         }
     }
 
+    /// The Realistic flakes for the next draws (once a frame; none: count 0).
+    pub fn upload_particles(&mut self, data: &ParticleUniforms, count: u32) -> Result<()> {
+        self.particle_count = count;
+        if count == 0 {
+            return Ok(());
+        }
+        unsafe {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context.Map(
+                &self.particle_buffer,
+                0,
+                D3D11_MAP_WRITE_DISCARD,
+                0,
+                Some(&mut mapped),
+            )?;
+            std::ptr::copy_nonoverlapping(
+                data as *const ParticleUniforms as *const u8,
+                mapped.pData as *mut u8,
+                size_of::<ParticleUniforms>(),
+            );
+            self.context.Unmap(&self.particle_buffer, 0);
+        }
+        Ok(())
+    }
+
     /// Draws the snow and the pile into `target` (width × height render px).
     pub fn draw(
         &self,
@@ -472,6 +537,17 @@ impl Gpu {
         // cbuffers Pile, Ledges and Falls.
         [pile, ledges, falls]: [&ID3D11Buffer; 3],
     ) -> Result<()> {
+        let mut constants = *constants;
+        constants.view = [
+            width as f32 / constants.scale,
+            height as f32 / constants.scale,
+        ];
+        let particles = self.particle_count > 0
+            && constants
+                .lay_lo
+                .iter()
+                .chain(&constants.lay_hi)
+                .any(|&w| w > 0.0);
         unsafe {
             let ctx = &self.context;
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -483,7 +559,7 @@ impl Gpu {
                 Some(&mut mapped),
             )?;
             std::ptr::copy_nonoverlapping(
-                constants as *const SnowConstants as *const u8,
+                &constants as *const SnowConstants as *const u8,
                 mapped.pData as *mut u8,
                 size_of::<SnowConstants>(),
             );
@@ -509,6 +585,7 @@ impl Gpu {
                     Some(pile.clone()),
                     Some(ledges.clone()),
                     Some(falls.clone()),
+                    Some(self.particle_buffer.clone()),
                 ]),
             );
             ctx.PSSetShaderResources(0, Some(std::slice::from_ref(&self.santa)));
@@ -516,6 +593,24 @@ impl Gpu {
             // The shader writes every pixel (premultiplied, transparent where
             // there is no flake), so no clear and no blending are needed.
             ctx.Draw(3, 0);
+            if particles {
+                // Realistic: the flakes over it, one quad each.
+                ctx.VSSetShader(&self.particle_vs, None);
+                ctx.VSSetConstantBuffers(
+                    0,
+                    Some(&[
+                        Some(self.constants.clone()),
+                        None,
+                        None,
+                        None,
+                        Some(self.particle_buffer.clone()),
+                    ]),
+                );
+                ctx.PSSetShader(&self.particle_ps, None);
+                ctx.OMSetBlendState(&self.blend, None, 0xffff_ffff);
+                ctx.DrawInstanced(6, self.particle_count, 0, 0);
+                ctx.OMSetBlendState(None, None, 0xffff_ffff);
+            }
             ctx.OMSetRenderTargets(None, None);
         }
         Ok(())
@@ -635,15 +730,10 @@ fn ledge_source() -> String {
     )
 }
 
-fn shader_source(quality: Quality, style: Style) -> String {
-    // Realistic streaks reach past their cell, so it always searches 2x2 cells.
-    let reach = match (quality, style) {
-        (_, Style::Realistic) | (Quality::Smooth, _) => 1,
-        (Quality::Fast, Style::Classic) => 0,
-    };
-    let (style_id, radius, wobble) = match style {
-        Style::Classic => (0, RADIUS, WOBBLE),
-        Style::Realistic => (1, REALISTIC_RADIUS, REALISTIC_WOBBLE),
+fn shader_source(quality: Quality) -> String {
+    let reach = match quality {
+        Quality::Smooth => 1,
+        Quality::Fast => 0,
     };
     let pile_samples = PILE_SAMPLES as f64;
     let pile_vecs = PILE_SAMPLES / 4;
@@ -651,11 +741,8 @@ fn shader_source(quality: Quality, style: Style) -> String {
     format!(
         "#define XS_CELL_PERIOD {CELL_PERIOD:.1}\n\
          #define XS_TIME_PERIOD {TIME_PERIOD:.1}\n\
-         #define XS_STYLE {style_id}\n\
-         #define XS_RADIUS {radius}\n\
-         #define XS_WOBBLE {wobble}\n\
-         #define XS_EXPOSURE {REALISTIC_EXPOSURE}\n\
-         #define XS_MAX_STREAK {REALISTIC_MAX_STREAK}\n\
+         #define XS_RADIUS {RADIUS}\n\
+         #define XS_WOBBLE {WOBBLE}\n\
          #define XS_WOBBLE_TURNS_MIN {WOBBLE_TURNS_MIN:.1}\n\
          #define XS_WOBBLE_TURNS_MAX {WOBBLE_TURNS_MAX:.1}\n\
          #define XS_SPACING_RANDOM {SPACING_RANDOM:.3}\n\
@@ -674,8 +761,38 @@ fn shader_source(quality: Quality, style: Style) -> String {
          #define XS_FALL_GRAVITY {FALL_GRAVITY:.1}\n\
          #define XS_PUSH_TAU {PUSH_TAU:.2}\n\
          #define XS_DRIFT_PERIOD {DRIFT_PERIOD:.1}\n\
-         #line 1 \"snow.hlsl\"\n{SHADER_SOURCE}"
+         {}\
+         #line 1 \"snow.hlsl\"\n{SHADER_SOURCE}",
+        particle_defines()
     )
+}
+
+/// The Realistic style's constants (core::particles) as #defines.
+fn particle_defines() -> String {
+    use particles::*;
+    let size_vecs = (SIZE_STEPS + 1).div_ceil(4);
+    [
+        ("XS_BINS", format!("{BINS}")),
+        ("XS_SIZE_STEPS", format!("{SIZE_STEPS}")),
+        ("XS_SIZE_VECS", format!("{size_vecs}")),
+        ("XS_FOCAL", format!("{FOCAL:.3}")),
+        ("XS_Z_NEAR", format!("{Z_NEAR:.4}")),
+        ("XS_Z_FAR", format!("{Z_FAR:.4}")),
+        ("XS_S_MIN", format!("{S_MIN:.4}")),
+        ("XS_FOCUS", format!("{FOCUS:.4}")),
+        ("XS_APERTURE", format!("{APERTURE:.5}")),
+        ("XS_MIN_SIGMA", format!("{MIN_SIGMA:.4}")),
+        ("XS_EXPOSURE", format!("{EXPOSURE:.5}")),
+        ("XS_OPACITY", format!("{OPACITY:.4}")),
+        ("XS_RADIANCE", format!("{RADIANCE:.4}")),
+        ("XS_FOG_DIST", format!("{FOG_DIST:.4}")),
+        ("XS_FOG_LOSS", format!("{FOG_LOSS:.4}")),
+        ("XS_MAX_OPACITY", format!("{MAX_OPACITY:.4}")),
+        ("XS_FLUTTER", format!("{FLUTTER:.5}")),
+    ]
+    .iter()
+    .map(|(k, v)| format!("#define {k} {v}\n"))
+    .collect()
 }
 
 fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {

@@ -34,38 +34,19 @@ const MARK_OFF: f64 = 1.0e9;
 
 pub const MAX_LAYERS: usize = 4;
 
+use super::particles::Particles;
+
 /// The look of the falling snow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Style {
     /// Round flakes, as on GNOME.
     #[default]
     Classic,
-    /// Motion-blurred streaks that follow the wind and the flakes' sway,
-    /// much faster near layers than far ones, soft out-of-focus flakes in
-    /// front (Nicolas, 2026-12-07; reference clips on a grey background).
+    /// A camera's view of snow in 3D: soft, see-through flakes, streaked by
+    /// their motion, blurred out of focus near and far (core::particles).
+    /// Drawn as one small quad per flake instead of Classic's layers.
     Realistic,
 }
-
-/// Realistic style: flake radius and sway, in cells. Smaller than Classic's
-/// so a streak (at most REALISTIC_MAX_STREAK cells long) still stays within
-/// half a cell of its own cell, which the shader's 2x2 cell search needs.
-pub const REALISTIC_RADIUS: f64 = 0.12;
-pub const REALISTIC_WOBBLE: f64 = 0.08;
-pub const REALISTIC_MAX_STREAK: f64 = 2.0 * (0.5 - REALISTIC_RADIUS - REALISTIC_WOBBLE - 0.01);
-const _: () = assert!(REALISTIC_RADIUS + REALISTIC_WOBBLE + REALISTIC_MAX_STREAK / 2.0 < 0.5);
-/// Realistic style: how long the "camera shutter" stays open, s. A flake's
-/// streak is the path it covers in that time.
-pub const REALISTIC_EXPOSURE: f64 = 0.07;
-const R_SPACING: f64 = 24.0;
-const R_FALL_BACK: f64 = 14.0;
-const R_FALL_FRONT: f64 = 260.0;
-const R_WIND_BACK: f64 = 0.2;
-const R_WIND_FRONT: f64 = 1.6;
-const R_ALPHA_BACK: f64 = 0.35;
-const R_ALPHA_FRONT: f64 = 0.5;
-/// Share of the density per layer, back to front: many far flakes, few near.
-const R_SHARE_BACK: f64 = 1.5;
-const R_SHARE_FRONT: f64 = 0.12;
 
 /// Neighbourhood the shader searches per layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,12 +106,9 @@ pub struct Layer {
     /// Share of the wind speed this layer moves with.
     pub wind_share: f64,
     pub alpha: f64,
-    /// Out of focus, 0 (sharp) .. 1 (soft, Realistic front layer; the
-    /// layers between are partly soft).
-    pub soft: f64,
     /// Snow this layer adds to a flat pile, px of height per second (see
-    /// heightmap::snowfall_rate). Realistic keeps Classic's, so piles grow
-    /// at the same pace with either look.
+    /// heightmap::snowfall_rate). Realistic keeps Classic's layers for this
+    /// (not drawn), so piles grow at the same pace with either look.
     pub flux: f64,
 }
 
@@ -154,14 +132,6 @@ pub fn sanitize(p: SnowParams) -> SnowParams {
     }
 }
 
-/// Flake radius in cells for a style.
-pub fn radius(style: Style) -> f64 {
-    match style {
-        Style::Classic => RADIUS,
-        Style::Realistic => REALISTIC_RADIUS,
-    }
-}
-
 /// Per-layer constants for a parameter set, back layer first.
 pub fn build_layers(params: SnowParams) -> Vec<Layer> {
     let p = sanitize(params);
@@ -172,7 +142,7 @@ pub fn build_layers(params: SnowParams) -> Vec<Layer> {
             i as f64 / (p.layers - 1) as f64
         }
     };
-    let classic: Vec<Layer> = (0..p.layers)
+    (0..p.layers)
         .map(|i| {
             let depth = depth(i);
             let diameter = lerp(p.size_min, p.size_max, depth);
@@ -186,32 +156,7 @@ pub fn build_layers(params: SnowParams) -> Vec<Layer> {
                 fall,
                 wind_share: lerp(WIND_BACK, WIND_FRONT, depth),
                 alpha: lerp(ALPHA_BACK, ALPHA_FRONT, depth),
-                soft: 0.0,
                 flux: probability * fall * std::f64::consts::PI * r * r,
-            }
-        })
-        .collect();
-    if p.style == Style::Classic {
-        return classic;
-    }
-    // Realistic: smaller far flakes, big soft near ones; speeds spread much
-    // wider (depth^1.5), far more far flakes than near ones.
-    classic
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let depth = depth(i);
-            let diameter = lerp(0.7 * p.size_min, 1.8 * p.size_max, depth * depth);
-            let cell = diameter / (2.0 * REALISTIC_RADIUS);
-            let share = lerp(R_SHARE_BACK, R_SHARE_FRONT, depth);
-            Layer {
-                cell,
-                probability: (p.density * share * (cell / R_SPACING).powi(2)).clamp(0.0, 1.0),
-                fall: lerp(R_FALL_BACK, R_FALL_FRONT, depth.powf(1.5)) * p.fall_speed,
-                wind_share: lerp(R_WIND_BACK, R_WIND_FRONT, depth),
-                alpha: lerp(R_ALPHA_BACK, R_ALPHA_FRONT, depth),
-                soft: depth,
-                flux: c.flux,
             }
         })
         .collect()
@@ -240,11 +185,6 @@ pub struct Uniforms {
     pub mark_b: [f32; 4],
     pub prob_a: [f32; 4],
     pub prob_b: [f32; 4],
-    /// Realistic style: layer velocity, px/s (x right, y down), and how
-    /// out of focus it is (Layer::soft).
-    pub vel_x: [f32; 4],
-    pub vel_y: [f32; 4],
-    pub soft: [f32; 4],
 }
 
 /// Per-frame state of the snow: layer offsets and wrapped time.
@@ -272,6 +212,9 @@ pub struct SnowField {
     /// not starting up). Snow lies on windows and piles only once it got there.
     startup_front: Option<f64>,
     uniforms: Uniforms,
+    /// Realistic style: the layers are not drawn, the particles are.
+    realistic: bool,
+    particles: Particles,
 }
 
 impl SnowField {
@@ -289,6 +232,8 @@ impl SnowField {
             span: (0.0, 1080.0),
             startup_front: None,
             uniforms: Uniforms::default(),
+            realistic: false,
+            particles: Particles::new(seed),
         };
         let s = f64::from(seed);
         for i in 0..MAX_LAYERS {
@@ -304,7 +249,18 @@ impl SnowField {
     /// density by falling in from the top; one whose size changed is a new
     /// grid and changes at once.
     pub fn set_params(&mut self, params: SnowParams) {
-        let old: Vec<Layer> = std::mem::take(&mut self.layers);
+        let p = sanitize(params);
+        let was_realistic = self.realistic;
+        self.realistic = p.style == Style::Realistic;
+        self.particles
+            .set_params(self.realistic, p.density, p.fall_speed, p.layers);
+        let old: Vec<Layer> = if was_realistic == self.realistic {
+            std::mem::take(&mut self.layers)
+        } else {
+            // Another style: its snow is simply there (no fall-in).
+            self.layers.clear();
+            Vec::new()
+        };
         self.layers = build_layers(params);
         for i in 0..MAX_LAYERS {
             let l = self.layers.get(i).copied();
@@ -326,8 +282,10 @@ impl SnowField {
             self.uniforms.cell[i] = l.map_or(0.0, |l| l.cell as f32);
             self.uniforms.prob[i] = l.map_or(0.0, |l| l.probability as f32);
             self.uniforms.alpha[i] = l.map_or(0.0, |l| l.alpha as f32);
-            self.uniforms.soft[i] = l.map_or(0.0, |l| l.soft as f32);
-            self.uniforms.vel_y[i] = l.map_or(0.0, |l| l.fall as f32);
+            // Realistic: the layers only feed the piles; the particles draw.
+            if self.realistic {
+                self.uniforms.cell[i] = 0.0;
+            }
         }
         self.fill();
     }
@@ -338,6 +296,18 @@ impl SnowField {
         if top.is_finite() && bottom.is_finite() && bottom > top {
             self.span = (top, bottom);
         }
+    }
+
+    /// The whole desktop, logical px: the span, and the area the Realistic
+    /// flakes repeat over.
+    pub fn set_area(&mut self, left: f64, top: f64, right: f64, bottom: f64) {
+        self.set_span(top, bottom);
+        self.particles.set_area(left, top, right, bottom);
+    }
+
+    /// The Realistic snow (core::particles).
+    pub fn particles(&self) -> &Particles {
+        &self.particles
     }
 
     /// Startup: the screen starts empty and the snow falls in from the top,
@@ -354,6 +324,7 @@ impl SnowField {
             self.mark_a[i] -= self.layers[i].fall * delay;
         }
         self.startup_front = (n > 0).then_some(self.span.0);
+        self.particles.fall_in();
         self.fill();
     }
 
@@ -361,6 +332,9 @@ impl SnowField {
     /// fallen to desktop y `y` (logical px): nothing can have landed there.
     /// `f64::MAX`: true once it is past the bottom of every screen.
     pub fn snow_reached(&self, y: f64) -> bool {
+        if self.realistic {
+            return self.particles.snow_reached(y);
+        }
         self.startup_front.is_none_or(|f| f >= y)
     }
 
@@ -385,6 +359,9 @@ impl SnowField {
 
     /// True while some snow is still falling in.
     pub fn falling_in(&self) -> bool {
+        if self.realistic {
+            return self.particles.falling_in();
+        }
         self.mark_a.iter().any(|&m| m < MARK_OFF)
     }
 
@@ -407,7 +384,6 @@ impl SnowField {
                 self.off_x[i] + wind * l.wind_share * dt / l.cell,
                 CELL_PERIOD,
             );
-            self.uniforms.vel_x[i] = (wind * l.wind_share) as f32;
             let down = l.fall * dt;
             self.off_y[i] = wrap(self.off_y[i] + down / l.cell, CELL_PERIOD);
             // The fronts fall with the snow; one past the bottom is done.
@@ -424,6 +400,7 @@ impl SnowField {
             }
         }
         self.time = wrap(self.time + dt, TIME_PERIOD);
+        self.particles.step(dt, wind);
         self.fill();
     }
 
@@ -619,25 +596,25 @@ mod tests {
     }
 
     #[test]
-    fn realistic_spreads_speeds_and_keeps_pile_growth() {
-        let c = build_layers(SnowParams::default());
-        let r = build_layers(SnowParams {
+    fn realistic_hides_the_layers_but_keeps_pile_growth() {
+        let realistic = SnowParams {
             style: Style::Realistic,
             ..Default::default()
-        });
-        assert_eq!(r.len(), 4);
-        // Near flakes much faster than far ones, and more far flakes than near.
-        assert!(r[3].fall / r[0].fall > 15.0);
-        assert!(r[3].fall / r[0].fall > 2.0 * c[3].fall / c[0].fall);
-        assert!(
-            r[0].probability / (r[0].cell * r[0].cell) > r[3].probability / (r[3].cell * r[3].cell)
-        );
-        assert_eq!(r[3].soft, 1.0);
-        assert_eq!(r[0].soft, 0.0);
-        for (a, b) in c.iter().zip(&r) {
-            assert_eq!(a.flux, b.flux);
-        }
-        // More flakes than Classic at the same density.
-        assert!(expected_flakes(&r, 1920.0, 1080.0) > 2.0 * expected_flakes(&c, 1920.0, 1080.0));
+        };
+        let mut f = SnowField::new(SnowParams::default(), 0);
+        let classic = f.layers().to_vec();
+        assert_eq!(f.particles().instances(), 0);
+        f.set_params(realistic);
+        assert_eq!(f.layers(), &classic[..]);
+        assert_eq!(f.uniforms().cell, [0.0; 4]);
+        assert!(f.particles().instances() > 0);
+        // Switching style does not fall in; startup does, with the particles.
+        assert!(!f.falling_in());
+        f.fall_in();
+        assert!(f.falling_in());
+        assert!(!f.snow_reached(500.0));
+        f.set_params(SnowParams::default());
+        assert!(f.uniforms().cell[0] > 0.0);
+        assert_eq!(f.particles().instances(), 0);
     }
 }

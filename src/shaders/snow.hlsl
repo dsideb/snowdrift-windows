@@ -7,8 +7,7 @@
 //
 // The app prepends #defines from src/core/snowfield.rs (XS_CELL_PERIOD,
 // XS_TIME_PERIOD, XS_RADIUS, XS_WOBBLE, XS_WOBBLE_TURNS_MIN/MAX,
-// XS_SPACING_RANDOM, XS_FALL_BAND, XS_STYLE (0 Classic, 1 Realistic),
-// XS_EXPOSURE, XS_MAX_STREAK), XS_REACH
+// XS_SPACING_RANDOM, XS_FALL_BAND), XS_REACH
 // (0 = own cell only, 1 = the 2x2 cells nearest the pixel) and, from
 // src/core/heightmap.rs, XS_PILE_SAMPLES, XS_PILE_VECS (samples / 4) and
 // XS_PILE_STEP_SECONDS.
@@ -46,7 +45,7 @@ cbuffer Snow : register(b0) {
                       // blends u_pile_prev to u_pile over XS_PILE_STEP_SECONDS from then, so
                       // steps do not jump, with no upload per frame
   float2 u_res;    // monitor size, logical px
-  float2 u_pad2;
+  float2 u_view;   // this draw's viewport, logical px (set by gpu.rs)
   float4 u_drift;  // spindrift: x = signed strength -1..1 (0 = none), y/z = stream offsets near the
                    // surface / higher up, in XS_DRIFT_CELL units, wrapped at XS_DRIFT_PERIOD,
                    // w = height gain (1 = default; opacity gain is w*w)
@@ -66,11 +65,6 @@ cbuffer Snow : register(b0) {
   float4 u_mark_b;
   float4 u_prob_a;
   float4 u_prob_b;
-  // Realistic style (XS_STYLE 1): per layer, velocity in px/s (x right,
-  // y down: fall and wind) and how out of focus it is (0 sharp .. 1 soft).
-  float4 u_vel_x;
-  float4 u_vel_y;
-  float4 u_soft;
 };
 
 // Santa's sprite sheet: one horizontal strip of frames, premultiplied, with mips.
@@ -171,16 +165,12 @@ float xs_row_shift(float row, float seed) {
   return xs_hash12(float2(r + seed * 0.37, seed + 5.1));
 }
 
-// One layer's fall-in fronts and the probabilities below them (see
-// u_mark_a), and for the Realistic style its velocity and focus.
+// One layer's fall-in fronts and the probabilities below them (see u_mark_a).
 struct XsFallIn {
   float mark_a;
   float mark_b;
   float prob_a;
   float prob_b;
-  float vel_x;
-  float vel_y;
-  float soft;
 };
 
 // Coverage (0..1) of the flake in cell c + n, if any, at in-cell position f
@@ -198,43 +188,12 @@ float xs_flake(float2 c, float2 n, float2 f, float prob, float seed, float cell,
   if (t >= prob) return 0.0;
   float3 h = xs_hash32(g + float2(seed, seed * 1.7) + 19.19);
   float turns = floor(lerp(XS_WOBBLE_TURNS_MIN, XS_WOBBLE_TURNS_MAX + 0.999, h.z));
-  float omega = turns * (XS_TAU / XS_TIME_PERIOD);
-  float phase = u_time * omega + h.x * XS_TAU;
-  float wobble = XS_WOBBLE * sin(phase);
+  float wobble = XS_WOBBLE * sin(u_time * turns * (XS_TAU / XS_TIME_PERIOD) + h.x * XS_TAU);
   float2 centre = n + XS_MARGIN + (1.0 - 2.0 * XS_MARGIN) * h.xy;
   centre.x += wobble;
   float radius = XS_RADIUS * lerp(0.6, 1.0, h.y);
-#if XS_STYLE == 1
-  // Realistic: the flake is drawn as the path it covered while the
-  // "shutter" was open (XS_EXPOSURE s): a straight soft streak along its
-  // velocity, the layer's fall and wind plus its own sway, so the streaks
-  // swing as the flakes sway. Out-of-focus layers are bigger and Gaussian.
-  float r = radius * (1.0 + 0.8 * fi.soft);
-  float2 v = float2(fi.vel_x / cell + XS_WOBBLE * omega * cos(phase), fi.vel_y / cell);
-  // Each flake's own speed varies a little (only its streak shows it).
-  float2 sv = v * XS_EXPOSURE * lerp(0.7, 1.3, frac(h.y * 5.17 + h.z * 3.3)); // cells
-  float len = length(sv);
-  // The 2x2 cell search finds a flake only within half a cell of its cell.
-  float max_len = min(XS_MAX_STREAK, max(2.0 * (0.49 - r - XS_WOBBLE), 0.0));
-  if (len > max_len) {
-    sv *= max_len / len;
-    len = max_len;
-  }
-  float2 pa = f - (centre - sv);
-  float along = saturate(dot(pa, sv) / max(dot(sv, sv), 1e-6));
-  float d = length(pa - sv * along);
-  float sharp = 1.0 - smoothstep(r * 0.35, r, d);
-  float blur = exp(-3.0 * d * d / (r * r));
-  float cover = lerp(sharp, blur, fi.soft);
-  // A moving flake spreads its light along its streak.
-  cover *= sqrt(2.0 * r / (2.0 * r + len));
-  // A few bright flakes, most dimmer.
-  float b = frac(h.z * 13.71 + h.x * 7.31);
-  return cover * lerp(0.25, 1.0, b * b * b);
-#else
   float d = length(f - centre);
   return 1.0 - smoothstep(radius * 0.35, radius, d);
-#endif
 }
 
 // Coverage (0..1) of one layer at desktop pixel `px` (logical px).
@@ -275,9 +234,6 @@ XsFallIn xs_fall_in(int i) {
   fi.mark_b = u_mark_b[i];
   fi.prob_a = u_prob_a[i];
   fi.prob_b = u_prob_b[i];
-  fi.vel_x = u_vel_x[i];
-  fi.vel_y = u_vel_y[i];
-  fi.soft = u_soft[i];
   return fi;
 }
 
@@ -645,4 +601,142 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
     }
   }
   return float4(lc * la, la) + under * (1.0 - la);
+}
+
+// ---------------------------------------------------------------------------
+// Realistic style (src/core/particles.rs): one small quad per flake, drawn
+// after ps_main with premultiplied blending. No per-flake data: instance
+// number -> hashes -> the flake's size, depth, place and sway; per depth bin
+// the CPU gives the drift and fall offsets (wrapped to the repeating area),
+// screen velocity and fall-in fronts. The look is a camera's: flakes uniform
+// in 3D, image size XS_FOCAL x size / depth, thin-lens blur (circle of
+// confusion), a streak over the exposure, and each flake keeps its light
+// however much it spreads, so small and blurred flakes are faint.
+
+cbuffer Particles : register(b4) {
+  float4 u_pt_bin[XS_BINS];  // x, y offset (logical px), desktop y of fronts a and b
+  float4 u_pt_vel[XS_BINS];  // velocity px/s (x, y down), depth m, depth slot 0 far .. 1 near
+  float4 u_pt_area;          // repeating area: left, top, width, height (logical px)
+  float4 u_pt_count;         // flakes drawn: now, below front a, below front b; layers
+  float4 u_pt_size[XS_SIZE_VECS]; // diameter quantiles, m
+};
+
+struct XsParticle {
+  float4 pos : SV_Position;
+  float2 q : TEXCOORD0;                  // px from the streak's centre (logical)
+  nointerpolation float4 geo : TEXCOORD1; // streak (px), sigma, peak opacity
+  nointerpolation float under : TEXCOORD2; // 1: under Santa (desktop pass)
+};
+
+float xs_pt_size(float u) {
+  float k = u * XS_SIZE_STEPS;
+  int i = min((int)k, XS_SIZE_STEPS - 1);
+  float a = u_pt_size[i / 4][i % 4];
+  int j = i + 1;
+  float b = u_pt_size[j / 4][j % 4];
+  return lerp(a, b, k - (float)i);
+}
+
+static const float2 xs_corners[6] = {
+  float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0),
+  float2(-1.0, 1.0), float2(1.0, -1.0), float2(1.0, 1.0)
+};
+
+XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+  XsParticle o;
+  o.pos = float4(-2.0, -2.0, 0.0, 1.0); // culled
+  o.q = float2(0.0, 0.0);
+  o.geo = float4(0.0, 0.0, 1.0, 0.0);
+  o.under = 0.0;
+  float2 id = float2((float)(iid & 4095u), (float)(iid >> 12));
+  float3 h1 = xs_hash32(id + float2(0.37, 211.0));
+  float3 h2 = xs_hash32(id + float2(57.1, 419.0));
+  float3 h3 = xs_hash32(id + float2(131.7, 17.0));
+
+  // Size, then depth: uniform in the volume out to where it looks XS_S_MIN px.
+  float d = xs_pt_size(h1.x);
+  float zmax = min(d * XS_FOCAL / XS_S_MIN, XS_Z_FAR);
+  float zn3 = XS_Z_NEAR * XS_Z_NEAR * XS_Z_NEAR;
+  float z = pow(zn3 + h1.y * (zmax * zmax * zmax - zn3), 1.0 / 3.0);
+  float t = (1.0 / z - 1.0 / XS_Z_FAR) / (1.0 / XS_Z_NEAR - 1.0 / XS_Z_FAR);
+  int b = clamp((int)(t * XS_BINS), 0, XS_BINS - 1);
+  float4 bin = u_pt_bin[b];
+  float4 vel = u_pt_vel[b];
+  z = vel.z;
+
+  // Which layer's weight it takes (core::layers): depth slots, near last.
+  int slot = min((int)(vel.w * u_pt_count.w), (int)u_pt_count.w - 1);
+  float w_lo = u_lay_lo[slot];
+  float w_hi = u_pass > 0.5 ? u_lay_hi[slot] : 0.0;
+  if (w_lo + w_hi <= 0.0) return o;
+
+  float2 wp = h2.xy * u_pt_area.zw + bin.xy;
+  float2 p = u_pt_area.xy + wp - u_pt_area.zw * floor(wp / u_pt_area.zw);
+
+  // Fall-in: below a front, the count from before it (see xs_flake).
+  float y = p.y + h1.z * XS_FALL_BAND;
+  float count = y >= bin.z ? u_pt_count.y : (y >= bin.w ? u_pt_count.z : u_pt_count.x);
+  if ((float)iid >= count) return o;
+
+  // Sway: a whole number of turns per XS_TIME_PERIOD, 0.5..1.5 x XS_FLUTTER m.
+  float turns = floor(lerp(16.0, 40.999, h3.x));
+  float omega = turns * (XS_TAU / XS_TIME_PERIOD);
+  float phase = u_time * omega + h3.y * XS_TAU;
+  float amp = XS_FLUTTER * (0.5 + h3.z) * XS_FOCAL / z; // px
+  p.x += amp * sin(phase);
+  float2 v = vel.xy + float2(amp * omega * cos(phase), 0.0);
+
+  float dpx = d * XS_FOCAL / z;
+  float coc = XS_APERTURE * XS_FOCAL * abs(1.0 / XS_FOCUS - 1.0 / z);
+  float sigma2 = (dpx * dpx + coc * coc) / 8.0 + XS_MIN_SIGMA * XS_MIN_SIGMA;
+  float sigma = sqrt(sigma2);
+  float2 L = v * XS_EXPOSURE;
+  float len = length(L);
+
+  float fog = 1.0 - exp(-(z - XS_Z_NEAR) / XS_FOG_DIST);
+  float energy = XS_OPACITY * (0.72 + 0.28 * frac(h3.z * 7.13 + h1.x * 3.7)) * (1.0 - XS_FOG_LOSS * fog);
+  // Blurred near flakes keep more light (bright bokeh).
+  float spread = (coc + 0.5 * len) / max(dpx, 0.5);
+  float fore = saturate((XS_FOCUS - z) / XS_FOCUS * 2.5);
+  energy *= lerp(1.0, XS_RADIANCE, saturate((spread - 0.5) / 1.5) * fore);
+  // Its light spread over the blur and along the streak.
+  float peak = energy * min(1.0, dpx * dpx / (8.0 * sigma2)) * (2.5066 * sigma / (2.5066 * sigma + len));
+  peak *= w_lo + w_hi;
+  if (peak < 0.003) return o;
+
+  float ext = 2.5 * sigma + 1.0;
+  float2 e = len > 1e-3 ? L / len : float2(0.0, 1.0);
+  float2 n = float2(-e.y, e.x);
+  float2 k = xs_corners[vid];
+  float2 off = e * k.x * (0.5 * len + ext) + n * k.y * ext;
+  float2 local = p + off - u_origin;
+  o.pos = float4(local / u_view * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+  o.q = off;
+  o.geo = float4(L, sigma, peak);
+  o.under = w_hi > 0.0 ? 0.0 : 1.0;
+  return o;
+}
+
+float4 ps_particle(XsParticle i) : SV_Target {
+  float2 L = i.geo.xy;
+  float sigma = i.geo.z;
+  float l2 = dot(L, L);
+  float s = l2 > 1e-6 ? clamp(dot(i.q, L) / l2, -0.5, 0.5) : 0.0;
+  float2 r = i.q - L * s;
+  float a = min(i.geo.w * exp(-dot(r, r) / (2.0 * sigma * sigma)), XS_MAX_OPACITY);
+  float2 local = i.pos.xy / u_scale;
+  bool pile_pass = u_pass > 0.5;
+  // Behind the pile (ps_main draws the pile over the flakes in the desktop
+  // layer and ends them there in the overlay, except over windows).
+  float up = u_res.y - u_pile_geom.x - local.y;
+  if (u_pile_geom.y > 0.0 && up < u_pile_geom.y &&
+      (pile_pass || !xs_occluded(local, (int)u_ledge_count.y))) {
+    float h = xs_pile_height(local.x);
+    a *= 1.0 - smoothstep(-0.5, 0.5, h - up);
+  }
+  // Desktop pass: flakes under Santa go behind him.
+  if (pile_pass && i.under > 0.5 && u_santa_rect.z > 0.0)
+    a *= 1.0 - xs_santa(local).a;
+  if (a < 0.002) discard;
+  return float4(u_color * a, a);
 }

@@ -252,7 +252,7 @@ pub struct App {
 impl App {
     pub fn new(options: Options) -> Result<Self> {
         let settings = options.settings;
-        let gpu = Gpu::new(settings.snow.quality, settings.snow.style)?;
+        let gpu = Gpu::new(settings.snow.quality)?;
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos())
@@ -384,17 +384,19 @@ impl App {
         }
         // Snow falling in starts at the top of the highest monitor and ends
         // past the bottom of the lowest.
-        let (top, bottom) = self
-            .overlays
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(t, b), o| {
+        let (left, top, right, bottom) = self.overlays.iter().fold(
+            (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+            |(l, t, r, b), o| {
                 let s = f64::from(o.monitor.scale);
                 (
+                    l.min(f64::from(o.rect.left) / s),
                     t.min(f64::from(o.rect.top) / s),
+                    r.max(f64::from(o.rect.right) / s),
                     b.max(f64::from(o.rect.bottom) / s),
                 )
-            });
-        self.field.set_span(top, bottom);
+            },
+        );
+        self.field.set_area(left, top, right, bottom);
         self.neighbours = neighbours(&self.overlays);
         self.apply_seams();
         self.update_pile_layers()?;
@@ -948,7 +950,7 @@ impl App {
         self.overlays.clear();
         self.ledge_windows.clear();
         if new_device {
-            self.gpu = Gpu::new(self.settings.snow.quality, self.settings.snow.style)?;
+            self.gpu = Gpu::new(self.settings.snow.quality)?;
         }
         self.build_overlays()
     }
@@ -1016,6 +1018,13 @@ impl App {
             .pile_layer
             .as_ref()
             .and_then(|l| self.santa_in(l.rect, self.overlays[i].monitor.scale));
+        let flakes = if self.empty {
+            0
+        } else {
+            self.field.particles().instances()
+        };
+        self.gpu
+            .upload_particles(self.field.particles().uniforms(), flakes)?;
         let o = &mut self.overlays[i];
         let r = o.rect;
         let scale = o.monitor.scale;
@@ -1179,8 +1188,8 @@ impl App {
     fn apply(&mut self, s: Settings) -> Result<()> {
         let old = self.settings;
         self.settings = s;
-        if s.snow.quality != old.snow.quality || s.snow.style != old.snow.style {
-            self.gpu.set_shader(s.snow.quality, s.snow.style)?;
+        if s.snow.quality != old.snow.quality {
+            self.gpu.set_shader(s.snow.quality)?;
         }
         if s.snow != old.snow {
             self.field.set_params(s.snow);
