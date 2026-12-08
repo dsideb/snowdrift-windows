@@ -599,14 +599,15 @@ impl App {
             }
         }
         if self.overlays.iter().any(|o| o.visible) {
-            if self.settings.pile.windows {
+            // At startup windows get snow once the first snow reached the
+            // bottom of the screens (Nicolas, 2026-12-08).
+            if self.settings.pile.windows && self.field.snow_reached(f64::MAX) {
                 self.ledges.step(
                     PILE_STEP_SECONDS,
                     self.pile_rate,
                     wind,
                     time,
                     crate::wintrack::grabbed(),
-                    |y| self.field.snow_reached(y),
                 );
             }
             // Safety net for changes no event announced.

@@ -296,21 +296,9 @@ impl Ledges {
     /// Steps every ledge on screen by `dt` s (the pile clock). `grabbed`: the
     /// window being moved or resized with the mouse gets no new snow until it
     /// is let go (or every pause in the drag would grow snow the next move drops).
-    /// Grows the snow on the windows. `reached(y)`: snow has fallen as far
-    /// as desktop y (logical px); a window whose top it has not reached yet
-    /// (at startup) gets none.
-    pub fn step(
-        &mut self,
-        dt: f64,
-        rate: f64,
-        wind: f64,
-        time: f32,
-        grabbed: Option<u64>,
-        reached: impl Fn(f64) -> bool,
-    ) {
+    pub fn step(&mut self, dt: f64, rate: f64, wind: f64, time: f32, grabbed: Option<u64>) {
         for l in &mut self.ledges {
-            let top = f64::from(l.rect.y) / f64::from(l.scale);
-            if !l.parked && Some(l.id) != grabbed && reached(top) {
+            if !l.parked && Some(l.id) != grabbed {
                 l.pile.step(dt, rate, wind, time);
                 l.side = None;
             }
@@ -357,7 +345,7 @@ mod tests {
 
     fn snow(l: &mut Ledges) {
         for i in 0..30 {
-            l.step(2.0, 0.5, 0.0, i as f32, None, |_| true);
+            l.step(2.0, 0.5, 0.0, i as f32, None);
         }
     }
 
@@ -369,19 +357,6 @@ mod tests {
         assert_eq!(l.len(), 2);
         snow(&mut l);
         assert!(l.iter().all(|x| x.pile.peak() > 1.0));
-    }
-
-    #[test]
-    fn windows_the_snow_has_not_reached_stay_bare() {
-        let mut l = ledges();
-        let ws = [win(1, 100, 200, 400), win(2, 700, 600, 300)];
-        l.update(&ws, &SKY, |_| true);
-        for i in 0..30 {
-            l.step(2.0, 0.5, 0.0, i as f32, None, |y| y <= 400.0);
-        }
-        let peak = |id| l.iter().find(|x| x.id == id).unwrap().pile.peak();
-        assert!(peak(1) > 1.0);
-        assert_eq!(peak(2), 0.0);
     }
 
     #[test]
@@ -480,7 +455,7 @@ mod tests {
         let mut l = ledges();
         l.update(&[win(1, 100, 200, 400)], &SKY, |_| true);
         for i in 0..30 {
-            l.step(2.0, 0.5, 0.0, i as f32, Some(1), |_| true);
+            l.step(2.0, 0.5, 0.0, i as f32, Some(1));
         }
         assert_eq!(l.iter().next().unwrap().pile.peak(), 0.0);
     }

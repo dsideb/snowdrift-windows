@@ -269,6 +269,7 @@ impl SnowField {
 
     /// False while, at startup, the front layer's first snow has not yet
     /// fallen to desktop y `y` (logical px): nothing can have landed there.
+    /// `f64::MAX`: true once it is past the bottom of every screen.
     pub fn snow_reached(&self, y: f64) -> bool {
         self.startup_front.is_none_or(|f| f >= y)
     }
