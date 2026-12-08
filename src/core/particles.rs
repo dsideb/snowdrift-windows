@@ -99,9 +99,9 @@ pub const MAX_FLAKES: f64 = 262144.0;
 /// The repeating area reaches this far (logical px) past every side of the
 /// desktop, so a flake's streak or blur leaves the screen before it wraps.
 pub const MARGIN: f64 = 128.0;
-/// Classic's front fall speed (px/s): the wind's px/s are relative to it,
-/// so Realistic snow slants like Classic's.
-const CLASSIC_FRONT_FALL: f64 = classic::FALL_FRONT;
+/// The wind's px/s are what a flake falling this fast (px/s, GNOME's front
+/// layer) drifts; every flake slants as much as that one.
+const WIND_REF_FALL: f64 = 85.0;
 /// Spawn history: the amount (flakes per million px) of the snow that
 /// entered the repeating area's top in each of the last HISTORY slots of
 /// SLOT seconds. A flake's age is how long it has fallen since it entered
@@ -110,10 +110,19 @@ const CLASSIC_FRONT_FALL: f64 = classic::FALL_FRONT;
 /// falling stays until it leaves at the bottom (Nicolas, 2026-12-08).
 pub const HISTORY: usize = 2048;
 pub const SLOT: f64 = 0.1;
-/// Classic draws this share of Realistic's flakes: about the ones
-/// Realistic shows above 3 % opacity (2157 of 10814 per Mpx at 25 %,
-/// 2026-12-08), so both styles look as snowy (Nicolas, 2026-12-08).
-pub const CLASSIC_SHARE: f64 = 0.2;
+/// Classic draws this share of Realistic's flakes. 0.2 was about the ones
+/// Realistic shows above 3 % opacity; Nicolas found that too dense and
+/// asked for its 15 % as the new 25 % (2026-12-08): 0.2 × 6775 / 10814.
+pub const CLASSIC_SHARE: f64 = 0.125;
+/// Classic's nearest flakes are at the focus distance, its farthest at the
+/// population's farthest depth (Nicolas, 2026-12-08: fall speeds closer to
+/// Realistic's); depths are even in 1/depth, as the bins.
+fn classic_depth(t: f64) -> f64 {
+    1.0 / lerp(1.0 / population().z_far, 1.0 / FOCUS, t)
+}
+/// Classic dots smear over this share of EXPOSURE as they move, so fast
+/// ones do not jump from frame to frame. 0 = sharp dots.
+pub const CLASSIC_STREAK: f64 = 1.0;
 /// The density whose flake budget sets the smallest flake drawn (S_MIN):
 /// the look Nicolas matches against SnowPane (2026-12-08).
 const REFERENCE_DENSITY: f64 = 0.25;
@@ -523,21 +532,16 @@ impl Particles {
     }
 
     fn velocity(&self, b: usize, wind: f64) -> (f64, f64) {
-        if self.style != Some(Style::Realistic) {
-            use classic::*;
-            let t = bin_t(b);
-            let fall = lerp(FALL_BACK, FALL_FRONT, t)
-                * self.fall_speed
-                * lerp(0.95, 1.05, bin_hash(b, 101));
-            return (wind * lerp(WIND_BACK, WIND_FRONT, t), fall);
-        }
-        let z = bin_depth(b);
+        let z = match self.style {
+            Some(Style::Realistic) => bin_depth(b),
+            _ => classic_depth(bin_t(b)),
+        };
         let fall = FALL * self.fall_speed * lerp(0.85, 1.15, bin_hash(b, 101));
-        let wind_m = wind / CLASSIC_FRONT_FALL * FALL * lerp(0.85, 1.15, bin_hash(b, 202));
+        let wind_m = wind / WIND_REF_FALL * FALL * lerp(0.85, 1.15, bin_hash(b, 202));
         (FOCAL * wind_m / z, FOCAL * fall / z)
     }
 
-    /// Advances by `dt` seconds; `wind` in px/s as Classic's nearest flakes feel it.
+    /// Advances by `dt` seconds; `wind` in px/s as a flake falling WIND_REF_FALL px/s feels it.
     pub fn step(&mut self, dt: f64, wind: f64) {
         if dt.is_nan() || dt <= 0.0 {
             return;
@@ -587,15 +591,15 @@ impl Particles {
             let t = bin_t(b);
             if classic {
                 use classic::*;
-                // The depth at which Realistic's flakes fall this fast on
-                // screen: the eddies take as long to pass as they would there.
-                let fall = lerp(FALL_BACK, FALL_FRONT, t);
-                u.vel[b][2] = (FOCAL * FALL / fall) as f32;
+                let z = classic_depth(t);
+                u.vel[b][2] = z as f32;
+                // Realistic's eddy sway at that depth, by the Sway share.
+                let wander = (WANDER * FOCAL / z).min(WANDER_PX);
                 u.look[b] = [
                     (lerp(SIZE_BACK, SIZE_FRONT, t) * self.size) as f32,
                     lerp(ALPHA_BACK, ALPHA_FRONT, t) as f32,
-                    (self.sway * WANDER_PX * fall / FALL_FRONT) as f32,
-                    0.0,
+                    (self.sway * wander) as f32,
+                    (CLASSIC_STREAK * EXPOSURE) as f32,
                 ];
             } else {
                 u.vel[b][2] = bin_depth(b) as f32;
@@ -745,13 +749,13 @@ mod tests {
     #[test]
     fn wind_slants_like_classic() {
         let p = on(0.5);
-        let (vx, vy) = p.velocity(10, CLASSIC_FRONT_FALL);
+        let (vx, vy) = p.velocity(10, WIND_REF_FALL);
         let ratio = vx / vy;
         assert!(ratio > 0.7 && ratio < 1.4, "{ratio}");
     }
 
     #[test]
-    fn classic_keeps_its_old_count_and_look() {
+    fn classic_count_look_and_speeds() {
         let mut p = Particles::new(1);
         p.set_area(0.0, 0.0, 1920.0, 1080.0);
         p.set_params(SnowParams::default());
@@ -766,11 +770,15 @@ mod tests {
         let (back, front) = (u.look[0], u.look[BINS - 1]);
         assert!(back[0] > 2.0 && back[0] < 2.1 && front[0] > 6.9 && front[0] < 7.0);
         assert!(back[1] < front[1] && back[2] < front[2]);
-        assert!((f64::from(front[2]) - 0.25 * WANDER_PX).abs() < 1.0);
-        // Fall speeds 28 .. 85 px/s, front first.
+        let focus_wander = (WANDER * FOCAL / FOCUS).min(WANDER_PX);
+        assert!((f64::from(front[2]) - 0.25 * focus_wander).abs() < 0.5);
         let (_, vb) = p.velocity(0, 0.0);
         let (wx, vf) = p.velocity(BINS - 1, 100.0);
-        assert!(vb < 30.0 && vf > 80.0 && wx > 95.0, "{vb} {vf} {wx}");
+        // Realistic's speeds from the farthest flakes to the focus.
+        assert!(vb > 40.0 && vb < 70.0, "{vb}");
+        assert!(vf > 430.0 && vf < 680.0, "{vf}");
+        let slant = wx / vf / (100.0 / WIND_REF_FALL);
+        assert!(slant > 0.7 && slant < 1.4, "{slant}");
         // Size scales the flakes, not their count.
         p.set_params(SnowParams {
             size: 2.0,
