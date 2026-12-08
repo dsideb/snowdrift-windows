@@ -129,7 +129,6 @@ const ID_PILE: i32 = 203;
 const ID_WINDOW_PILE: i32 = 204;
 const ID_CRUMBLE: i32 = 205;
 const ID_SANTA: i32 = 206;
-const ID_SANTA_FRONT: i32 = 207;
 const ID_ANIMATIONS: i32 = 208;
 const ID_STATS: i32 = 209;
 // Drop-down lists.
@@ -542,7 +541,16 @@ const SANTA_ROWS: &[Row] = &[
             s.santa.params.size_min = s.santa.params.size_min.min(s.santa.params.size_max);
         },
     }),
-    Row::Toggle(ID_SANTA_FRONT, "The nearest snow falls in front of Santa"),
+    Row::Slider(Slider {
+        id: 145,
+        label: "Snow in front of Santa",
+        unit: "%",
+        min: 0,
+        max: 100,
+        step: 1.0,
+        get: |s| pct(s.santa.front_snow),
+        set: |s, v| s.santa.front_snow = f64::from(v) / 100.0,
+    }),
     Row::Combo(ID_SANTA_MONITORS, "Santa flies over"),
 ];
 
@@ -633,7 +641,6 @@ fn toggle_get(id: i32, s: &Settings) -> bool {
         ID_WINDOW_PILE => s.pile.windows,
         ID_CRUMBLE => s.pile.window_crumble,
         ID_SANTA => s.santa.enabled,
-        ID_SANTA_FRONT => s.santa.front_snow,
         ID_ANIMATIONS => s.pause_without_animations,
         ID_STATS => s.debug_stats,
         _ => false,
@@ -652,7 +659,6 @@ fn toggle_set(id: i32, on: bool) {
         ID_WINDOW_PILE => s.pile.windows = on,
         ID_CRUMBLE => s.pile.window_crumble = on,
         ID_SANTA => s.santa.enabled = on,
-        ID_SANTA_FRONT => s.santa.front_snow = on,
         ID_ANIMATIONS => s.pause_without_animations = on,
         ID_STATS => s.debug_stats = on,
         _ => {}
@@ -820,7 +826,7 @@ fn enabled(id: i32, s: &Settings) -> bool {
         105 => s.placement == Placement::AboveWindows,
         106 => s.snow.style == Style::Classic,
         142 => s.santa.enabled && wind,
-        140..=144 | ID_SANTA_FRONT | ID_SANTA_MONITORS => s.santa.enabled,
+        140..=145 | ID_SANTA_MONITORS => s.santa.enabled,
         _ => true,
     }
 }

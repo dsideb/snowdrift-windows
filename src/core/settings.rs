@@ -136,9 +136,10 @@ pub enum SantaMonitors {
 pub struct SantaSettings {
     pub enabled: bool,
     pub params: SantaParams,
-    /// The front snow layer falls in front of him; false: all the snow behind
-    /// the windows is behind him too.
-    pub front_snow: bool,
+    /// Share of the falling snow's depth, nearest first, that flies in front
+    /// of him (0..1): 0 = he is in front of all of it, 1 = behind all of it.
+    /// Snow drawn in front of windows is always in front of him too.
+    pub front_snow: f64,
     pub monitors: SantaMonitors,
 }
 
@@ -152,7 +153,7 @@ impl Default for SantaSettings {
                 size_max: 1.1,
                 ..SantaParams::default()
             },
-            front_snow: true,
+            front_snow: crate::core::layers::SANTA_FRONT as f64,
             monitors: SantaMonitors::All,
         }
     }
@@ -436,6 +437,7 @@ impl Settings {
         }
         self.styles[style_index(self.snow.style)] = self.style_settings();
         self.santa.params = sanitize_santa(self.santa.params);
+        self.santa.front_snow = clamp(self.santa.front_snow, (0.0, 1.0), d.santa.front_snow);
         self.frame_divisor = self.frame_divisor.clamp(1, MAX_DIVISOR);
         self
     }
@@ -527,7 +529,7 @@ impl Settings {
              santa-wind = {}\n\
              santa-size-min = {}\n\
              santa-size-max = {}\n\
-             santa-front-snow = {}\n\
+             santa-snow-in-front = {}\n\
              santa-monitors = {santa_monitors}\n\
              frame-divisor = {}\n\
              pause-on-battery = {}\n\
@@ -578,6 +580,8 @@ impl Settings {
         let mut legacy_fall = None;
         let mut legacy_placement = None;
         let mut legacy_coverage = None;
+        let mut legacy_santa_front = None;
+        let mut santa_front_known = false;
         let mut own = [[false; 6]; 2];
         for line in text.lines() {
             let line = line.trim();
@@ -630,7 +634,15 @@ impl Settings {
                 "santa-wind" => set(&mut o.santa.params.wind, num(value)),
                 "santa-size-min" => set(&mut o.santa.params.size_min, num(value)),
                 "santa-size-max" => set(&mut o.santa.params.size_max, num(value)),
-                "santa-front-snow" => set(&mut o.santa.front_snow, flag(value)),
+                "santa-snow-in-front" => {
+                    set(&mut o.santa.front_snow, num(value));
+                    santa_front_known = true;
+                }
+                // Before 0.12.3: on/off, on = GNOME's front layer of four.
+                "santa-front-snow" => {
+                    legacy_santa_front = flag(value)
+                        .map(|on| if on { crate::core::layers::SANTA_FRONT as f64 } else { 0.0 })
+                }
                 "santa-monitors" => match value {
                     "all" => o.santa.monitors = SantaMonitors::All,
                     "primary" => o.santa.monitors = SantaMonitors::Primary,
@@ -701,6 +713,9 @@ impl Settings {
         if !own[i][5] {
             set(&mut v.density, legacy_density);
         }
+        if !santa_front_known {
+            set(&mut o.santa.front_snow, legacy_santa_front);
+        }
         o.load_style(o.styles[i]);
         o.sanitized()
     }
@@ -761,7 +776,7 @@ mod tests {
         s.santa.params.wind = 1.5;
         s.santa.params.size_min = 0.5;
         s.santa.params.size_max = 2.5;
-        s.santa.front_snow = false;
+        s.santa.front_snow = 0.6;
         s.santa.monitors = SantaMonitors::Primary;
         s.pile.streams.opacity = 0.5;
         s.pile.streams.height_max = 30.0;
@@ -775,6 +790,16 @@ mod tests {
         s.styles[1].placement = Placement::AboveWindows;
         let s = s.sanitized();
         assert_eq!(Settings::from_text(&s.to_text()), s);
+    }
+
+    #[test]
+    fn santa_front_snow_from_the_old_switch() {
+        let off = Settings::from_text("santa-front-snow = false\n");
+        assert_eq!(off.santa.front_snow, 0.0);
+        let on = Settings::from_text("santa-front-snow = true\n");
+        assert_eq!(on.santa.front_snow, f64::from(crate::core::layers::SANTA_FRONT));
+        let new = Settings::from_text("santa-front-snow = false\nsanta-snow-in-front = 1\n");
+        assert_eq!(new.santa.front_snow, 1.0);
     }
 
     #[test]
