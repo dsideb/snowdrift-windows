@@ -146,7 +146,12 @@ impl Default for SantaSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            params: SantaParams::default(),
+            // Nicolas's Windows defaults (2026-12-08); GNOME's are 100-150 %.
+            params: SantaParams {
+                size_min: 0.6,
+                size_max: 1.1,
+                ..SantaParams::default()
+            },
             front_snow: true,
             monitors: SantaMonitors::All,
         }
@@ -200,7 +205,7 @@ impl Default for PileSettings {
             // Deeper than GNOME's 48 px: the pile rests on the screen bottom,
             // and a Windows 10 taskbar covers its first 40 px.
             params: PileParams {
-                max_depth: 94.0,
+                max_depth: 86.0,
                 melt_rate: 2.0,
                 growth: 4.0,
                 erosion: 2.0,
@@ -211,8 +216,15 @@ impl Default for PileSettings {
             window_max_depth: 26.0,
             window_erosion: 2.0,
             window_crumble: true,
-            streams: STREAMS,
-            haze: HAZE,
+            // Nicolas's Windows defaults (2026-12-08).
+            streams: DriftLayer {
+                opacity: 0.8,
+                ..STREAMS
+            },
+            haze: DriftLayer {
+                opacity: 0.1,
+                ..HAZE
+            },
         }
     }
 }
@@ -233,22 +245,21 @@ pub struct StyleSettings {
 }
 
 impl StyleSettings {
-    /// A style's defaults. Both start from the values before 0.12.0;
-    /// Nicolas will tune them per style.
+    /// A style's defaults (Nicolas, 2026-12-08).
     pub fn defaults(style: Style) -> Self {
         match style {
             Style::Classic => Self {
-                density: 0.5,
+                density: 0.26,
                 size: 1.0,
-                fall_speed: 1.0,
+                fall_speed: 0.95,
                 sway: 1.0,
                 placement: Placement::Desktop,
                 coverage: 0.25,
             },
             Style::Realistic => Self {
-                density: 0.5,
-                size: 1.0,
-                fall_speed: 1.0,
+                density: 0.25,
+                size: 0.9,
+                fall_speed: 0.8,
                 sway: 1.0,
                 placement: Placement::Desktop,
                 coverage: 0.25,
@@ -275,14 +286,17 @@ fn style_key(style: Style) -> &'static str {
 }
 
 impl Default for Settings {
-    /// GNOME's defaults, except where Nicolas set Windows ones (2026-12-05):
-    /// stronger wind, more gusts, and the pile depths.
+    /// GNOME's defaults, except where Nicolas set Windows ones (2026-12-05,
+    /// 2026-12-08): wind, gusts, pile depths, spindrift opacity, Santa's
+    /// size and each snow style's defaults.
     fn default() -> Self {
         let mut s = Self {
             snow: SnowParams::default(),
             wind: WindParams {
-                strength: 80.0,
+                strength: 60.0,
                 gusts_per_minute: 3.0,
+                gust_seconds: 4.0,
+                randomness: 1.0,
                 ..WindParams::default()
             },
             pile: PileSettings::default(),
@@ -797,9 +811,17 @@ mod tests {
     #[test]
     fn windows_defaults() {
         let d = Settings::default();
-        assert_eq!(d.wind.strength, 80.0);
+        assert_eq!(d.wind.strength, 60.0);
         assert_eq!(d.wind.gusts_per_minute, 3.0);
-        assert_eq!(d.pile.params.max_depth, 94.0);
+        assert_eq!(d.pile.params.max_depth, 86.0);
+        assert_eq!((d.pile.streams.opacity, d.pile.haze.opacity), (0.8, 0.1));
+        assert_eq!(
+            (d.santa.params.size_min, d.santa.params.size_max),
+            (0.6, 1.1)
+        );
+        assert_eq!((d.snow.density, d.snow.fall_speed), (0.26, 0.95));
+        let r = StyleSettings::defaults(Style::Realistic);
+        assert_eq!((r.density, r.size, r.fall_speed), (0.25, 0.9, 0.8));
         assert_eq!(d.pile.min_depth, 14.0);
         assert_eq!(d.pile.params.melt_rate, 2.0);
         assert_eq!(d.pile.params.erosion, 2.0);
@@ -871,7 +893,7 @@ mod tests {
             s.style_settings(),
             StyleSettings::defaults(Style::Realistic)
         );
-        assert_eq!(s.snow.density, 0.5, "each style has its own amount");
+        assert_eq!(s.snow.density, 0.25, "each style has its own amount");
         s.snow.fall_speed = 1.5;
         let s = Settings::from_text(&s.sanitized().to_text());
         assert_eq!(s.snow.fall_speed, 1.5);
