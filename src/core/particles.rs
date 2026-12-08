@@ -1,6 +1,12 @@
-//! The Realistic snow style: flakes in 3D seen through a camera lens, drawn
-//! as soft splats (one small quad per flake, src/shaders/snow.hlsl
-//! `vs_particle` / `ps_particle`).
+//! The falling snow, both styles, drawn as one small quad per flake
+//! (src/shaders/snow.hlsl `vs_particle` / `ps_particle`).
+//!
+//! Classic: solid round dots over a continuous depth, smaller, fainter and
+//! slower farther back (GNOME's layer values, snowfield::classic), each
+//! wandering sideways in the air's eddies as Realistic's flakes do, by a
+//! share of it (the Sway setting).
+//!
+//! Realistic: flakes in 3D seen through a camera lens, drawn as soft splats.
 //!
 //! There is still no per-flake data: the vertex shader derives each flake
 //! from its instance number (hashes give its size, depth, place and sway),
@@ -83,6 +89,8 @@ pub const NEAR_KEEP: f64 = 0.3;
 pub const NEAR_FULL: f64 = 2.5;
 /// Depth bins: flakes are spread over this many depths (even in 1/depth).
 pub const BINS: usize = 64;
+use super::snowfield::{SnowParams, Style, classic, sanitize};
+
 /// Size quantiles the shader picks a flake's diameter from.
 pub const SIZE_STEPS: usize = 16;
 const SIZE_VECS: usize = (SIZE_STEPS + 1).div_ceil(4);
@@ -91,9 +99,9 @@ pub const MAX_FLAKES: f64 = 262144.0;
 /// The repeating area reaches this far (logical px) past every side of the
 /// desktop, so a flake's streak or blur leaves the screen before it wraps.
 pub const MARGIN: f64 = 128.0;
-/// Classic's front layer fall speed (px/s, snowfield FALL_FRONT): the wind's
-/// px/s are relative to it, so Realistic snow slants like Classic's.
-const CLASSIC_FRONT_FALL: f64 = 85.0;
+/// Classic's front fall speed (px/s): the wind's px/s are relative to it,
+/// so Realistic snow slants like Classic's.
+const CLASSIC_FRONT_FALL: f64 = classic::FALL_FRONT;
 /// A front that is not in use: below everything.
 const MARK_OFF: f64 = 1.0e9;
 /// The density whose flake budget sets the smallest flake drawn (S_MIN):
@@ -303,15 +311,20 @@ pub struct ParticleUniforms {
     /// Per depth bin: x and y offset (logical px, wrapped to the area's size),
     /// desktop y of the older and newer front of snow falling in.
     pub bin: [[f32; 4]; BINS],
-    /// Per depth bin: velocity px/s (x, y down), depth m, depth slot (0 far .. 1 near).
+    /// Per depth bin: velocity px/s (x, y down), depth m (Classic: the depth
+    /// whose fall it matches, which sets the eddies' size), depth 0 far .. 1 near.
     pub vel: [[f32; 4]; BINS],
+    /// Classic, per depth bin: flake diameter (logical px), opacity, eddy
+    /// sway (logical px), unused.
+    pub look: [[f32; 4]; BINS],
     /// Repeating area: left, top, width, height (logical px).
     pub area: [f32; 4],
-    /// Flakes drawn: now, below front a, below front b; layers (1..4).
+    /// Flakes drawn: now, below front a, below front b; unused.
     pub count: [f32; 4],
     /// Size quantiles, m, 4 per float4.
     pub size: [[f32; 4]; SIZE_VECS],
-    /// Smallest flake drawn (px), farthest depth (m), unused x2.
+    /// Smallest flake drawn (px), farthest depth (m), Classic (1) or
+    /// Realistic (0), size multiplier.
     pub cam: [f32; 4],
 }
 
@@ -320,10 +333,11 @@ impl Default for ParticleUniforms {
         Self {
             bin: [[0.0; 4]; BINS],
             vel: [[0.0; 4]; BINS],
+            look: [[0.0; 4]; BINS],
             area: [0.0, 0.0, 1.0, 1.0],
-            count: [0.0, 0.0, 0.0, 1.0],
+            count: [0.0; 4],
             size: [[0.0; 4]; SIZE_VECS],
-            cam: [1.0, 10.0, 0.0, 0.0],
+            cam: [1.0, 10.0, 0.0, 1.0],
         }
     }
 }
@@ -347,13 +361,29 @@ fn bin_hash(b: usize, salt: u32) -> f64 {
     f64::from(x) / f64::from(u32::MAX)
 }
 
-/// Per-frame state of the Realistic snow.
+/// Classic's depth (0 far .. 1 near) of bin `b`: bins split it evenly.
+fn bin_t(b: usize) -> f64 {
+    (b as f64 + 0.5) / BINS as f64
+}
+
+/// Flakes per million px of screen for a style and amount (0..1).
+pub fn style_per_mpx(style: Style, density: f64) -> f64 {
+    match style {
+        _ if density <= 0.0 => 0.0,
+        Style::Classic => classic::PER_MPX_PER_RATE * snowfall_rate(density),
+        Style::Realistic => flakes_per_mpx(density),
+    }
+}
+
+/// Per-frame state of the falling snow.
 pub struct Particles {
-    on: bool,
+    /// None until the first set_params.
+    style: Option<Style>,
     /// Flakes per million px of screen now.
     n: f64,
     fall_speed: f64,
-    layers: usize,
+    size: f64,
+    sway: f64,
     off_x: [f64; BINS],
     off_y: [f64; BINS],
     /// Fronts of snow falling in, per bin (desktop y, logical px), and the
@@ -376,10 +406,11 @@ impl Particles {
     pub fn new(seed: u32) -> Self {
         let pop = population();
         let mut p = Self {
-            on: false,
+            style: None,
             n: 0.0,
             fall_speed: 1.0,
-            layers: 4,
+            size: 1.0,
+            sway: 0.0,
             off_x: [0.0; BINS],
             off_y: [0.0; BINS],
             mark_a: [MARK_OFF; BINS],
@@ -404,21 +435,21 @@ impl Particles {
         p
     }
 
-    /// Realistic on or off, its density (0..1), fall speed multiplier and
-    /// the number of layers the depths are split into (which go in front of
-    /// windows or under Santa: core::layers). A density change falls in from
-    /// the top, like Classic's.
-    pub fn set_params(&mut self, on: bool, density: f64, fall_speed: f64, layers: usize) {
-        let n = if on { flakes_per_mpx(density) } else { 0.0 };
-        if self.on && on && (n - self.n).abs() > 1e-12 {
-            self.push_front(self.count(self.n));
-        } else if !on || !self.on {
+    /// New settings. An amount change falls in from the top; after a style
+    /// change the other snow is simply there.
+    pub fn set_params(&mut self, p: SnowParams) {
+        let p = sanitize(p);
+        let n = style_per_mpx(p.style, p.density);
+        if self.style != Some(p.style) {
             self.clear_fronts();
+        } else if (n - self.n).abs() > 1e-12 {
+            self.push_front(self.count(self.n));
         }
-        self.on = on;
+        self.style = Some(p.style);
         self.n = n;
-        self.fall_speed = fall_speed.clamp(0.1, 5.0);
-        self.layers = layers.clamp(1, 4);
+        self.fall_speed = p.fall_speed;
+        self.size = p.size;
+        self.sway = p.sway;
         self.fill();
     }
 
@@ -464,12 +495,12 @@ impl Particles {
     pub fn fall_in(&mut self) {
         self.clear_fronts();
         self.push_front(0.0);
-        self.startup_front = self.on.then_some(self.span.0);
+        self.startup_front = (self.n > 0.0).then_some(self.span.0);
         self.fill();
     }
 
-    /// See SnowField::snow_reached: here the front of the flakes in focus,
-    /// the snow one notices most.
+    /// See SnowField::snow_reached: here the front of the snow one notices
+    /// most (Realistic: the flakes in focus; Classic: the nearest).
     pub fn snow_reached(&self, y: f64) -> bool {
         self.startup_front.is_none_or(|f| f >= y)
     }
@@ -504,6 +535,14 @@ impl Particles {
     }
 
     fn velocity(&self, b: usize, wind: f64) -> (f64, f64) {
+        if self.style != Some(Style::Realistic) {
+            use classic::*;
+            let t = bin_t(b);
+            let fall = lerp(FALL_BACK, FALL_FRONT, t)
+                * self.fall_speed
+                * lerp(0.95, 1.05, bin_hash(b, 101));
+            return (wind * lerp(WIND_BACK, WIND_FRONT, t), fall);
+        }
         let z = bin_depth(b);
         let fall = FALL * self.fall_speed * lerp(0.85, 1.15, bin_hash(b, 101));
         let wind_m = wind / CLASSIC_FRONT_FALL * FALL * lerp(0.85, 1.15, bin_hash(b, 202));
@@ -516,7 +555,10 @@ impl Particles {
             return;
         }
         let end = self.span.1 + crate::core::snowfield::FALL_BAND + MARGIN;
-        let focus_bin = focus_bin();
+        let lead = match self.style {
+            Some(Style::Realistic) => focus_bin(),
+            _ => BINS - 1,
+        };
         for b in 0..BINS {
             let (vx, vy) = self.velocity(b, wind);
             self.off_x[b] = wrap(self.off_x[b] + vx * dt, self.area[2]);
@@ -538,7 +580,7 @@ impl Particles {
             self.mark_b = [MARK_OFF; BINS];
         }
         if let Some(f) = self.startup_front {
-            let f = f + self.velocity(focus_bin, wind).1 * dt;
+            let f = f + self.velocity(lead, wind).1 * dt;
             self.startup_front = (f <= end).then_some(f);
         }
         self.fill();
@@ -549,7 +591,8 @@ impl Particles {
     }
 
     fn fill(&mut self) {
-        let now = if self.on { self.count(self.n) } else { 0.0 };
+        let now = self.count(self.n);
+        let classic = self.style != Some(Style::Realistic);
         let u = &mut self.uniforms;
         for b in 0..BINS {
             u.bin[b] = [
@@ -558,9 +601,26 @@ impl Particles {
                 self.mark_a[b] as f32,
                 self.mark_b[b] as f32,
             ];
-            u.vel[b][2] = bin_depth(b) as f32;
-            u.vel[b][3] = ((b as f64 + 0.5) / BINS as f64) as f32;
+            let t = bin_t(b);
+            if classic {
+                use classic::*;
+                // The depth at which Realistic's flakes fall this fast on
+                // screen: the eddies take as long to pass as they would there.
+                let fall = lerp(FALL_BACK, FALL_FRONT, t);
+                u.vel[b][2] = (FOCAL * FALL / fall) as f32;
+                u.look[b] = [
+                    (lerp(SIZE_BACK, SIZE_FRONT, t) * self.size) as f32,
+                    lerp(ALPHA_BACK, ALPHA_FRONT, t) as f32,
+                    (self.sway * WANDER_PX * fall / FALL_FRONT) as f32,
+                    0.0,
+                ];
+            } else {
+                u.vel[b][2] = bin_depth(b) as f32;
+            }
+            u.vel[b][3] = t as f32;
         }
+        u.cam[2] = if classic { 1.0 } else { 0.0 };
+        u.cam[3] = self.size as f32;
         u.area = self.area.map(|v| v as f32);
         let a_on = self.mark_a.iter().any(|&m| m < MARK_OFF);
         let b_on = self.mark_b.iter().any(|&m| m < MARK_OFF);
@@ -568,7 +628,7 @@ impl Particles {
             now as f32,
             if a_on { self.count_a as f32 } else { 0.0 },
             if b_on { self.count_b as f32 } else { 0.0 },
-            self.layers as f32,
+            0.0,
         ];
     }
 }
@@ -593,10 +653,18 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 mod tests {
     use super::*;
 
+    fn realistic(density: f64) -> SnowParams {
+        SnowParams {
+            density,
+            style: Style::Realistic,
+            ..Default::default()
+        }
+    }
+
     fn on(density: f64) -> Particles {
         let mut p = Particles::new(1);
         p.set_area(0.0, 0.0, 3840.0, 1200.0);
-        p.set_params(true, density, 1.0, 4);
+        p.set_params(realistic(density));
         p
     }
 
@@ -632,8 +700,10 @@ mod tests {
         assert!(f64::from(full) <= MAX_FLAKES);
         assert_eq!(on(0.0).instances(), 0);
         let mut p = on(0.5);
-        p.set_params(false, 0.5, 1.0, 4);
-        assert_eq!(p.instances(), 0);
+        // None from the top down: the old flakes stay below the front.
+        p.set_params(realistic(0.0));
+        assert_eq!(p.uniforms().count[0], 0.0);
+        assert!(p.falling_in());
     }
 
     #[test]
@@ -655,7 +725,7 @@ mod tests {
     fn density_change_keeps_old_count_below_the_front() {
         let mut p = on(0.5);
         let before = p.uniforms().count[0];
-        p.set_params(true, 0.8, 1.0, 4);
+        p.set_params(realistic(0.8));
         let u = p.uniforms();
         assert_eq!(u.count[1], before);
         assert!(u.count[0] > before);
@@ -673,5 +743,35 @@ mod tests {
         let (vx, vy) = p.velocity(10, CLASSIC_FRONT_FALL);
         let ratio = vx / vy;
         assert!(ratio > 0.7 && ratio < 1.4, "{ratio}");
+    }
+
+    #[test]
+    fn classic_keeps_its_old_count_and_look() {
+        let mut p = Particles::new(1);
+        p.set_area(0.0, 0.0, 1920.0, 1080.0);
+        p.set_params(SnowParams::default());
+        // 50 %: what 4 layers of density 0.5 at 48 px spacing drew (1800 on
+        // 1080p), over the area with its margins.
+        let n = f64::from(p.instances());
+        let want = 4.0 * 0.5 / (48.0 * 48.0) * (1920.0 + 2.0 * MARGIN) * (1080.0 + 2.0 * MARGIN);
+        assert!((n - want).abs() <= 1.0, "{n} {want}");
+        let u = p.uniforms();
+        assert_eq!(u.cam[2], 1.0);
+        let (back, front) = (u.look[0], u.look[BINS - 1]);
+        assert!(back[0] > 2.0 && back[0] < 2.1 && front[0] > 6.9 && front[0] < 7.0);
+        assert!(back[1] < front[1] && back[2] < front[2]);
+        assert!((f64::from(front[2]) - 0.25 * WANDER_PX).abs() < 1.0);
+        // Fall speeds 28 .. 85 px/s, front first.
+        let (_, vb) = p.velocity(0, 0.0);
+        let (wx, vf) = p.velocity(BINS - 1, 100.0);
+        assert!(vb < 30.0 && vf > 80.0 && wx > 95.0, "{vb} {vf} {wx}");
+        // Size scales the flakes, not their count.
+        p.set_params(SnowParams {
+            size: 2.0,
+            ..Default::default()
+        });
+        assert_eq!(f64::from(p.instances()), n);
+        assert!(p.uniforms().look[BINS - 1][0] > 13.8);
+        assert!(!p.falling_in());
     }
 }

@@ -396,12 +396,6 @@ impl Santa {
     }
 }
 
-/// Which snow layer slots go over Santa: the front (nearest) one, slot
-/// `layers - 1`, as in snowdrift-gnome's santaLayerMasks().
-pub fn front_slot(layers: usize) -> usize {
-    layers.clamp(1, 4) - 1
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,12 +534,5 @@ mod tests {
         assert_eq!(flight_pose(&f, &SANTA_SHEET, 0.05, 0.0).unwrap().frame, 0);
         assert_eq!(flight_pose(&f, &SANTA_SHEET, 0.15, 0.0).unwrap().frame, 1);
         assert_eq!(flight_pose(&f, &SANTA_SHEET, 0.85, 0.0).unwrap().frame, 0);
-    }
-
-    #[test]
-    fn front_slot_is_the_nearest_layer() {
-        assert_eq!(front_slot(4), 3);
-        assert_eq!(front_slot(1), 0);
-        assert_eq!(front_slot(0), 0);
     }
 }

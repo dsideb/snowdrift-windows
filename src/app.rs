@@ -13,12 +13,13 @@ use snowdrift::core::drag::Drag;
 use snowdrift::core::falls::{Fall, FallStart, MAX_FALLS};
 use snowdrift::core::frame_stats::{FrameStats, format_summary};
 use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
-use snowdrift::core::layers::{LayerMasks, layer_masks};
+use snowdrift::core::layers::{LayerMasks, Split, layer_masks};
 use snowdrift::core::ledges::{Ledges, WindowInfo};
+use snowdrift::core::particles::style_per_mpx;
 use snowdrift::core::rng::Rng;
 use snowdrift::core::santa::{Area, Pose, SANTA_SHEET, Santa};
 use snowdrift::core::settings::{SantaMonitors, Settings};
-use snowdrift::core::snowfield::{SnowField, Style, expected_flakes};
+use snowdrift::core::snowfield::{SnowField, Style};
 use snowdrift::core::spans::Rect;
 use snowdrift::core::spindrift::{MAX_INTENSITY, Spindrift};
 use snowdrift::core::wind::Wind;
@@ -80,7 +81,7 @@ pub struct Options {
 }
 
 impl Options {
-    /// `--stats --divisor N --style classic|realistic --layers N --density X
+    /// `--stats --divisor N --style classic|realistic --sway X --density X
     ///  --wind X --gusts X --pile-growth X --no-pile --settings --write-icon PATH`
     pub fn from_args(saved: Settings) -> Self {
         let mut o = Self {
@@ -124,9 +125,9 @@ impl Options {
                     };
                     o.save = false;
                 }
-                "--layers" => {
+                "--sway" => {
                     if let Some(v) = num() {
-                        s.snow.layers = v as usize;
+                        s.snow.sway = v;
                         o.save = false;
                     }
                 }
@@ -352,11 +353,11 @@ impl App {
                 r.left,
                 r.top,
                 m.scale,
-                expected_flakes(
-                    self.field.layers(),
-                    f64::from(r.right - r.left) / f64::from(m.scale),
-                    f64::from(r.bottom - r.top) / f64::from(m.scale),
-                )
+                style_per_mpx(self.settings.snow.style, self.settings.snow.density)
+                    * f64::from(r.right - r.left)
+                    * f64::from(r.bottom - r.top)
+                    / f64::from(m.scale * m.scale)
+                    / 1.0e6
             ));
             let i = self.overlays.len();
             let width = f64::from(m.logical_size().0);
@@ -1027,9 +1028,6 @@ impl App {
             [r.left as f32 / scale, r.top as f32 / scale],
             scale * o.render_scale,
         );
-        if self.empty {
-            constants.cell = [0.0; 4];
-        }
         // The window's size: the pile's bottom is the window's bottom.
         constants.res = [
             (r.right - r.left) as f32 / scale,
@@ -1053,7 +1051,7 @@ impl App {
         // The overlay: the layers in front of windows and the falls. When the
         // desktop layer paces the frames it draws only while it shows
         // something, and once more to clear.
-        constants.lay_lo = self.masks.overlay;
+        constants.split = self.masks.overlay.uniform();
         let overlay_content = self.masks.any_overlay() || o.falls_shown > 0;
         let mut result = Ok(());
         if !o.layer_paces() || overlay_content || o.overlay_drawn {
@@ -1088,12 +1086,11 @@ impl App {
                     layer.rect.top as f32 / scale,
                 ];
                 pc.res[1] = (layer.rect.bottom - layer.rect.top) as f32 / scale;
-                pc.lay_lo = self.masks.desk_under;
-                pc.lay_hi = self.masks.desk_over;
-                if self.empty {
-                    pc.lay_lo = [0.0; 4];
-                    pc.lay_hi = [0.0; 4];
-                }
+                pc.split = if self.empty {
+                    Split::NONE.uniform()
+                } else {
+                    self.masks.desk.uniform()
+                };
                 if let Some((r, f)) = santa {
                     pc.santa_rect = r;
                     pc.santa_frame = f;
@@ -1349,12 +1346,7 @@ impl App {
 
 /// The layer split for these settings.
 fn masks_for(s: &Settings) -> LayerMasks {
-    layer_masks(
-        s.snow.layers,
-        s.placement,
-        s.layers_over_windows,
-        s.santa.front_snow,
-    )
+    layer_masks(s.placement, s.coverage, s.santa.front_snow)
 }
 
 fn rect(r: RECT) -> Rect {
