@@ -34,7 +34,9 @@ pub const MIN_SIGMA: f64 = 0.8;
 /// Shutter time, s. A flake's streak is the path it covers in this time.
 /// Fitted to the streaks' length and width in Nicolas's SnowPane frames
 /// (2026-12-08; it runs a shutter of half its frame time).
-pub const EXPOSURE: f64 = 1.0 / 80.0;
+/// With FALL 0.7 it is 1/80 s scaled by 1/0.7, so streaks keep the length
+/// and light they had at FALL 1.0.
+pub const EXPOSURE: f64 = 1.0 / 80.0 / 0.7;
 /// Light of a flake (opacity it would have as a sharp disc): SnowPane's
 /// value, which fits its frames again with EXPOSURE, DEPTH_POWER and
 /// RADIANCE as they are now.
@@ -55,8 +57,9 @@ pub const FOG_LOSS: f64 = 0.45;
 pub const MAX_OPACITY: f64 = 0.8;
 /// Fall speed in the air, m/s, at fall-speed 1 (each depth bin varies it by
 /// ±15 %). SnowPane's frames measure 1.1 (median 25 px per frame at 30
-/// fps); Nicolas found that a bit fast (2026-12-08).
-pub const FALL: f64 = 1.0;
+/// fps); Nicolas found that a bit fast (2026-12-08), then asked for 70 % of
+/// 1.0 as the new 100 % (eddy sway in, 2026-12-08).
+pub const FALL: f64 = 0.7;
 /// Sway: amplitude FLUTTER × diameter, about FLUTTER_HZ turns a second
 /// (fewer for big flakes).
 pub const FLUTTER: f64 = 2.6;
@@ -64,11 +67,11 @@ pub const FLUTTER_HZ: f64 = 0.8;
 /// Drift in the air's eddies: every flake also wanders sideways up to
 /// WANDER m as it falls through eddies about WANDER_SCALE m tall (SnowPane
 /// moves its flakes with a turbulence field; Nicolas 2026-12-08: its flakes
-/// swing left and right more). On screen at most WANDER_PX logical px, so
+/// swing left and right more; then 20 % less, same day). On screen at most WANDER_PX logical px, so
 /// a flake never wanders across the repeating area's edge (MARGIN).
-pub const WANDER: f64 = 0.1;
+pub const WANDER: f64 = 0.08;
 pub const WANDER_SCALE: f64 = 2.0;
-pub const WANDER_PX: f64 = 90.0;
+pub const WANDER_PX: f64 = 72.0;
 /// Depth spread: flakes are uniform in z^DEPTH_POWER out to their farthest
 /// depth. 3 is uniform in volume (real snow); less moves some from far away
 /// to the middle distance, so the front flakes are not a layer of their own
