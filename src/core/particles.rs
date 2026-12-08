@@ -51,13 +51,18 @@ pub const FOG_LOSS: f64 = 0.45;
 /// No pixel of a flake is more opaque than this: flakes stay see-through.
 pub const MAX_OPACITY: f64 = 0.8;
 /// Fall speed in the air, m/s, at fall-speed 1 (each depth bin varies it by
-/// ±15 %). Measured on SnowPane's frames: about twice the terminal velocity
-/// its flake data gives (median 25 px per frame at 30 fps).
-pub const FALL: f64 = 1.1;
+/// ±15 %). SnowPane's frames measure 1.1 (median 25 px per frame at 30
+/// fps); Nicolas found that a bit fast (2026-12-08).
+pub const FALL: f64 = 1.0;
 /// Sway: amplitude FLUTTER × diameter, about FLUTTER_HZ turns a second
 /// (fewer for big flakes).
 pub const FLUTTER: f64 = 2.6;
 pub const FLUTTER_HZ: f64 = 0.8;
+/// Near flakes are rarer: only NEAR_KEEP of them at Z_NEAR, all of them from
+/// NEAR_FULL m (Nicolas, 2026-12-08: front flakes too big; matches the count
+/// of wide flakes in SnowPane's frames).
+pub const NEAR_KEEP: f64 = 0.3;
+pub const NEAR_FULL: f64 = 2.5;
 /// Depth bins: flakes are spread over this many depths (even in 1/depth).
 pub const BINS: usize = 64;
 /// Size quantiles the shader picks a flake's diameter from.

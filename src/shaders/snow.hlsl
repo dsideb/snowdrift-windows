@@ -665,6 +665,9 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float4 bin = u_pt_bin[b];
   float4 vel = u_pt_vel[b];
   z = vel.z;
+  // Near flakes are rarer, so big ones in front only pass now and then.
+  float keep = lerp(XS_NEAR_KEEP, 1.0, saturate((z - XS_Z_NEAR) / (XS_NEAR_FULL - XS_Z_NEAR)));
+  if (frac(h3.z * 31.7 + h2.x * 5.3) >= keep) return o;
 
   // Which layer's weight it takes (core::layers): depth slots, near last.
   int slot = min((int)(vel.w * u_pt_count.w), (int)u_pt_count.w - 1);
