@@ -48,16 +48,6 @@ pub enum Style {
     Realistic,
 }
 
-/// Neighbourhood the shader searches per layer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Quality {
-    /// Flakes anywhere in their cell, may overlap neighbours (the shader checks
-    /// the 2x2 cells nearest the pixel, which is exact for this flake size).
-    Smooth,
-    /// Own cell only: about 9x less pixel work, slightly more regular grid.
-    Fast,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SnowParams {
     /// 0..1. 1 = about one flake per (DENSITY_SPACING px)² per layer.
@@ -69,7 +59,6 @@ pub struct SnowParams {
     pub fall_speed: f64,
     /// Number of depth layers, 1..MAX_LAYERS.
     pub layers: usize,
-    pub quality: Quality,
     pub style: Style,
 }
 
@@ -81,7 +70,6 @@ impl Default for SnowParams {
             size_max: 7.0,
             fall_speed: 1.0,
             layers: 4,
-            quality: Quality::Smooth,
             style: Style::Classic,
         }
     }
@@ -127,7 +115,6 @@ pub fn sanitize(p: SnowParams) -> SnowParams {
         size_max,
         fall_speed: finite(p.fall_speed, d.fall_speed).clamp(0.1, 5.0),
         layers: p.layers.clamp(1, MAX_LAYERS),
-        quality: p.quality,
         style: p.style,
     }
 }
@@ -454,7 +441,6 @@ mod tests {
             size_max: 3.0,
             fall_speed: 100.0,
             layers: 9,
-            quality: Quality::Fast,
             style: Style::Realistic,
         });
         assert_eq!(p.density, 0.5);

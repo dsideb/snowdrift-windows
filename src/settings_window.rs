@@ -24,7 +24,7 @@ use snowdrift::core::santa::limits as santa_limits;
 use snowdrift::core::settings::{
     MAX_DIVISOR, Monitors, PileSettings, SantaMonitors, Settings, UiTheme, range,
 };
-use snowdrift::core::snowfield::{MAX_LAYERS, Quality, SnowParams, Style};
+use snowdrift::core::snowfield::{MAX_LAYERS, SnowParams, Style};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
@@ -134,7 +134,6 @@ const ID_ANIMATIONS: i32 = 208;
 const ID_STATS: i32 = 209;
 // Drop-down lists.
 const ID_RATE: i32 = 300;
-const ID_QUALITY: i32 = 301;
 const ID_PLACEMENT: i32 = 302;
 const ID_SANTA_MONITORS: i32 = 303;
 const ID_MONITORS: i32 = 304;
@@ -563,7 +562,6 @@ const SANTA_ROWS: &[Row] = &[
 const BEHAVIOUR_ROWS: &[Row] = &[
     Row::Combo(ID_MONITORS, "Snow on"),
     Row::Combo(ID_RATE, "Frame rate"),
-    Row::Combo(ID_QUALITY, "Flake quality"),
     Row::Toggle(ID_BATTERY, "Pause the snow on battery"),
     Row::Toggle(
         ID_ANIMATIONS,
@@ -581,7 +579,6 @@ static TABS: [Tab; 6] = [
         rows: SNOW_ROWS,
         reset: |s, d| {
             s.snow = SnowParams {
-                quality: s.snow.quality,
                 style: s.snow.style,
                 ..d.snow
             };
@@ -626,7 +623,6 @@ static TABS: [Tab; 6] = [
         reset: |s, d| {
             s.monitors = d.monitors;
             s.frame_divisor = d.frame_divisor;
-            s.snow.quality = d.snow.quality;
             s.pause_on_battery = d.pause_on_battery;
             s.pause_without_animations = d.pause_without_animations;
             s.ui_theme = d.ui_theme;
@@ -750,7 +746,6 @@ fn combo_items(id: i32, s: &Settings) -> Vec<String> {
     match id {
         ID_PLACEMENT => owned(&["Behind windows", "In front of windows"]),
         ID_SANTA_MONITORS => owned(&["All monitors", "The main monitor only"]),
-        ID_QUALITY => owned(&["Smooth", "Fast (less GPU work)"]),
         ID_STYLE => owned(&["Classic", "Realistic"]),
         ID_THEME => owned(&["Same as system", "Light", "Dark"]),
         ID_RATE => {
@@ -778,7 +773,6 @@ fn combo_get(id: i32, s: &Settings) -> usize {
     match id {
         ID_PLACEMENT => usize::from(s.placement == Placement::AboveWindows),
         ID_SANTA_MONITORS => usize::from(s.santa.monitors == SantaMonitors::Primary),
-        ID_QUALITY => usize::from(s.snow.quality == Quality::Fast),
         ID_STYLE => usize::from(s.snow.style == Style::Realistic),
         ID_THEME => match s.ui_theme {
             UiTheme::System => 0,
@@ -808,13 +802,6 @@ fn combo_set(id: i32, i: usize) {
                 SantaMonitors::Primary
             } else {
                 SantaMonitors::All
-            }
-        }
-        ID_QUALITY => {
-            s.snow.quality = if i == 1 {
-                Quality::Fast
-            } else {
-                Quality::Smooth
             }
         }
         ID_STYLE => {
