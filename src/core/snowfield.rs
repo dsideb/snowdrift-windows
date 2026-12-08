@@ -180,6 +180,9 @@ pub struct SnowField {
     prob_b: [f64; MAX_LAYERS],
     /// Top and bottom of the desktop the snow covers, logical px.
     span: (f64, f64),
+    /// Startup: desktop y the front layer's first snow has reached (None:
+    /// not starting up). Snow lies on windows and piles only once it got there.
+    startup_front: Option<f64>,
     uniforms: Uniforms,
 }
 
@@ -196,6 +199,7 @@ impl SnowField {
             prob_a: [0.0; MAX_LAYERS],
             prob_b: [0.0; MAX_LAYERS],
             span: (0.0, 1080.0),
+            startup_front: None,
             uniforms: Uniforms::default(),
         };
         let s = f64::from(seed);
@@ -259,7 +263,14 @@ impl SnowField {
             let delay = STARTUP_DELAYS[n - 1 - i];
             self.mark_a[i] -= self.layers[i].fall * delay;
         }
+        self.startup_front = (n > 0).then_some(self.span.0);
         self.fill();
+    }
+
+    /// False while, at startup, the front layer's first snow has not yet
+    /// fallen to desktop y `y` (logical px): nothing can have landed there.
+    pub fn snow_reached(&self, y: f64) -> bool {
+        self.startup_front.is_none_or(|f| f >= y)
     }
 
     /// A new front at the top for layer `i`; below it the layer keeps
@@ -296,6 +307,10 @@ impl SnowField {
             return;
         }
         let end = self.span.1 + FALL_BAND;
+        if let (Some(f), Some(front)) = (self.startup_front, self.layers.last()) {
+            let f = f + front.fall * dt;
+            self.startup_front = (f <= end).then_some(f);
+        }
         for (i, l) in self.layers.iter().enumerate() {
             self.off_x[i] = wrap(
                 self.off_x[i] + wind * l.wind_share * dt / l.cell,
@@ -433,18 +448,21 @@ mod tests {
         // Front layer at the top now; the back layer 8 s of its fall above it.
         assert_eq!(f.mark_a[3], 0.0);
         assert!((f.mark_a[0] + 8.0 * FALL_BACK).abs() < 1e-9);
+        assert!(f.snow_reached(0.0) && !f.snow_reached(100.0));
         // 3 s in, the second layer from the front reaches the top.
         for _ in 0..180 {
             f.step(1.0 / 60.0, 0.0);
         }
         assert!(f.mark_a[2].abs() < 1e-6, "{}", f.mark_a[2]);
         assert!((f.mark_a[3] - 3.0 * FALL_FRONT).abs() < 1e-6);
+        assert!(f.snow_reached(3.0 * FALL_FRONT - 1.0) && !f.snow_reached(3.0 * FALL_FRONT + 1.0));
         // Normal speeds: the back layer needs 8 s + (1200 + band) / 28 px/s.
         for _ in 0..(60 * 60) {
             f.step(1.0 / 60.0, 0.0);
         }
         assert!(!f.falling_in());
         assert_eq!(f.uniforms().mark_a, [MARK_OFF as f32; 4]);
+        assert!(f.snow_reached(1.0e6));
     }
 
     #[test]

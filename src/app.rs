@@ -575,8 +575,11 @@ impl App {
             }
         }
         for (o, pile) in self.overlays.iter().zip(&mut self.piles) {
+            // At startup a pile grows once the first snow got down to it.
+            let ground = f64::from(o.rect.bottom) / f64::from(o.monitor.scale);
             if let Some(pile) = pile
                 && o.visible
+                && self.field.snow_reached(ground)
             {
                 pile.step(PILE_STEP_SECONDS, self.pile_rate, wind, time);
                 self.pile_steps += 1;
@@ -603,6 +606,7 @@ impl App {
                     wind,
                     time,
                     crate::wintrack::grabbed(),
+                    |y| self.field.snow_reached(y),
                 );
             }
             // Safety net for changes no event announced.
