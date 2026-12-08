@@ -844,6 +844,10 @@ fn particle_defines() -> String {
         ("XS_FLUTTER", format!("{FLUTTER:.5}")),
         ("XS_FLUTTER_HZ", format!("{FLUTTER_HZ:.5}")),
         ("XS_SMALL_BOOST", format!("{SMALL_BOOST:.4}")),
+        ("XS_WANDER", format!("{WANDER:.4}")),
+        ("XS_WANDER_SCALE", format!("{WANDER_SCALE:.4}")),
+        ("XS_WANDER_PX", format!("{WANDER_PX:.1}")),
+        ("XS_DEPTH_POWER", format!("{DEPTH_POWER:.3}")),
         ("XS_SHAPES", format!("{}.0", flake_shapes::COUNT)),
         ("XS_SHAPE_EXTENT", format!("{:.4}", flake_shapes::EXTENT)),
         (

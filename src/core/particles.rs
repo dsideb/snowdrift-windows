@@ -35,9 +35,10 @@ pub const MIN_SIGMA: f64 = 0.8;
 /// Fitted to the streaks' length and width in Nicolas's SnowPane frames
 /// (2026-12-08; it runs a shutter of half its frame time).
 pub const EXPOSURE: f64 = 1.0 / 80.0;
-/// Light of a flake (opacity it would have as a sharp disc). Fitted with
-/// EXPOSURE on the same frames.
-pub const OPACITY: f64 = 1.1;
+/// Light of a flake (opacity it would have as a sharp disc): SnowPane's
+/// value, which fits its frames again with EXPOSURE, DEPTH_POWER and
+/// RADIANCE as they are now.
+pub const OPACITY: f64 = 0.92;
 /// A soft flake fills only this much of its disc, about what its outline
 /// covers (core::flake_shapes); big, sharp, slow flakes show the outline.
 /// Measured on Nicolas's pattern frames (2026-12-08).
@@ -45,7 +46,7 @@ pub const FILL: f64 = 0.3;
 /// Flakes under 1 px look up to this much brighter (irradiation).
 pub const SMALL_BOOST: f64 = 1.25;
 /// Out-of-focus near flakes keep up to this much more light (bright bokeh).
-pub const RADIANCE: f64 = 3.0;
+pub const RADIANCE: f64 = 1.6;
 /// Aerial perspective: far flakes lose up to FOG_LOSS of their light, with
 /// FOG_DIST m the scale.
 pub const FOG_DIST: f64 = 20.0;
@@ -60,6 +61,19 @@ pub const FALL: f64 = 1.0;
 /// (fewer for big flakes).
 pub const FLUTTER: f64 = 2.6;
 pub const FLUTTER_HZ: f64 = 0.8;
+/// Drift in the air's eddies: every flake also wanders sideways up to
+/// WANDER m as it falls through eddies about WANDER_SCALE m tall (SnowPane
+/// moves its flakes with a turbulence field; Nicolas 2026-12-08: its flakes
+/// swing left and right more). On screen at most WANDER_PX logical px, so
+/// a flake never wanders across the repeating area's edge (MARGIN).
+pub const WANDER: f64 = 0.1;
+pub const WANDER_SCALE: f64 = 2.0;
+pub const WANDER_PX: f64 = 90.0;
+/// Depth spread: flakes are uniform in z^DEPTH_POWER out to their farthest
+/// depth. 3 is uniform in volume (real snow); less moves some from far away
+/// to the middle distance, so the front flakes are not a layer of their own
+/// (Nicolas 2026-12-08).
+pub const DEPTH_POWER: f64 = 2.5;
 /// Near flakes are rarer: only NEAR_KEEP of them at Z_NEAR, all of them from
 /// NEAR_FULL m (Nicolas, 2026-12-08: front flakes too big; matches the count
 /// of wide flakes in SnowPane's frames).
@@ -74,7 +88,7 @@ const SIZE_VECS: usize = (SIZE_STEPS + 1).div_ceil(4);
 pub const MAX_FLAKES: f64 = 262144.0;
 /// The repeating area reaches this far (logical px) past every side of the
 /// desktop, so a flake's streak or blur leaves the screen before it wraps.
-pub const MARGIN: f64 = 96.0;
+pub const MARGIN: f64 = 128.0;
 /// Classic's front layer fall speed (px/s, snowfield FALL_FRONT): the wind's
 /// px/s are relative to it, so Realistic snow slants like Classic's.
 const CLASSIC_FRONT_FALL: f64 = 85.0;

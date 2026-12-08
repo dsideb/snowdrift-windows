@@ -664,8 +664,8 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   // u_pt_cam.x px (so small flakes stay near, big ones are seen far).
   float d = xs_pt_size(h1.x);
   float zmax = min(d * XS_FOCAL / u_pt_cam.x, u_pt_cam.y);
-  float zn3 = XS_Z_NEAR * XS_Z_NEAR * XS_Z_NEAR;
-  float z = pow(zn3 + h1.y * (zmax * zmax * zmax - zn3), 1.0 / 3.0);
+  float znp = pow(XS_Z_NEAR, XS_DEPTH_POWER);
+  float z = pow(znp + h1.y * (pow(zmax, XS_DEPTH_POWER) - znp), 1.0 / XS_DEPTH_POWER);
   float t = (1.0 / z - 1.0 / u_pt_cam.y) / (1.0 / XS_Z_NEAR - 1.0 / u_pt_cam.y);
   int b = clamp((int)(t * XS_BINS), 0, XS_BINS - 1);
   float4 bin = u_pt_bin[b];
@@ -696,8 +696,22 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float omega = turns * (XS_TAU / XS_TIME_PERIOD);
   float phase = u_time * omega + h3.y * XS_TAU;
   float amp = XS_FLUTTER * d * XS_FOCAL / z; // px
-  p += amp * float2(sin(phase), -0.25 * sin(2.0 * phase));
-  float2 v = vel.xy + amp * omega * float2(cos(phase), -0.5 * cos(2.0 * phase));
+  // Eddies: a slow sideways wander as it falls through them (two scales,
+  // the pattern also drifting a little with time), a little up and down.
+  float kw = XS_TAU / XS_WANDER_SCALE;   // per m of fall
+  float ym = p.y * z / XS_FOCAL;         // its height in the air, m
+  float vym = vel.y * z / XS_FOCAL;      // its fall, m/s
+  float w1 = XS_TAU / XS_TIME_PERIOD * (5.0 + floor(h2.y * 4.0));
+  float w2 = XS_TAU / XS_TIME_PERIOD * (9.0 + floor(h1.z * 5.0));
+  float a1 = kw * ym + w1 * u_time + h2.y * 41.0;
+  float a2 = 2.9 * kw * ym - w2 * u_time + h1.z * 53.0;
+  float a3 = 0.7 * kw * ym + w1 * u_time + h3.x * 29.0;
+  float wamp = min(XS_WANDER * XS_FOCAL / z, XS_WANDER_PX); // px
+  p += amp * float2(sin(phase), -0.25 * sin(2.0 * phase)) +
+       wamp * float2(0.65 * sin(a1) + 0.35 * sin(a2), 0.2 * sin(a3));
+  float2 v = vel.xy + amp * omega * float2(cos(phase), -0.5 * cos(2.0 * phase)) +
+             wamp * float2(0.65 * cos(a1) * (kw * vym + w1) + 0.35 * cos(a2) * (2.9 * kw * vym - w2),
+                           0.2 * cos(a3) * (0.7 * kw * vym + w1));
 
   float dpx = d * XS_FOCAL / z;
   float coc = XS_APERTURE * XS_FOCAL * abs(1.0 / XS_FOCUS - 1.0 / z);
