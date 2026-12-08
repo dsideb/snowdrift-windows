@@ -2,9 +2,12 @@
 //! (src/shaders/snow.hlsl `vs_particle` / `ps_particle`).
 //!
 //! Classic: solid round dots over a continuous depth, smaller, fainter and
-//! slower farther back (GNOME's layer values, snowfield::classic), each
-//! wandering sideways in the air's eddies as Realistic's flakes do, by a
-//! share of it (the Sway setting).
+//! slower farther back (GNOME's layer values, snowfield::classic), moving
+//! as Snowhush's flakes do (Nicolas, 2026-12-08: its motion, not its look):
+//! each sways from side to side at its own slow pace, its fall speed
+//! pulsing a little, and takes up wind changes with a short lag. Numbers
+//! read from Snowhush's source (core/src/simulation.rs, 2026-12-08); its
+//! flakes carry state, ours are a closed-form function of time.
 //!
 //! Realistic: flakes in 3D seen through a camera lens, drawn as soft splats.
 //!
@@ -102,6 +105,24 @@ pub const MARGIN: f64 = 128.0;
 /// Classic's front fall speed (px/s): the wind's px/s are relative to it,
 /// so Realistic snow slants like Classic's.
 const CLASSIC_FRONT_FALL: f64 = classic::FALL_FRONT;
+/// Classic sway, Snowhush's: sideways speed (cos φ + SWAY_HARMONIC_WEIGHT ·
+/// cos(SWAY_HARMONIC · φ)) × A px/s, with A from SWAY_FAR (random in the
+/// range, farthest flakes) plus SWAY_DEPTH × depth, scaled by the Sway
+/// setting, and φ turning at SWAY_RATE rad/s (random per flake). The fall
+/// speed pulses by ± SWAY_FLUTTER at SWAY_FLUTTER_RATE × φ.
+pub const SWAY_FAR: (f64, f64) = (4.0, 9.0);
+pub const SWAY_DEPTH: f64 = 10.0;
+pub const SWAY_RATE: (f64, f64) = (0.5, 1.4);
+pub const SWAY_HARMONIC: f64 = 2.3;
+pub const SWAY_HARMONIC_WEIGHT: f64 = 0.3;
+pub const SWAY_FLUTTER: f64 = 0.12;
+pub const SWAY_FLUTTER_RATE: f64 = 1.3;
+/// The sway's clock wraps here (s): every rate is a whole number of turns
+/// of SWAY_PERIOD / 10, so φ, 2.3 φ and 1.3 φ all wrap unseen.
+pub const SWAY_PERIOD: f64 = 640.0;
+/// Classic flakes take up a change of the wind over about 1 / WIND_FOLLOW s.
+pub const WIND_FOLLOW: f64 = 1.2;
+
 /// Spawn history: the amount (flakes per million px) of the snow that
 /// entered the repeating area's top in each of the last HISTORY slots of
 /// SLOT seconds of fall at fall speed 100 % (the history runs slower or
@@ -327,8 +348,8 @@ pub struct ParticleUniforms {
     /// Per depth bin: velocity px/s (x, y down), depth m (Classic: the depth
     /// whose fall it matches, which sets the eddies' size), depth 0 far .. 1 near.
     pub vel: [[f32; 4]; BINS],
-    /// Classic, per depth bin: flake diameter (logical px), opacity, eddy
-    /// sway (logical px), unused.
+    /// Classic, per depth bin: flake diameter (logical px), opacity, Sway
+    /// setting, unused.
     pub look: [[f32; 4]; BINS],
     /// Repeating area: left, top, width, height (logical px).
     pub area: [f32; 4],
@@ -342,6 +363,8 @@ pub struct ParticleUniforms {
     pub cam: [f32; 4],
     /// Spawn history ring (see HISTORY), flakes per million px, 4 per float4.
     pub hist: [[f32; 4]; HISTORY / 4],
+    /// Classic sway clock (s, wrapped at SWAY_PERIOD), unused x3.
+    pub motion: [f32; 4],
 }
 
 impl Default for ParticleUniforms {
@@ -355,6 +378,7 @@ impl Default for ParticleUniforms {
             size: [[0.0; 4]; SIZE_VECS],
             cam: [1.0, 10.0, 0.0, 1.0],
             hist: [[0.0; 4]; HISTORY / 4],
+            motion: [0.0; 4],
         }
     }
 }
@@ -403,6 +427,10 @@ pub struct Particles {
     sway: f64,
     off_x: [f64; BINS],
     off_y: [f64; BINS],
+    /// Sideways speed per bin (px/s): Classic's lags the wind.
+    drift: [f64; BINS],
+    /// Classic sway clock, s, wrapped at SWAY_PERIOD.
+    sway_time: f64,
     /// Spawn history ring: amounts per slot, the newest slot, and how long
     /// (s) it has run.
     hist: Box<[f32; HISTORY]>,
@@ -431,6 +459,8 @@ impl Particles {
             sway: 0.0,
             off_x: [0.0; BINS],
             off_y: [0.0; BINS],
+            drift: [0.0; BINS],
+            sway_time: 0.0,
             hist: Box::new([0.0; HISTORY]),
             head: 0,
             slot_age: 0.0,
@@ -552,13 +582,22 @@ impl Particles {
             Some(Style::Realistic) => focus_bin(),
             _ => BINS - 1,
         };
+        let classic = self.style != Some(Style::Realistic);
+        let follow = (WIND_FOLLOW * dt).min(1.0);
         for b in 0..BINS {
-            let (vx, vy) = self.velocity(b, wind);
+            let (target, vy) = self.velocity(b, wind);
+            let vx = if classic {
+                self.drift[b] + (target - self.drift[b]) * follow
+            } else {
+                target
+            };
+            self.drift[b] = vx;
             self.off_x[b] = wrap(self.off_x[b] + vx * dt, self.area[2]);
             self.off_y[b] = wrap(self.off_y[b] + vy * dt, self.area[3]);
             self.uniforms.vel[b][0] = vx as f32;
             self.uniforms.vel[b][1] = vy as f32;
         }
+        self.sway_time = wrap(self.sway_time + dt, SWAY_PERIOD);
         // New slots of the spawn history take the amount now.
         self.slot_age += dt * self.fall_speed;
         let mut new_slots = 0;
@@ -592,14 +631,14 @@ impl Particles {
             let t = bin_t(b);
             if classic {
                 use classic::*;
-                // The depth at which Realistic's flakes fall this fast on
-                // screen: the eddies take as long to pass as they would there.
+                // The depth at which Realistic's flakes fall this fast (unused
+                // by Classic's own sway; kept meaningful).
                 let fall = lerp(FALL_BACK, FALL_FRONT, t);
                 u.vel[b][2] = (FOCAL * FALL / fall) as f32;
                 u.look[b] = [
                     (lerp(SIZE_BACK, SIZE_FRONT, t) * self.size) as f32,
                     lerp(ALPHA_BACK, ALPHA_FRONT, t) as f32,
-                    (self.sway * WANDER_PX * fall / FALL_FRONT) as f32,
+                    self.sway as f32,
                     0.0,
                 ];
             } else {
@@ -618,6 +657,7 @@ impl Particles {
         u.cam[2] = if classic { 1.0 } else { 0.0 };
         u.cam[3] = self.size as f32;
         u.area = self.area.map(|v| v as f32);
+        u.motion = [self.sway_time as f32, 0.0, 0.0, 0.0];
         u.count = [
             self.head as f32,
             self.slot_age as f32,
@@ -775,8 +815,8 @@ mod tests {
         assert_eq!(u.cam[2], 1.0);
         let (back, front) = (u.look[0], u.look[BINS - 1]);
         assert!(back[0] > 2.0 && back[0] < 2.1 && front[0] > 6.9 && front[0] < 7.0);
-        assert!(back[1] < front[1] && back[2] < front[2]);
-        assert!((f64::from(front[2]) - 0.25 * WANDER_PX).abs() < 1.0);
+        assert!(back[1] < front[1]);
+        assert_eq!(front[2], 1.0);
         // Fall speeds 28 .. 85 px/s, front first.
         let (_, vb) = p.velocity(0, 0.0);
         let (wx, vf) = p.velocity(BINS - 1, 100.0);
@@ -805,5 +845,22 @@ mod tests {
         assert_eq!(p.uniforms().count[3], 0.5);
         p.step(0.1, 0.0);
         assert_ne!(p.uniforms().count[0], head);
+    }
+
+    #[test]
+    fn classic_takes_up_the_wind_with_a_lag() {
+        let mut p = Particles::new(1);
+        p.set_area(0.0, 0.0, 1920.0, 1080.0);
+        p.set_params(SnowParams::default());
+        p.step(0.1, 100.0);
+        let early = p.uniforms().vel[BINS - 1][0];
+        assert!(early > 5.0 && early < 20.0, "{early}");
+        for _ in 0..100 {
+            p.step(0.1, 100.0);
+        }
+        let late = p.uniforms().vel[BINS - 1][0];
+        assert!(late > 95.0, "{late}");
+        // The sway clock wraps where every sway rate makes whole turns.
+        assert!((0.0..SWAY_PERIOD as f32).contains(&p.uniforms().motion[0]));
     }
 }

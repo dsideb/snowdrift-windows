@@ -354,7 +354,7 @@ impl Settings {
              density = {}\n\
              snow-size = {}\n\
              fall-speed = {}\n\
-             sway = {}\n\
+             classic-sway = {}\n\
              style = {style}\n\
              snow-placement = {placement}\n\
              coverage = {}\n\
@@ -448,7 +448,7 @@ impl Settings {
                 "density" => set(&mut o.snow.density, num(value)),
                 "snow-size" => set(&mut o.snow.size, num(value)),
                 "fall-speed" => set(&mut o.snow.fall_speed, num(value)),
-                "sway" => set(&mut o.snow.sway, num(value)),
+                "classic-sway" => set(&mut o.snow.sway, num(value)),
                 "style" => match value {
                     "classic" => o.snow.style = Style::Classic,
                     "realistic" => o.snow.style = Style::Realistic,
@@ -650,7 +650,7 @@ mod tests {
     #[test]
     fn values_are_clamped_and_pairs_ordered() {
         let s = Settings::from_text(
-            "density = 9\nsnow-size = 15\nsway = -1\ncoverage = 2\nframe-divisor = 0\nwind-strength = -5\n",
+            "density = 9\nsnow-size = 15\nclassic-sway = -1\ncoverage = 2\nframe-divisor = 0\nwind-strength = -5\n",
         );
         assert_eq!(s.snow.density, 1.0);
         assert_eq!(s.snow.size, 3.0);

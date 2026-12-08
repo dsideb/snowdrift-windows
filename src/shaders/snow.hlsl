@@ -457,8 +457,8 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
 // the CPU gives the drift and fall offsets (wrapped to the repeating area),
 // screen velocity and fall-in fronts.
 //
-// Classic: solid round dots, depth uniform, size, opacity and eddy sway per
-// depth bin from the CPU (u_pt_look).
+// Classic: solid round dots, depth uniform, size and opacity per depth bin
+// from the CPU (u_pt_look), swaying as Snowhush's flakes do (XS_SWAY_*).
 //
 // Realistic: a camera's look: flakes uniform in 3D, image size XS_FOCAL x
 // size / depth, thin-lens blur (circle of confusion), a streak over the
@@ -468,12 +468,13 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
 cbuffer Particles : register(b4) {
   float4 u_pt_bin[XS_BINS];  // x, y offset (logical px)
   float4 u_pt_vel[XS_BINS];  // velocity px/s (x, y down), depth m (Classic: the depth it falls like), depth 0 far .. 1 near
-  float4 u_pt_look[XS_BINS]; // Classic: diameter px, opacity, eddy sway px
+  float4 u_pt_look[XS_BINS]; // Classic: diameter px, opacity, Sway setting
   float4 u_pt_area;          // repeating area: left, top, width, height (logical px)
   float4 u_pt_count;         // spawn history: newest slot, its age (s at fall speed 100 %), area in million px, fall speed
   float4 u_pt_size[XS_SIZE_VECS]; // diameter quantiles, m
   float4 u_pt_cam;           // smallest flake drawn (px), farthest depth (m), Classic (1), size multiplier
   float4 u_pt_hist[XS_HISTORY / 4]; // spawn history ring: flakes per million px that entered in each slot
+  float4 u_pt_motion;        // Classic sway clock (s, wrapped at XS_SWAY_PERIOD)
 };
 
 // Outlines of big, sharp flakes (core::flake_shapes): coverage tiles with
@@ -579,9 +580,18 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float2 eddy = float2(0.65 * sin(a1) + 0.35 * sin(a2), 0.2 * sin(a3));
   if (classic) {
     // A solid round dot: 0.6..1 of its depth's diameter, opaque in the
-    // middle, soft at the rim (as GNOME's), swaying in the eddies.
+    // middle, soft at the rim (as GNOME's). It sways from side to side at
+    // its own slow pace, A px/s at most, its fall speed pulsing a little:
+    // the offsets are the integrals of Snowhush's speeds (core::particles).
     float4 look = u_pt_look[b];
-    p += look.z * eddy;
+    float hs = frac(h3.z * 17.3 + h1.x * 3.1);
+    float ha = frac(h2.x * 11.7 + h3.y * 5.9);
+    float turns = floor(lerp(XS_SWAY_RATE_MIN, XS_SWAY_RATE_MAX, hs) * XS_SWAY_PERIOD / (10.0 * XS_TAU) + 0.5);
+    float rate = max(turns, 1.0) * 10.0 * XS_TAU / XS_SWAY_PERIOD; // rad/s
+    float phi = rate * u_pt_motion.x + h3.y * XS_TAU;
+    float A = look.z * (lerp(XS_SWAY_FAR_MIN, XS_SWAY_FAR_MAX, ha) + XS_SWAY_DEPTH * vel.w);
+    p.x += A / rate * (sin(phi) + XS_SWAY_HARMONIC_WEIGHT / XS_SWAY_HARMONIC * sin(XS_SWAY_HARMONIC * phi));
+    p.y -= vel.y * XS_SWAY_FLUTTER / (XS_SWAY_FLUTTER_RATE * rate) * cos(XS_SWAY_FLUTTER_RATE * phi);
     float r = 0.5 * look.x * lerp(0.6, 1.0, h2.z);
     float2 off = xs_corners[vid] * (r + 1.0);
     float2 local = p + off - u_origin;

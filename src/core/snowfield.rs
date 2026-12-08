@@ -37,7 +37,7 @@ pub struct SnowParams {
     pub size: f64,
     /// Fall speed multiplier, 1 = default.
     pub fall_speed: f64,
-    /// Classic: share of Realistic's eddy sway, 0..1.
+    /// Classic: sway as a share of Snowhush's, 0..2 (core::particles SWAY_*).
     pub sway: f64,
     pub style: Style,
 }
@@ -48,7 +48,7 @@ impl Default for SnowParams {
             density: 0.5,
             size: 1.0,
             fall_speed: 1.0,
-            sway: 0.25,
+            sway: 1.0,
             style: Style::Classic,
         }
     }
@@ -62,7 +62,7 @@ pub fn sanitize(p: SnowParams) -> SnowParams {
         density: finite(p.density, d.density).clamp(0.0, 1.0),
         size: finite(p.size, d.size).clamp(0.25, 3.0),
         fall_speed: finite(p.fall_speed, d.fall_speed).clamp(0.1, 5.0),
-        sway: finite(p.sway, d.sway).clamp(0.0, 1.0),
+        sway: finite(p.sway, d.sway).clamp(0.0, 2.0),
         style: p.style,
     }
 }

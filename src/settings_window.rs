@@ -251,7 +251,7 @@ const SNOW_ROWS: &[Row] = &[
         label: "Sway",
         unit: "%",
         min: 0,
-        max: 100,
+        max: 200,
         step: 1.0,
         get: |s| pct(s.snow.sway),
         set: |s, v| s.snow.sway = f64::from(v) / 100.0,
