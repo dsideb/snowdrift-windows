@@ -39,6 +39,9 @@ pub struct SnowParams {
     pub fall_speed: f64,
     /// Classic: sway as a share of Snowhush's, 0..2 (core::particles SWAY_*).
     pub sway: f64,
+    /// How opaque the falling flakes are, 0..1 (1 = as designed). Piles and
+    /// window snow are not changed.
+    pub opacity: f64,
     pub style: Style,
 }
 
@@ -49,6 +52,7 @@ impl Default for SnowParams {
             size: 1.0,
             fall_speed: 1.0,
             sway: 1.0,
+            opacity: 1.0,
             style: Style::Classic,
         }
     }
@@ -63,6 +67,7 @@ pub fn sanitize(p: SnowParams) -> SnowParams {
         size: finite(p.size, d.size).clamp(0.25, 3.0),
         fall_speed: finite(p.fall_speed, d.fall_speed).clamp(0.1, 5.0),
         sway: finite(p.sway, d.sway).clamp(0.0, 2.0),
+        opacity: finite(p.opacity, d.opacity).clamp(0.0, 1.0),
         style: p.style,
     }
 }
@@ -222,12 +227,14 @@ mod tests {
             size: 30.0,
             fall_speed: 100.0,
             sway: -1.0,
+            opacity: 2.0,
             style: Style::Realistic,
         });
         assert_eq!(p.density, 0.5);
         assert_eq!(p.size, 3.0);
         assert_eq!(p.fall_speed, 5.0);
         assert_eq!(p.sway, 0.0);
+        assert_eq!(p.opacity, 1.0);
     }
 
     #[test]

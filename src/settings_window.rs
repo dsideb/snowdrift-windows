@@ -238,6 +238,16 @@ const SNOW_ROWS: &[Row] = &[
         set: |s, v| s.snow.size = f64::from(v) / 100.0,
     }),
     Row::Slider(Slider {
+        id: 107,
+        label: "Snow opacity",
+        unit: "%",
+        min: 0,
+        max: 100,
+        step: 1.0,
+        get: |s| pct(s.snow.opacity),
+        set: |s, v| s.snow.opacity = f64::from(v) / 100.0,
+    }),
+    Row::Slider(Slider {
         id: 103,
         label: "Fall speed",
         unit: "%",

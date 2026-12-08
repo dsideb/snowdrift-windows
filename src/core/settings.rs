@@ -243,6 +243,7 @@ pub struct StyleSettings {
     pub sway: f64,
     pub placement: Placement,
     pub coverage: f64,
+    pub opacity: f64,
 }
 
 impl StyleSettings {
@@ -256,6 +257,7 @@ impl StyleSettings {
                 sway: 1.0,
                 placement: Placement::Desktop,
                 coverage: 0.25,
+                opacity: 1.0,
             },
             Style::Realistic => Self {
                 density: 0.25,
@@ -264,6 +266,7 @@ impl StyleSettings {
                 sway: 1.0,
                 placement: Placement::Desktop,
                 coverage: 0.25,
+                opacity: 1.0,
             },
         }
     }
@@ -356,6 +359,7 @@ impl Settings {
             sway: self.snow.sway,
             placement: self.placement,
             coverage: self.coverage,
+            opacity: self.snow.opacity,
         }
     }
 
@@ -366,6 +370,7 @@ impl Settings {
         self.snow.sway = v.sway;
         self.placement = v.placement;
         self.coverage = v.coverage;
+        self.snow.opacity = v.opacity;
     }
 
     /// Another snow style: the current one keeps its values, the new one's
@@ -434,6 +439,7 @@ impl Settings {
             v.fall_speed = clamp(v.fall_speed, range::FALL_SPEED, dv.fall_speed);
             v.sway = clamp(v.sway, (0.0, 2.0), dv.sway);
             v.coverage = clamp(v.coverage, (0.0, 1.0), dv.coverage);
+            v.opacity = clamp(v.opacity, (0.0, 1.0), dv.opacity);
         }
         self.styles[style_index(self.snow.style)] = self.style_settings();
         self.santa.params = sanitize_santa(self.santa.params);
@@ -466,13 +472,15 @@ impl Settings {
                      {k}-fall-speed = {}\n\
                      {k}-sway = {}\n\
                      {k}-snow-placement = {}\n\
-                     {k}-coverage = {}\n",
+                     {k}-coverage = {}\n\
+                     {k}-opacity = {}\n",
                     v.density,
                     v.size,
                     v.fall_speed,
                     v.sway,
                     placement_text(v.placement),
-                    v.coverage
+                    v.coverage,
+                    v.opacity
                 )
             })
             .collect();
@@ -582,7 +590,7 @@ impl Settings {
         let mut legacy_coverage = None;
         let mut legacy_santa_front = None;
         let mut santa_front_known = false;
-        let mut own = [[false; 6]; 2];
+        let mut own = [[false; 7]; 2];
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -624,6 +632,7 @@ impl Settings {
                         "snow-placement" => (3, put(&mut v.placement, parse_placement(value))),
                         "coverage" => (4, put(&mut v.coverage, num(value))),
                         "density" => (5, put(&mut v.density, num(value))),
+                        "opacity" => (6, put(&mut v.opacity, num(value))),
                         _ => (0, false),
                     };
                     own[i][f] |= known;
@@ -752,6 +761,7 @@ mod tests {
         s.snow.density = 0.8;
         s.snow.size = 1.5;
         s.snow.sway = 0.6;
+        s.snow.opacity = 0.7;
         s.wind.enabled = false;
         s.wind.strength = 120.0;
         s.frame_divisor = 1;
