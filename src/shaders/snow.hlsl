@@ -742,7 +742,7 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float lod = max(log2(max(1.0, texels)) + lerp(1.4, 0.6, saturate((dpx - 6.0) / 14.0)),
                   log2(1.0 + coc * texels));
   o.prm = float4(energy, h2.z * XS_TAU + 0.3 * sin(phase), 0.82 + 0.18 * abs(cos(0.5 * phase)),
-                 min(lod, XS_SHAPE_LODS - 1.0));
+                 min(lod, XS_SHAPE_LODS - 4.0));
   o.sel = float4(floor(frac(h3.x * 13.1 + h2.z * 7.7) * XS_SHAPES), shape, disc, w_hi > 0.0 ? 0.0 : 1.0);
   return o;
 }
@@ -779,7 +779,13 @@ float4 ps_particle(XsParticle i) : SV_Target {
     [loop] for (int k = 0; k < taps; k++) {
       float2 qk = i.q - L * (((float)k + 0.5) / (float)taps - 0.5);
       float2 t = float2(cs * qk.x + sn * qk.y, (cs * qk.y - sn * qk.x) / i.prm.z);
-      tex += u_shapes.SampleLevel(u_santa_smp, float3(t * scale + 0.5, i.sel.x), i.prm.w).r;
+      float2 uv = t * scale + 0.5;
+      // Faded out past the outline's reach (a shape is one diameter
+      // across, the tile 1.2): the clamped sampler repeats the edge texel,
+      // which in the small mips is not empty, and the tile is square.
+      float edge = saturate((0.5 - length(uv - 0.5)) * 12.0);
+      [branch] if (edge > 0.0)
+        tex += edge * u_shapes.SampleLevel(u_santa_smp, float3(uv, i.sel.x), i.prm.w).r;
     }
     tex /= (float)taps;
   }
