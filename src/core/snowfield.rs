@@ -4,9 +4,9 @@
 //! shader time and the snowfall the piles grow from.
 //!
 //! Classic used to be a port of snowdrift-gnome's cell layers
-//! (`snowfield.ts`); since 0.11.0 it is the same round dots drawn as
-//! particles over a continuous depth (Nicolas, 2026-12-08), which gives
-//! every flake its own sway for less pixel work.
+//! (`snowfield.ts`); it is now the same round dots drawn as particles over
+//! a continuous depth, which gives every flake its own sway for less pixel
+//! work.
 
 /// Time wraps here (s); every periodic motion makes a whole number of turns
 /// per period, so the wrap is invisible and floats stay small.
@@ -37,7 +37,7 @@ pub struct SnowParams {
     pub size: f64,
     /// Fall speed multiplier, 1 = default.
     pub fall_speed: f64,
-    /// Classic: sway as a share of Snowhush's, 0..2 (core::particles SWAY_*).
+    /// Classic: sway as a share of the designed sway, 0..2 (core::particles SWAY_*).
     pub sway: f64,
     /// How opaque the falling flakes are, 0..1 (1 = as designed). Piles and
     /// window snow are not changed.
@@ -92,7 +92,7 @@ pub mod classic {
     pub const WIND_BACK: f64 = 0.35;
     pub const WIND_FRONT: f64 = 1.0;
     /// Flakes per million px at 1 mm/h of snowfall: 50 % (1.2 mm/h) draws
-    /// what Classic drew before 0.11.0 (4 layers of density 0.5 / 48²).
+    /// what the old cell layers drew (4 layers of density 0.5 / 48²).
     pub const PER_MPX_PER_RATE: f64 = 4.0 * 0.5 / (48.0 * 48.0) * 1.0e6 / 1.2;
 }
 
@@ -155,10 +155,6 @@ impl SnowField {
         self.layers = pile_layers(p);
     }
 
-    pub fn params(&self) -> SnowParams {
-        self.params
-    }
-
     /// The whole desktop, logical px: the area the flakes repeat over, and
     /// where fronts of snow falling in start and end.
     pub fn set_area(&mut self, left: f64, top: f64, right: f64, bottom: f64) {
@@ -182,6 +178,7 @@ impl SnowField {
     }
 
     /// True while some snow is still falling in.
+    #[cfg(test)]
     pub fn falling_in(&self) -> bool {
         self.particles.falling_in()
     }

@@ -104,9 +104,9 @@ const SEAM_ROUNDS: usize = 24;
 const DUNE_AMPLITUDE: f64 = 0.35;
 const JITTER: f64 = 0.6;
 const CAP_VARIATION: f64 = 0.3;
-/// Windows port (Nicolas, 2026-12-05: eroded slopes came out as perfectly
-/// straight 35° lines): the slope limit varies along the pile, smoothly with
-/// the dune pattern and a little from sample to sample, between
+/// Windows port (eroded slopes came out as perfectly straight 35° lines):
+/// the slope limit varies along the pile, smoothly with the dune pattern
+/// and a little from sample to sample, between
 /// (1 - SLOPE_VARIATION) × MAX_SLOPE and MAX_SLOPE.
 const SLOPE_VARIATION: f64 = 0.35;
 const SLOPE_JITTER: f64 = 0.25;
@@ -210,6 +210,7 @@ pub struct Spill {
 }
 
 impl Spill {
+    #[cfg(test)]
     pub fn total(&self) -> f64 {
         self.ground + self.air
     }
@@ -276,10 +277,6 @@ impl Heightmap {
 
     pub fn heights(&self) -> &[f32] {
         &self.heights
-    }
-
-    pub fn max_depth(&self) -> f64 {
-        self.params.max_depth
     }
 
     pub fn set_params(&mut self, params: PileParams) {
@@ -465,8 +462,7 @@ impl Heightmap {
         }
     }
 
-    /// Windows port (Nicolas, 2026-12-06: a hard drop where two monitors
-    /// meet): lets snow slide across the seam between `left`'s right end and
+    /// Windows port (there was a hard drop where two monitors meet): lets snow slide across the seam between `left`'s right end and
     /// `right`'s left end, as if the two piles were one. The slope limit acts
     /// across the seam like between any two samples, then inside each pile.
     /// Mass is conserved (in px², the spacings may differ). Call after both
@@ -505,6 +501,7 @@ impl Heightmap {
     }
 
     /// Total snow, px².
+    #[cfg(test)]
     pub fn total(&self) -> f64 {
         self.heights.iter().map(|&h| f64::from(h)).sum::<f64>() * self.spacing
     }
@@ -578,7 +575,7 @@ impl Heightmap {
 
     /// Drops `amount` against the downwind wall as a drift: a rounded top at
     /// the wall, steepest a little way out, then a long tail that eases into
-    /// the pile. Windows port (Nicolas, 2026-12-06): the old straight ramp at
+    /// the pile. Windows port: the old straight ramp at
     /// WALL_RAMP_SLOPE, cut flat at the maximum depth, read as a flat shelf
     /// and a ruler-straight 27° line. The tail decays exponentially from the
     /// wall, faster where this stretch of pile holds a steeper slope, and

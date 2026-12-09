@@ -71,10 +71,6 @@ impl Monitors {
         Monitors(if (1..32).contains(&n) { 1 << n } else { 0 })
     }
 
-    pub fn is_all(self) -> bool {
-        self.0 == 0
-    }
-
     /// Whether a monitor shows snow: display `number` (0 if unknown), `primary` if it is the main one.
     pub fn includes(self, number: u32, primary: bool) -> bool {
         self.0 == 0
@@ -147,7 +143,7 @@ impl Default for SantaSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            // Nicolas's Windows defaults (2026-12-08); GNOME's are 100-150 %.
+            // Windows defaults; GNOME's are 100-150 %.
             params: SantaParams {
                 size_min: 0.6,
                 size_max: 1.1,
@@ -199,7 +195,7 @@ impl PileSettings {
 
 impl Default for PileSettings {
     /// The GNOME extension's defaults (its schema, not heightmap.ts), except
-    /// the depths and melting, which Nicolas set for Windows on 2026-12-05.
+    /// the depths and melting, set for Windows.
     fn default() -> Self {
         Self {
             bottom: true,
@@ -217,7 +213,7 @@ impl Default for PileSettings {
             window_max_depth: 26.0,
             window_erosion: 2.0,
             window_crumble: true,
-            // Nicolas's Windows defaults (2026-12-08).
+            // Windows defaults.
             streams: DriftLayer {
                 opacity: 0.8,
                 ..STREAMS
@@ -231,7 +227,7 @@ impl Default for PileSettings {
 }
 
 /// The Snow tab settings each snow style keeps for itself, with defaults
-/// of its own (Nicolas, 2026-12-08): switching style brings back what was
+/// of its own: switching style brings back what was
 /// set for that style. The monitors are shared.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StyleSettings {
@@ -247,7 +243,7 @@ pub struct StyleSettings {
 }
 
 impl StyleSettings {
-    /// A style's defaults (Nicolas, 2026-12-08).
+    /// A style's defaults.
     pub fn defaults(style: Style) -> Self {
         match style {
             Style::Classic => Self {
@@ -290,8 +286,7 @@ fn style_key(style: Style) -> &'static str {
 }
 
 impl Default for Settings {
-    /// GNOME's defaults, except where Nicolas set Windows ones (2026-12-05,
-    /// 2026-12-08): wind, gusts, pile depths, spindrift opacity, Santa's
+    /// GNOME's defaults, except where Windows has its own: wind, gusts, pile depths, spindrift opacity, Santa's
     /// size and each snow style's defaults.
     fn default() -> Self {
         let mut s = Self {
@@ -718,7 +713,7 @@ fn set<T>(slot: &mut T, value: Option<T>) {
 }
 
 /// The Application tab's keys, and the tray's pause: a preset leaves these
-/// alone (Nicolas, 2026-12-09: a preset covers everything else).
+/// alone; a preset covers everything else.
 const APP_KEYS: [&str; 6] = [
     "frame-divisor",
     "pause-on-battery",
@@ -767,8 +762,7 @@ pub fn clean_name(name: &str) -> String {
         .to_string()
 }
 
-/// The presets that come with the app (Nicolas, 2026-12-09: each is the
-/// defaults with a few changes; he will tune the numbers).
+/// The presets that come with the app, on the Presets tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuiltIn {
     SilentNight,
@@ -807,7 +801,7 @@ impl BuiltIn {
     }
 }
 
-/// Nicolas's custom preset "Silent Night" (2026-12-09), as saved.
+/// "Silent Night": calm, slow Classic snow, in the preset file format.
 const SILENT_NIGHT: &str = "\
 style = classic\n\
 classic-density = 0.18\n\
@@ -859,7 +853,7 @@ santa-monitors = all\n\
 enabled-on-monitors = all\n\
 ";
 
-/// Nicolas's custom preset "Blizzard Hygge" (2026-12-09), as saved.
+/// "Blizzard hygge": dense Realistic snow in strong, gusty wind, no Santa.
 const BLIZZARD_HYGGE: &str = "\
 style = realistic\n\
 classic-density = 0.45\n\
@@ -1306,7 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn built_ins_follow_nicolas_description() {
+    fn built_ins_match_their_description() {
         let d = Settings::default();
         let snug = BuiltIn::SnugAtHome.settings();
         assert_eq!(snug.snow.style, Style::Realistic);

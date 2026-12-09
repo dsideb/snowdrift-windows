@@ -69,7 +69,7 @@ pub struct Palette {
     pub combo_border: Rgb,
     pub combo_border_hot: Rgb,
     /// The open list: background, border, the chosen item (the slider thumb's
-    /// accent, Nicolas 2026-12-06, with white text) and the item under the pointer.
+    /// accent, with white text) and the item under the pointer.
     pub list: Rgb,
     pub list_border: Rgb,
     pub list_selected: Rgb,
@@ -130,7 +130,7 @@ impl Palette {
                 combo_pressed: Rgb(0xd2, 0xd2, 0xd2),
                 combo_border: Rgb(0x99, 0x99, 0x99),
                 combo_border_hot: Rgb(0x59, 0x59, 0x59),
-                // Sampled from Windows 10 Settings (Nicolas's GIF, 2026-12-06).
+                // Sampled from Windows 10 Settings.
                 list: Rgb(0xe0, 0xe6, 0xeb),
                 list_border: Rgb(0xc8, 0xcc, 0xd0),
                 list_selected: accent,
@@ -371,7 +371,7 @@ impl Canvas {
     }
 }
 
-/// The built-in presets' icons (Nicolas, 2026-12-09), drawn in `size` px
+/// The built-in presets' icons, drawn in `size` px
 /// at (x, y): line art in `ink`, one touch of `accent`. `which`: 0 Silent
 /// Night (a window pane, small flakes falling straight), 1 Snug at home (a
 /// warm drink), 2 Blizzard hygge (logs, a fire above).

@@ -603,7 +603,7 @@ impl App {
         }
         if self.overlays.iter().any(|o| o.visible) {
             // At startup windows get snow once the first snow reached the
-            // bottom of the screens (Nicolas, 2026-12-08).
+            // bottom of the screens.
             if self.settings.pile.windows && self.field.snow_reached(f64::MAX) {
                 self.ledges.step(
                     PILE_STEP_SECONDS,

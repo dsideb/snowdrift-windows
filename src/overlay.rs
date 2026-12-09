@@ -317,8 +317,8 @@ impl Surface {
     /// once per Present. Otherwise every finished frame adds to the waitable's
     /// count; when that swap chain becomes the pacer, its handle stays
     /// signalled, its monitor draws unpaced, and since the wait returns the
-    /// first signalled handle, the other monitors never get a frame (the
-    /// freeze seen switching the placement in 0.8.0).
+    /// first signalled handle, the other monitors never get a frame (a
+    /// freeze, seen when the snow placement was switched).
     fn try_acquire(&self) -> bool {
         unsafe { WaitForSingleObject(self.waitable, 0) == WAIT_OBJECT_0 }
     }

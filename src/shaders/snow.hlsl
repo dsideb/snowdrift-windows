@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Falling snow and the bottom pile. Port of the flake and bottom-pile parts
-// of snowdrift-gnome's src/shaders/snow.frag.glsl; keep the two in step.
+// Falling snow and the bottom pile. The pile, spindrift and crumbling parts
+// are ports of snowdrift-gnome's src/shaders/snow.frag.glsl and
+// ledge.frag.glsl; the falling flakes are this port's own (particles).
 // Shader model 4.0 (feature level 10_0 and up).
 //
 // The app prepends #defines from src/core/snowfield.rs (XS_TIME_PERIOD,
@@ -58,9 +59,9 @@ cbuffer Pile : register(b1) {
 
 // The windows that can hide snow crumbling off windows and the bottom pile,
 // in this overlay's logical px. The snow lying on windows is not drawn here
-// but in its own windows, each
-// stacked right above its window (src/ledge_window.rs, ledge.hlsl), as GNOME
-// stacks an actor above each window: so windows above it hide it exactly.
+// but in its own windows, each stacked right above its window
+// (src/ledge_window.rs, ledge.hlsl), as GNOME stacks an actor above each
+// window: so windows above it hide it exactly.
 cbuffer Ledges : register(b2) {
   float4 u_occ[XS_MAX_OCCLUDERS];     // window rectangles, top first: x, y, width, height
   float4 u_ledge_count;               // y: rectangles in u_occ
@@ -371,7 +372,7 @@ float xs_spindrift(float x, float gx, float up, float h) {
   float low = xs_noise(float2(cx - u_drift.y, row));
   float high = xs_noise(float2(cx - u_drift.z, row + 17.0));
   float n = lerp(low, high, saturate(z / lift));
-  // No holes (Nicolas, 2026-12-01): a gradient from grey (20 %) to white.
+  // No holes: a gradient from grey (20 %) to white.
   float dense = lerp(0.2, 1.0, smoothstep(0.1, 0.9, n));
   float streams = min(1.0, sqrt(s) * g * g * source * fade * dense * u_stream.x);
 
@@ -458,7 +459,7 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
 // screen velocity and fall-in fronts.
 //
 // Classic: solid round dots, depth uniform, size and opacity per depth bin
-// from the CPU (u_pt_look), swaying as Snowhush's flakes do (XS_SWAY_*).
+// from the CPU (u_pt_look), each swaying at its own pace (XS_SWAY_*).
 //
 // Realistic: a camera's look: flakes uniform in 3D, image size XS_FOCAL x
 // size / depth, thin-lens blur (circle of confusion), a streak over the
@@ -582,7 +583,7 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     // A solid round dot: 0.6..1 of its depth's diameter, opaque in the
     // middle, soft at the rim (as GNOME's). It sways from side to side at
     // its own slow pace, A px/s at most, its fall speed pulsing a little:
-    // the offsets are the integrals of Snowhush's speeds (core::particles).
+    // the offsets are the integrals of those speeds (core::particles).
     float4 look = u_pt_look[b];
     float hs = frac(h3.z * 17.3 + h1.x * 3.1);
     float ha = frac(h2.x * 11.7 + h3.y * 5.9);

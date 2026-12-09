@@ -51,12 +51,9 @@ impl FrameStats {
         }
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub fn frames(&self) -> usize {
         self.intervals.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.intervals.is_empty()
     }
 
     pub fn reset(&mut self) {
@@ -162,6 +159,6 @@ mod tests {
         for _ in 0..10 {
             f.record(1.0, 1.0);
         }
-        assert_eq!(f.len(), 3);
+        assert_eq!(f.frames(), 3);
     }
 }

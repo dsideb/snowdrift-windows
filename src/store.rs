@@ -3,9 +3,10 @@
 //! saved presets at its end), plus the "start with Windows" entry under
 //! HKCU\...\Run.
 //!
-//! Everything runs on one thread; the mutex only makes the statics safe to
-//! declare. Writers call `update()`, which flags the change; the frame loop
-//! picks it up in `App::housekeeping()`, applies it and saves it shortly after.
+//! The UI thread (tray, settings window) writes, the snow thread reads; the
+//! mutexes keep the two apart. Writers call `update()`, which flags the
+//! change; the snow thread picks it up in `App::housekeeping()`, applies it
+//! and saves it shortly after.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
