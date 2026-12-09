@@ -1,83 +1,126 @@
 # Snowdrift for Windows
 
-A successor to the classic xsnow for Windows 10 and 11: falling snow with wind
-over the desktop, and later snow piling on windows and Santa crossing the
-screens. It is the Windows sibling of
-[snowdrift-gnome](https://github.com/dsideb/snowdrift-gnome) and follows the
-same behaviour, written natively in Rust on Win32 and Direct3D 11.
+Falling snow over the Windows 10 and 11 desktop, a modern successor to the
+classic xsnow. Snow drifts in a gusty wind, piles up along the bottom of the
+screens and on top of windows, crumbles off them when they move, and Santa's
+sleigh crosses the screens every few minutes.
 
-Status: MVP. Snow with wind on every monitor, drawn on the GPU in a
-click-through overlay. A tray icon (click it for the settings, right-click for
-Pause snow and Quit), a settings window whose changes apply at once, start with
-Windows, and an installer. The snow pauses on a monitor where a fullscreen
-window is in front, and everywhere on battery (can be switched off). Snow
-piles up along the bottom of each monitor, behind the taskbar, and the wind
-reshapes it and blows spindrift off it. Snow also settles on top of windows
-and crumbles off when they move, resize, minimise or close. The snow falls
-behind windows by default, or with its front layers in front of them, and
-Santa's sleigh crosses the screens every few minutes. The settings window
-has six tabs in the Windows 10 style, light or dark, with every setting of
-the GNOME extension.
-See [docs/PLAN.md](docs/PLAN.md), [docs/m1-snow.md](docs/m1-snow.md),
-[docs/m4-bottom-pile.md](docs/m4-bottom-pile.md),
-[docs/m4-window-piles.md](docs/m4-window-piles.md),
-[docs/m5-santa-layers.md](docs/m5-santa-layers.md) and
-[docs/m6-settings.md](docs/m6-settings.md).
+Snowdrift is a native Windows app written in Rust on Win32, Direct3D 11 and
+DirectComposition. It sits in the notification area, draws everything on the
+GPU in click-through windows, and keeps the desktop fully usable underneath.
+It is the Windows sibling of
+[snowdrift-gnome](https://github.com/dsideb/snowdrift-gnome), and shares its
+behaviour and settings names.
+
+## Features
+
+- **Two snow styles.** *Classic*: solid round flakes that get smaller,
+  fainter and slower with depth, each swaying at its own pace. *Realistic*:
+  snow seen through a camera, with flakes from measured snowflake sizes and
+  fall speeds, out-of-focus blur near and far, and motion streaks. Each style
+  keeps its own amount, size, opacity, fall speed, sway and placement.
+- **Wind** that wanders around a prevailing direction, with random gusts.
+  Strength, gusts per minute, gust length and randomness can be set.
+- **Snow behind or in front of windows.** By default all of it falls behind
+  windows and desktop icons; "In front of windows" brings the nearest share
+  of it (Amount of coverage) in front.
+- **Snow piles** along the bottom of every monitor, between the wallpaper and
+  the desktop icons. They grow with the snowfall, melt, and are reshaped by the
+  wind into drifts against the screen edges; piles on side-by-side monitors
+  join up.
+- **Spindrift**: in strong wind, bright streams and a haze of snow blow off the
+  pile's crests.
+- **Snow on windows.** Snow settles on the top edge of windows where nothing
+  covers it, and crumbles off when a window moves, is resized, maximised,
+  minimised or closed (or, if you prefer, rides along with it).
+- **Santa** crosses the screens every few minutes, behind windows and among
+  the falling snow, pushed along by the wind.
+- **Presets**: three built-in moods (Silent Night, Snug at home, Blizzard
+  hygge) and your own saved presets, which can be loaded, saved, renamed and
+  deleted.
+- **Settings window** in the Windows 10 style, light or dark, with seven tabs;
+  every change applies at once. Works with the keyboard and Narrator.
+- **Multi-monitor** with per-monitor DPI: the snow, the wind and Santa cross
+  from one screen to the next. Snow can be limited to the main monitor or one
+  display.
+- **Stays out of the way.** Click-through, never takes the focus, stays under
+  the taskbar. It pauses on a monitor whose front window is maximised or full
+  screen, during games and presentations, and on battery (optional). It
+  draws at half the refresh rate by default and adds only a few watts of
+  GPU power.
 
 ## Install
 
-Run `snowdrift-setup-<version>.exe` (built by `scripts\package.ps1`, see below).
-It installs for the current user only, with no administrator prompt, into
-`%LOCALAPPDATA%\Programs\Snowdrift`, and can start Snowdrift at sign-in.
-Settings are kept in `%APPDATA%\Snowdrift\settings.ini` and survive
-reinstalling or uninstalling. Presets saved on the Presets tab are kept at the
-end of the same file, one `[preset]` section each (a name, then the usual keys
-for everything but the Application tab).
+Snowdrift needs Windows 10 or 11, 64-bit, and a Direct3D 10 capable GPU.
 
-## Command-line options
+1. Get `snowdrift-setup-<version>.exe`, built from this repository with
+   `scripts\package.ps1` (see below).
+2. Run it. It installs for your user only, with no administrator prompt, into
+   `%LOCALAPPDATA%\Programs\Snowdrift`, adds Snowdrift to the Start menu and
+   can start it when you sign in.
+3. Snowdrift starts in the notification area. Click the snowflake icon for the
+   settings; right-click it to pause the snow or quit. Starting Snowdrift
+   again from the Start menu also opens the settings.
 
-For measuring. Tuning flags override the saved settings for that run only, and
-nothing is saved while they are in use.
+Settings and saved presets are kept in `%APPDATA%\Snowdrift\settings.ini`,
+a plain text file that is safe to edit by hand; they survive reinstalling and
+uninstalling. Uninstall from Settings > Apps like any other app.
+
+## Development environment
+
+You need a Windows 10 or 11 PC with:
+
+- [Rust](https://rustup.rs) stable with the MSVC toolchain
+  (`stable-x86_64-pc-windows-msvc`), plus `clippy` and `rustfmt`;
+- the Visual Studio Build Tools with the "Desktop development with C++"
+  workload, for the MSVC linker and the Windows SDK;
+- [Inno Setup 6](https://jrsoftware.org/isinfo.php), only to build the
+  installer (`winget install JRSoftware.InnoSetup`);
+- Git.
 
 ```powershell
-snowdrift.exe --stats                 # frame, CPU and GPU stats every 10 s in this terminal
-snowdrift.exe --divisor 1             # draw every refresh (default 2: half the refresh rate)
-snowdrift.exe --sway 0.5 --density 0.8 --wind 120 --gusts 6
-snowdrift.exe --pile-growth 50        # piles grow fast (to see them); --no-pile: none
-```
-
-## Develop
-
-Needs the Rust stable MSVC toolchain and the Visual Studio Build Tools with the
-C++ workload (for the linker and the Windows SDK).
-
-```powershell
-cargo test --lib       # unit tests for src/core (also runs on Linux/macOS)
-cargo run              # debug build, with a console for logs
-cargo build --release  # optimised build, no console: target\release\snowdrift.exe
-cargo clippy -- -D warnings
+git clone https://github.com/dsideb/snowdrift-windows
+cd snowdrift-windows
+cargo run                  # debug build, with a console for the log
+cargo test --lib           # unit tests for src/core (also run on Linux and macOS)
+cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-scripts\package.ps1   # release build + icon + installer in dist\ (needs Inno Setup 6)
+cargo build --release      # target\release\snowdrift.exe, no console
+scripts\package.ps1        # release build, icon and installer in dist\
 ```
 
-| Path | What lives there |
-| --- | --- |
-| `src/core/` | Pure logic ported from snowdrift-gnome's `src/core/` (wind, snow layers, frame stats), unit-tested |
-| `src/shaders/` | HLSL, compiled at startup with the system's `d3dcompiler_47.dll` |
-| `src/gpu.rs` | Direct3D 11 device, shaders, constant buffer, DirectComposition device |
-| `src/overlay.rs` | Per monitor: the topmost overlay and the desktop layer under the icons, click-through, each with its swap chain |
-| `src/app.rs` | Frame loop, shared wind and snow field, fullscreen pause, stats |
-| `src/tray.rs` | Tray icon and menu |
-| `src/settings_window.rs` | Settings window (Win32 controls in tabs, custom drawn), changes apply live |
-| `src/ui_draw.rs` | Light and dark palettes, accent colour, GDI+ shapes for the settings window |
-| `src/store.rs` | Live settings, `settings.ini`, the start-with-Windows registry value |
-| `src/core/settings.rs`, `src/core/icon.rs` | Settings file format; the snowflake icon, drawn in code |
-| `assets/` | Santa's sprite sheet (from snowdrift-gnome), embedded in the exe |
-| `installer/`, `scripts/` | Inno Setup script and the packaging script |
+The platform-independent logic in `src/core` builds and tests on any OS. On
+Linux or macOS you can also check the Windows code with
+`rustup target add x86_64-pc-windows-msvc` and
+`cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings`;
+running it needs Windows. The shaders are compiled when the app starts, so a
+shader error shows up on the first run.
 
-The `build` workflow on GitHub runs the same checks on a Windows runner. It only
-runs when started by hand from the Actions tab.
+Command-line options, for measuring and debugging. Tuning options override the
+saved settings for that run only, and nothing is saved while one is in use.
 
-## Licence
+```powershell
+snowdrift.exe --stats                # frame, CPU and GPU stats every 10 s in this terminal
+snowdrift.exe --settings             # open the settings window at start
+snowdrift.exe --divisor 1            # draw at the refresh rate (default 2: half of it)
+snowdrift.exe --style realistic --density 0.8 --sway 0.5 --wind 120 --gusts 6
+snowdrift.exe --pile-growth 50       # piles grow fast, to see them; --no-pile for none
+snowdrift.exe --empty                # draw no flakes (cost of presenting alone)
+snowdrift.exe --render-scale 0.5     # draw at half the monitor resolution
+```
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+`scripts\perf.ps1` runs the app through a series of these and reports CPU,
+and GPU power, clock and load where `nvidia-smi` is available. The `build`
+workflow on GitHub runs the same checks on a Windows runner and keeps the exe;
+it only runs when started by hand from the Actions tab.
+
+[docs/design.md](docs/design.md) is a tour of how Snowdrift works, how the
+code is laid out, and what was tried and dropped along the way. Start there
+before changing anything.
+
+## License
+
+Snowdrift is free software under the GNU General Public License, version 3 or
+(at your option) any later version, the same license as snowdrift-gnome. See
+[LICENSE](LICENSE). Santa's sprite sheet (`assets/santa-sleigh.png`) was drawn
+for snowdrift-gnome and is under the same license.
