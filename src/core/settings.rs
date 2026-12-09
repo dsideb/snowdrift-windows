@@ -792,30 +792,122 @@ impl BuiltIn {
     }
 
     pub fn settings(self) -> Settings {
-        let mut s = Settings::default();
         match self {
-            // Classic, calmer and slower, less snow.
-            BuiltIn::SilentNight => {
-                s.snow.density = 0.18;
-                s.snow.fall_speed = 0.65;
-                s.wind.strength = 25.0;
-                s.wind.gusts_per_minute = 2.0;
-            }
+            BuiltIn::SilentNight => Settings::from_text(SILENT_NIGHT),
             // The defaults, in the Realistic style.
-            BuiltIn::SnugAtHome => s.switch_style(Style::Realistic),
-            // More, longer and stronger gusts (gust strength follows the
-            // wind strength), more and bigger snow.
-            BuiltIn::BlizzardHygge => {
-                s.snow.density = 0.45;
-                s.snow.size = 1.4;
-                s.wind.strength = 100.0;
-                s.wind.gusts_per_minute = 6.0;
-                s.wind.gust_seconds = 8.0;
+            BuiltIn::SnugAtHome => {
+                let mut s = Settings::default();
+                s.switch_style(Style::Realistic);
+                s.sanitized()
             }
+            BuiltIn::BlizzardHygge => Settings::from_text(BLIZZARD_HYGGE),
         }
-        s.sanitized()
     }
 }
+
+/// Nicolas's custom preset "Silent Night" (2026-12-09), as saved.
+const SILENT_NIGHT: &str = "\
+style = classic\n\
+classic-density = 0.18\n\
+classic-snow-size = 1\n\
+classic-fall-speed = 0.65\n\
+classic-sway = 1\n\
+classic-snow-placement = desktop\n\
+classic-coverage = 0.25\n\
+classic-opacity = 0.88\n\
+realistic-density = 0.2\n\
+realistic-snow-size = 0.9\n\
+realistic-fall-speed = 0.3\n\
+realistic-sway = 1\n\
+realistic-snow-placement = desktop\n\
+realistic-coverage = 0.25\n\
+realistic-opacity = 1\n\
+wind = true\n\
+wind-strength = 25\n\
+gusts-per-minute = 2\n\
+gust-seconds = 4\n\
+wind-randomness = 1\n\
+pile-bottom = true\n\
+pile-max-depth = 86\n\
+pile-min-depth = 14\n\
+spindrift = 1\n\
+spindrift-streams-opacity = 0.8\n\
+spindrift-streams-height-min = 4\n\
+spindrift-streams-height-max = 18\n\
+spindrift-streams-noise-height = 15\n\
+spindrift-haze-opacity = 0.1\n\
+spindrift-haze-height-min = 40\n\
+spindrift-haze-height-max = 85\n\
+spindrift-haze-noise-height = 18\n\
+pile-windows = true\n\
+pile-window-max-depth = 26\n\
+pile-window-erosion = 2\n\
+pile-window-crumble = true\n\
+pile-melt-rate = 2\n\
+pile-growth = 4\n\
+pile-erosion = 2\n\
+santa-enabled = true\n\
+santa-interval = 5\n\
+santa-speed = 180\n\
+santa-wind = 0.25\n\
+santa-size-min = 0.6\n\
+santa-size-max = 1.1\n\
+santa-snow-in-front = 0.25\n\
+santa-monitors = all\n\
+enabled-on-monitors = all\n\
+";
+
+/// Nicolas's custom preset "Blizzard Hygge" (2026-12-09), as saved.
+const BLIZZARD_HYGGE: &str = "\
+style = realistic\n\
+classic-density = 0.45\n\
+classic-snow-size = 1.4\n\
+classic-fall-speed = 0.95\n\
+classic-sway = 1\n\
+classic-snow-placement = desktop\n\
+classic-coverage = 0.25\n\
+classic-opacity = 1\n\
+realistic-density = 0.7\n\
+realistic-snow-size = 1.12\n\
+realistic-fall-speed = 0.8\n\
+realistic-sway = 1\n\
+realistic-snow-placement = desktop\n\
+realistic-coverage = 0.25\n\
+realistic-opacity = 1\n\
+wind = true\n\
+wind-strength = 90\n\
+gusts-per-minute = 5\n\
+gust-seconds = 5\n\
+wind-randomness = 0.86\n\
+pile-bottom = true\n\
+pile-max-depth = 86\n\
+pile-min-depth = 14\n\
+spindrift = 1\n\
+spindrift-streams-opacity = 0.8\n\
+spindrift-streams-height-min = 4\n\
+spindrift-streams-height-max = 18\n\
+spindrift-streams-noise-height = 15\n\
+spindrift-haze-opacity = 0.1\n\
+spindrift-haze-height-min = 40\n\
+spindrift-haze-height-max = 85\n\
+spindrift-haze-noise-height = 18\n\
+pile-windows = true\n\
+pile-window-max-depth = 26\n\
+pile-window-erosion = 2\n\
+pile-window-crumble = true\n\
+pile-melt-rate = 2\n\
+pile-growth = 4\n\
+pile-erosion = 2\n\
+santa-enabled = false\n\
+santa-interval = 5\n\
+santa-speed = 180\n\
+santa-wind = 0.25\n\
+santa-size-min = 0.6\n\
+santa-size-max = 1.1\n\
+santa-snow-in-front = 0.25\n\
+santa-monitors = all\n\
+enabled-on-monitors = all\n\
+";
 
 impl Settings {
     /// Takes everything from `p` except the Application tab's settings
@@ -1230,5 +1322,15 @@ mod tests {
         for b in BuiltIn::ALL {
             assert_eq!(b.settings(), b.settings().sanitized(), "{}", b.name());
         }
+        // Every key of the saved presets is still read.
+        for text in [SILENT_NIGHT, BLIZZARD_HYGGE] {
+            assert!(!Settings::has_unknown_keys(text));
+        }
+        assert_eq!(storm.snow.style, Style::Realistic);
+        assert_eq!(storm.snow.density, 0.7);
+        assert_eq!(storm.wind.randomness, 0.86);
+        assert!(!storm.santa.enabled);
+        assert_eq!(calm.snow.opacity, 0.88);
+        assert_eq!(calm.styles[style_index(Style::Realistic)].fall_speed, 0.3);
     }
 }
