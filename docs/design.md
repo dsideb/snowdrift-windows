@@ -290,7 +290,10 @@ by the wind. He moves on the snow's frames (no extra frames) and is drawn in
 each desktop layer he touches with one texture lookup per pixel inside his
 rectangle (premultiplied sprite sheet with mips, sampled within the current
 frame so the next never bleeds in). A flight never starts over a paused
-monitor. Switching him on sends him off within 3 s.
+monitor. "Santa flies over" (`santa-monitors`) takes the same choices as
+"Snow on" (`all`, `primary`, display numbers); if none of the monitors it
+names has snow, he flies over the ones that do. Switching him on sends him
+off within 3 s.
 
 ## Pausing and power
 
@@ -488,5 +491,3 @@ Short, so the same ideas are not tried again without a new reason.
 - Keeping the piles (bottom and on windows) across restarts; GNOME keeps the
   snow on windows that are still there.
 - Store apps can lose their window snow across a virtual desktop switch.
-- `santa-monitors` takes `all` or `primary` only (GNOME also takes connector
-  names).

@@ -119,14 +119,6 @@ impl Monitors {
     }
 }
 
-/// Which monitors Santa flies over (GNOME's `santa-monitors`, which also
-/// takes connector names; here only these two).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SantaMonitors {
-    All,
-    Primary,
-}
-
 /// Santa's sleigh crossing the screens every few minutes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SantaSettings {
@@ -136,7 +128,9 @@ pub struct SantaSettings {
     /// of him (0..1): 0 = he is in front of all of it, 1 = behind all of it.
     /// Snow drawn in front of windows is always in front of him too.
     pub front_snow: f64,
-    pub monitors: SantaMonitors,
+    /// Which monitors he flies over (GNOME's `santa-monitors`): the same
+    /// choices as `enabled-on-monitors`.
+    pub monitors: Monitors,
 }
 
 impl Default for SantaSettings {
@@ -150,7 +144,7 @@ impl Default for SantaSettings {
                 ..SantaParams::default()
             },
             front_snow: crate::core::layers::SANTA_FRONT as f64,
-            monitors: SantaMonitors::All,
+            monitors: Monitors::ALL,
         }
     }
 }
@@ -479,10 +473,7 @@ impl Settings {
                 )
             })
             .collect();
-        let santa_monitors = match sa.monitors {
-            SantaMonitors::All => "all",
-            SantaMonitors::Primary => "primary",
-        };
+        let santa_monitors = sa.monitors.to_text();
         let style = match s.style {
             Style::Classic => "classic",
             Style::Realistic => "realistic",
@@ -624,11 +615,7 @@ impl Settings {
                 "santa-size-min" => set(&mut o.santa.params.size_min, num(value)),
                 "santa-size-max" => set(&mut o.santa.params.size_max, num(value)),
                 "santa-snow-in-front" => set(&mut o.santa.front_snow, num(value)),
-                "santa-monitors" => match value {
-                    "all" => o.santa.monitors = SantaMonitors::All,
-                    "primary" => o.santa.monitors = SantaMonitors::Primary,
-                    _ => {}
-                },
+                "santa-monitors" => set(&mut o.santa.monitors, Monitors::parse(value)),
                 "wind" => set(&mut o.wind.enabled, flag(value)),
                 "wind-strength" => set(&mut o.wind.strength, num(value)),
                 "gusts-per-minute" => set(&mut o.wind.gusts_per_minute, num(value)),
@@ -1054,7 +1041,7 @@ mod tests {
         s.santa.params.size_min = 0.5;
         s.santa.params.size_max = 2.5;
         s.santa.front_snow = 0.6;
-        s.santa.monitors = SantaMonitors::Primary;
+        s.santa.monitors = Monitors::PRIMARY;
         s.pile.streams.opacity = 0.5;
         s.pile.streams.height_max = 30.0;
         s.pile.haze.height_min = 10.0;
@@ -1258,7 +1245,7 @@ mod tests {
         p.switch_style(Style::Classic);
         p.snow.density = 0.1;
         p.monitors = Monitors::display(2);
-        p.santa.monitors = SantaMonitors::Primary;
+        p.santa.monitors = Monitors(1 | 1 << 2);
         let p = p.sanitized();
         let text = file_to_text(&Settings::default(), &[Preset::new("Two", &p)]);
         let (_, back) = file_from_text(&text);
@@ -1266,7 +1253,7 @@ mod tests {
         s.apply_preset(&back[0].settings);
         assert_eq!(s.snow.density, 0.1);
         assert_eq!(s.monitors, Monitors::display(2));
-        assert_eq!(s.santa.monitors, SantaMonitors::Primary);
+        assert_eq!(s.santa.monitors, Monitors(1 | 1 << 2));
         s.switch_style(Style::Realistic);
         assert_eq!(s.snow.density, 0.7);
     }

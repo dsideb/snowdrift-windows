@@ -18,7 +18,7 @@ use snowdrift::core::ledges::{Ledges, WindowInfo};
 use snowdrift::core::particles::style_per_mpx;
 use snowdrift::core::rng::Rng;
 use snowdrift::core::santa::{Area, Pose, SANTA_SHEET, Santa};
-use snowdrift::core::settings::{SantaMonitors, Settings};
+use snowdrift::core::settings::Settings;
 use snowdrift::core::snowfield::{SnowField, Style};
 use snowdrift::core::spans::Rect;
 use snowdrift::core::spindrift::{MAX_INTENSITY, Spindrift};
@@ -442,12 +442,13 @@ impl App {
         };
         let dt = (now - self.santa_time).clamp(0.0, 0.25);
         self.santa_time = now;
-        let primary_only = self.settings.santa.monitors == SantaMonitors::Primary;
+        let chosen = self.settings.santa.monitors;
         let areas: Vec<Area> = if santa.flying() || santa.wait() <= dt {
-            self.overlays
-                .iter()
-                .filter(|o| o.visible)
-                .filter(|o| !primary_only || (o.monitor.rect.left == 0 && o.monitor.rect.top == 0))
+            let visible = || self.overlays.iter().filter(|o| o.visible);
+            // None of his monitors has snow: he flies over the ones that do.
+            let any = visible().any(|o| chosen.includes(o.monitor.number, o.monitor.primary));
+            visible()
+                .filter(|o| !any || chosen.includes(o.monitor.number, o.monitor.primary))
                 .map(|o| Area {
                     rect: rect(o.monitor.work),
                     scale: f64::from(o.monitor.scale),
