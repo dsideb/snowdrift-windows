@@ -130,9 +130,10 @@ const ID_PRESET_LIST: i32 = 610;
 const ID_LOAD: i32 = 611;
 const ID_SAVE_NEW: i32 = 612;
 const ID_SAVE: i32 = 613;
-const ID_DELETE: i32 = 614;
-const ID_PRESET_STATUS: i32 = 615;
-const ID_RENAME: i32 = 616;
+const ID_RENAME_BUTTON: i32 = 614;
+const ID_DELETE: i32 = 615;
+const ID_PRESET_STATUS: i32 = 616;
+const ID_RENAME: i32 = 617;
 /// Presets tab sizes, 96-DPI px.
 const TILE_H: i32 = 116;
 const TILE_GAP: i32 = 12;
@@ -1852,10 +1853,17 @@ fn build_presets(b: &mut Builder, heading_font: HFONT) {
     );
     b.button(ID_SAVE, "Save", bx, ly + 2 * BUTTON_H + 24, PRESET_BUTTON_W);
     b.button(
+        ID_RENAME_BUTTON,
+        "Rename",
+        bx,
+        ly + 3 * BUTTON_H + 32,
+        PRESET_BUTTON_W,
+    );
+    b.button(
         ID_DELETE,
         "Delete",
         bx,
-        ly + 3 * BUTTON_H + 32,
+        ly + 4 * BUTTON_H + 40,
         PRESET_BUTTON_W,
     );
     let sy = ly + PRESET_LIST_H + 10;
@@ -1906,10 +1914,10 @@ fn list_selection(hwnd: HWND) -> Option<usize> {
     usize::try_from(i).ok()
 }
 
-/// Load, Save and Delete need a selected preset.
+/// Load, Save, Rename and Delete need a selected preset.
 fn sync_preset_buttons(hwnd: HWND) {
     let any = list_selection(hwnd).is_some();
-    for id in [ID_LOAD, ID_SAVE, ID_DELETE] {
+    for id in [ID_LOAD, ID_SAVE, ID_RENAME_BUTTON, ID_DELETE] {
         let b = item(hwnd, id);
         unsafe {
             if IsWindowEnabled(b).as_bool() != any {
@@ -2877,6 +2885,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     (ID_SAVE_NEW, BN_CLICKED) => save_new_preset(hwnd),
                     (ID_SAVE, BN_CLICKED) => save_selected(hwnd),
                     (ID_DELETE, BN_CLICKED) => delete_selected(hwnd),
+                    // Same as F2 on the list.
+                    (ID_RENAME_BUTTON, BN_CLICKED) => {
+                        if let Some(i) = list_selection(hwnd) {
+                            start_rename(hwnd, i);
+                        }
+                    }
                     (ID_RENAME, EN_KILLFOCUS) => finish_rename(hwnd, true),
                     // IDOK (1): Enter. In a number box, apply what was typed;
                     // on the presets list, load the selected one.
