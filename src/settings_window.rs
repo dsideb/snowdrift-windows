@@ -22,39 +22,45 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use snowdrift::core::layers::Placement;
 use snowdrift::core::santa::limits as santa_limits;
 use snowdrift::core::settings::{
-    MAX_DIVISOR, Monitors, PileSettings, SantaMonitors, Settings, UiTheme, range,
+    BuiltIn, MAX_DIVISOR, Monitors, PileSettings, Preset, SantaMonitors, Settings, UiTheme,
+    clean_name, range,
 };
 use snowdrift::core::snowfield::Style;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
     CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect, GetDC,
-    GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT,
-    RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY, ScreenToClient,
-    SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    DT_WORDBREAK, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect, GetDC,
+    GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MapWindowPoints,
+    PAINTSTRUCT, RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY,
+    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Accessibility::{CAccPropServices, IAccPropServices, PROPID_ACC_NAME};
+use windows::Win32::UI::Accessibility::{
+    CAccPropServices, IAccPropServices, PROPID_ACC_DESCRIPTION, PROPID_ACC_NAME,
+};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Controls::{
     BST_CHECKED, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
     CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, ICC_BAR_CLASSES,
     ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, MEASUREITEMSTRUCT,
-    NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODS_COMBOBOXEDIT, ODS_SELECTED, ODT_COMBOBOX, TBCD_CHANNEL,
-    TBCD_THUMB, TBM_GETTHUMBRECT, TBM_SETPAGESIZE, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN,
-    TBM_SETTHUMBLENGTH, TBS_FIXEDLENGTH, TBS_NOTICKS, TRACKBAR_CLASSW,
+    NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODS_COMBOBOXEDIT, ODS_FOCUS, ODS_SELECTED, ODT_COMBOBOX,
+    ODT_LISTBOX, TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TBCD_CHANNEL, TBCD_THUMB, TBM_GETTHUMBRECT,
+    TBM_SETPAGESIZE, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBM_SETTHUMBLENGTH,
+    TBS_FIXEDLENGTH, TBS_NOTICKS, TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW,
+    TRACKBAR_CLASSW, TaskDialogIndirect,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, TME_LEAVE,
-    TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DOWN, VK_F4, VK_NEXT, VK_PRIOR, VK_SHIFT,
-    VK_TAB, VK_UP,
+    TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F4,
+    VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -77,6 +83,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_TOP, IDCANCEL, LB_ADDSTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETITEMRECT, LB_RESETCONTENT,
+    LB_SETCURSEL, LBN_DBLCLK, LBN_SELCHANGE, LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
+    LBS_OWNERDRAWFIXED, SWP_NOSIZE, SWP_SHOWWINDOW, WS_CLIPSIBLINGS,
+};
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use windows::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYUP, WM_RBUTTONDOWN};
@@ -112,6 +123,23 @@ const LABEL: i32 = 3000;
 const HEADING: i32 = 4000;
 const NOTE: i32 = 4500;
 const ID_TAB0: i32 = 500;
+/// The Presets tab: the built-in tiles (one per BuiltIn), the list, its
+/// buttons, the line saying what was done, and the box a name is typed in.
+const ID_TILE0: i32 = 600;
+const ID_PRESET_LIST: i32 = 610;
+const ID_LOAD: i32 = 611;
+const ID_SAVE_NEW: i32 = 612;
+const ID_SAVE: i32 = 613;
+const ID_RENAME_BUTTON: i32 = 614;
+const ID_DELETE: i32 = 615;
+const ID_PRESET_STATUS: i32 = 616;
+const ID_RENAME: i32 = 617;
+/// Presets tab sizes, 96-DPI px.
+const TILE_H: i32 = 116;
+const TILE_GAP: i32 = 12;
+const PRESET_ROW_H: i32 = 28;
+const PRESET_LIST_H: i32 = 7 * PRESET_ROW_H;
+const PRESET_BUTTON_W: i32 = 130;
 const ID_RESET: i32 = 400;
 const ID_CLOSE: i32 = 401;
 /// Posted to rebuild the window after the current message (theme change).
@@ -200,6 +228,8 @@ enum Row {
     Combo(i32, &'static str),
     Heading(&'static str),
     Note(&'static str),
+    /// The whole Presets tab (built by build_presets).
+    Presets,
 }
 
 struct Tab {
@@ -577,7 +607,13 @@ const APPLICATION_ROWS: &[Row] = &[
     Row::Note("To %LOCALAPPDATA%\\Snowdrift\\snowdrift.log, for troubleshooting."),
 ];
 
-static TABS: [Tab; 6] = [
+static TABS: [Tab; 7] = [
+    Tab {
+        name: "Presets",
+        rows: &[Row::Presets],
+        // Nothing of its own: Reset to defaults is hidden on this tab.
+        reset: |_, _| {},
+    },
     Tab {
         name: "Snow",
         rows: SNOW_ROWS,
@@ -853,6 +889,21 @@ impl AccNames {
         Self { service }
     }
 
+    /// Help text Narrator reads after the name.
+    fn describe(&self, hwnd: HWND, text: &str) {
+        if let Some(s) = &self.service {
+            unsafe {
+                let _ = s.SetHwndPropStr(
+                    hwnd,
+                    OBJID_CLIENT.0 as u32,
+                    CHILDID_SELF,
+                    PROPID_ACC_DESCRIPTION,
+                    &HSTRING::from(text),
+                );
+            }
+        }
+    }
+
     fn set(&self, hwnd: HWND, name: &str) {
         if let Some(s) = &self.service {
             unsafe {
@@ -886,6 +937,8 @@ struct State {
     boxes: Vec<(i32, RECT, usize)>,
     /// Bottom of the tab strip, px.
     tabs_bottom: i32,
+    /// The frame painted around the presets list, px.
+    list_frame: RECT,
     names: AccNames,
 }
 
@@ -899,6 +952,12 @@ thread_local! {
     /// The "Snow on" list's choices, from when the window was built (listing
     /// the monitors is too slow to repeat on every slider move).
     static MONITOR_CHOICES: RefCell<Vec<Monitors>> = const { RefCell::new(Vec::new()) };
+    /// The custom preset selected; kept across rebuilds.
+    static PRESET_SEL: Cell<Option<usize>> = const { Cell::new(None) };
+    /// What the Presets tab last did ("Preset "X" has been loaded.").
+    static STATUS: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The name box over a row being named, and that row.
+    static RENAMING: Cell<Option<(isize, usize)>> = const { Cell::new(None) };
 }
 
 fn with_state<R>(f: impl FnOnce(&State) -> R) -> Option<R> {
@@ -988,6 +1047,32 @@ pub fn dialog_message(msg: &MSG) -> bool {
                 if !f.is_invalid() {
                     let _ = InvalidateRect(Some(f), None, true);
                 }
+            }
+        }
+        // Naming a preset: Enter keeps the name, Esc the one it had.
+        if msg.message == WM_KEYDOWN
+            && let Some((edit, _)) = RENAMING.get()
+            && msg.hwnd.0 as isize == edit
+        {
+            let k = msg.wParam.0 as u16;
+            if k == VK_RETURN.0 || k == VK_ESCAPE.0 {
+                finish_rename(hwnd, k == VK_RETURN.0);
+                let _ = SetFocus(Some(item(hwnd, ID_PRESET_LIST)));
+                return true;
+            }
+        }
+        // On the presets list: Delete deletes (after asking), F2 renames.
+        if msg.message == WM_KEYDOWN && msg.hwnd == item(hwnd, ID_PRESET_LIST) {
+            let k = msg.wParam.0 as u16;
+            if k == VK_DELETE.0 {
+                delete_selected(hwnd);
+                return true;
+            }
+            if k == VK_F2.0 {
+                if let Some(i) = list_selection(hwnd) {
+                    start_rename(hwnd, i);
+                }
+                return true;
             }
         }
         // F4, Alt+Down or Alt+Up on a drop-down opens our list, not the native one.
@@ -1104,6 +1189,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             y: 0,
             tab: None,
             names: AccNames::new(),
+            list_frame: RECT::default(),
         };
 
         // The tab strip: radio buttons, one tab stop, arrows move between them.
@@ -1170,6 +1256,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                         headings += 1;
                         b.y += HEADING_H;
                     }
+                    Row::Presets => build_presets(&mut b, heading_font),
                     Row::Note(text) => {
                         b.child(
                             w!("STATIC"),
@@ -1195,6 +1282,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
         let children = std::mem::take(&mut b.children);
         let boxes = std::mem::take(&mut b.boxes);
         let names = std::mem::replace(&mut b.names, AccNames { service: None });
+        let list_frame = b.list_frame;
         STATE.with(|st| {
             *st.borrow_mut() = Some(State {
                 dpi,
@@ -1210,10 +1298,12 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 children,
                 boxes,
                 tabs_bottom: scale(TABS_Y + TAB_H, dpi),
+                list_frame,
                 names,
             })
         });
         sync_enabled(hwnd, &s);
+        fill_presets(hwnd);
         show_tab(hwnd, TAB.get());
 
         let mut rect = RECT {
@@ -1246,6 +1336,11 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
 /// Destroys the controls and GDI objects of the current layout.
 unsafe fn teardown() {
     crate::dropdown::close(false);
+    if let Some((edit, _)) = RENAMING.take() {
+        unsafe {
+            let _ = DestroyWindow(HWND(edit as *mut _));
+        }
+    }
     if let Some(st) = STATE.with(|st| st.borrow_mut().take()) {
         unsafe {
             for (c, _) in st.children {
@@ -1275,6 +1370,7 @@ struct Builder {
     /// The tab the controls go on (None: always shown).
     tab: Option<usize>,
     names: AccNames,
+    list_frame: RECT,
 }
 
 /// Drop-down list heights, 96-DPI px: the closed field (the control is 6 px
@@ -1689,6 +1785,497 @@ impl Builder {
     }
 }
 
+/// The Presets tab: the built-in tiles, the "Custom presets" heading, the
+/// list with its buttons, and the line saying what was done.
+fn build_presets(b: &mut Builder, heading_font: HFONT) {
+    let top = b.y;
+    let tile_w = (WIDTH - 2 * MARGIN - 2 * TILE_GAP) / 3;
+    for (i, preset) in BuiltIn::ALL.iter().enumerate() {
+        let x = MARGIN + i as i32 * (tile_w + TILE_GAP);
+        let t = b.child(
+            w!("BUTTON"),
+            preset.name(),
+            BS_PUSHBUTTON as u32 | WS_TABSTOP.0 | WS_GROUP.0,
+            ID_TILE0 + i as i32,
+            (x, top, tile_w, TILE_H),
+        );
+        b.names
+            .describe(t, &format!("Loads the {} preset", preset.name()));
+    }
+    let hy = top + TILE_H + 18;
+    let h = b.child(
+        w!("STATIC"),
+        "Custom presets",
+        SS_NOPREFIX,
+        HEADING,
+        (MARGIN, hy, 300, 22),
+    );
+    unsafe {
+        SendMessageW(
+            h,
+            WM_SETFONT,
+            Some(WPARAM(heading_font.0 as usize)),
+            Some(LPARAM(1)),
+        );
+    }
+    let ly = hy + 30;
+    let list_w = WIDTH - 2 * MARGIN - PRESET_BUTTON_W - 12;
+    let d = b.dpi;
+    b.list_frame = RECT {
+        left: scale(MARGIN, d),
+        top: scale(ly, d),
+        right: scale(MARGIN + list_w, d),
+        bottom: scale(ly + PRESET_LIST_H + 2, d),
+    };
+    let list = b.child(
+        w!("LISTBOX"),
+        "",
+        (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT) as u32
+            | WS_VSCROLL.0
+            | WS_TABSTOP.0
+            | WS_GROUP.0
+            | WS_CLIPSIBLINGS.0,
+        ID_PRESET_LIST,
+        (MARGIN + 1, ly + 1, list_w - 2, PRESET_LIST_H),
+    );
+    b.names.set(list, "Custom presets");
+    unsafe {
+        let _ = SetWindowSubclass(list, Some(preset_list_proc), 2, 0);
+    }
+    let bx = MARGIN + list_w + 12;
+    b.button(ID_LOAD, "Load", bx, ly, PRESET_BUTTON_W);
+    b.button(
+        ID_SAVE_NEW,
+        "Save as new",
+        bx,
+        ly + BUTTON_H + 16,
+        PRESET_BUTTON_W,
+    );
+    b.button(ID_SAVE, "Save", bx, ly + 2 * BUTTON_H + 24, PRESET_BUTTON_W);
+    b.button(
+        ID_RENAME_BUTTON,
+        "Rename",
+        bx,
+        ly + 3 * BUTTON_H + 32,
+        PRESET_BUTTON_W,
+    );
+    b.button(
+        ID_DELETE,
+        "Delete",
+        bx,
+        ly + 4 * BUTTON_H + 40,
+        PRESET_BUTTON_W,
+    );
+    let sy = ly + PRESET_LIST_H + 10;
+    let status = STATUS.with(|t| t.borrow().clone());
+    b.child(
+        w!("STATIC"),
+        &status,
+        SS_NOPREFIX,
+        ID_PRESET_STATUS,
+        (MARGIN, sy, WIDTH - 2 * MARGIN, 20),
+    );
+    b.y = sy + 20;
+}
+
+/// The list's names, from the saved presets, and its selection.
+fn fill_presets(hwnd: HWND) {
+    let list = item(hwnd, ID_PRESET_LIST);
+    if list.is_invalid() {
+        return;
+    }
+    let presets = store::presets();
+    unsafe {
+        SendMessageW(list, LB_RESETCONTENT, None, None);
+        for p in &presets {
+            let text = HSTRING::from(p.name.as_str());
+            SendMessageW(
+                list,
+                LB_ADDSTRING,
+                None,
+                Some(LPARAM(text.as_ptr() as isize)),
+            );
+        }
+        let sel = PRESET_SEL.get().filter(|&i| i < presets.len());
+        PRESET_SEL.set(sel);
+        SendMessageW(
+            list,
+            LB_SETCURSEL,
+            Some(WPARAM(sel.map_or(usize::MAX, |i| i))),
+            None,
+        );
+        let _ = InvalidateRect(Some(list), None, true);
+    }
+    sync_preset_buttons(hwnd);
+}
+
+fn list_selection(hwnd: HWND) -> Option<usize> {
+    let i = unsafe { SendMessageW(item(hwnd, ID_PRESET_LIST), LB_GETCURSEL, None, None).0 };
+    usize::try_from(i).ok()
+}
+
+/// Load, Save, Rename and Delete need a selected preset.
+fn sync_preset_buttons(hwnd: HWND) {
+    let any = list_selection(hwnd).is_some();
+    for id in [ID_LOAD, ID_SAVE, ID_RENAME_BUTTON, ID_DELETE] {
+        let b = item(hwnd, id);
+        unsafe {
+            if IsWindowEnabled(b).as_bool() != any {
+                let _ = EnableWindow(b, any);
+                let _ = InvalidateRect(Some(b), None, true);
+            }
+        }
+    }
+}
+
+/// Shows (and has Narrator say) what the Presets tab just did.
+fn set_status(hwnd: HWND, text: String) {
+    let label = item(hwnd, ID_PRESET_STATUS);
+    unsafe {
+        let _ = SetWindowTextW(label, &HSTRING::from(text.as_str()));
+        let _ = InvalidateRect(Some(label), None, true);
+    }
+    uia::notify(label, &text);
+    STATUS.with(|t| *t.borrow_mut() = text);
+}
+
+/// Everything but the Application tab from `p`; the other tabs follow.
+fn load_preset(hwnd: HWND, name: &str, p: &Settings) {
+    finish_rename(hwnd, true);
+    store::update(|s| s.apply_preset(p));
+    let monitors = store::current().monitors;
+    if MONITOR_CHOICES.with(|c| c.borrow().contains(&monitors)) {
+        refresh(hwnd);
+    } else {
+        // A display list "Snow on" does not offer yet: rebuild its choices.
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_REBUILD, WPARAM(0), LPARAM(0)) };
+    }
+    set_status(
+        hwnd,
+        format!("Preset \u{201c}{name}\u{201d} has been loaded."),
+    );
+}
+
+fn load_selected(hwnd: HWND) {
+    let presets = store::presets();
+    if let Some(p) = list_selection(hwnd).and_then(|i| presets.get(i)) {
+        load_preset(hwnd, &p.name, &p.settings);
+    }
+}
+
+/// The current settings as a new preset at the end of the list, selected,
+/// with its name ready to type over.
+fn save_new_preset(hwnd: HWND) {
+    finish_rename(hwnd, true);
+    let mut presets = store::presets();
+    let mut n = presets.len() + 1;
+    while presets
+        .iter()
+        .any(|p| p.name == format!("Custom preset {n}"))
+    {
+        n += 1;
+    }
+    let name = format!("Custom preset {n}");
+    presets.push(Preset::new(&name, &store::current()));
+    let i = presets.len() - 1;
+    store::set_presets(presets);
+    PRESET_SEL.set(Some(i));
+    fill_presets(hwnd);
+    set_status(
+        hwnd,
+        format!("Preset \u{201c}{name}\u{201d} has been saved."),
+    );
+    start_rename(hwnd, i);
+}
+
+/// The current settings replace the selected preset's (its name stays).
+fn save_selected(hwnd: HWND) {
+    finish_rename(hwnd, true);
+    let Some(i) = list_selection(hwnd) else {
+        return;
+    };
+    let mut presets = store::presets();
+    let Some(p) = presets.get_mut(i) else { return };
+    *p = Preset::new(&p.name, &store::current());
+    let name = p.name.clone();
+    store::set_presets(presets);
+    set_status(
+        hwnd,
+        format!("Preset \u{201c}{name}\u{201d} has been saved."),
+    );
+}
+
+/// Deletes the selected preset once the user says yes.
+fn delete_selected(hwnd: HWND) {
+    finish_rename(hwnd, true);
+    let Some(i) = list_selection(hwnd) else {
+        return;
+    };
+    let mut presets = store::presets();
+    let Some(name) = presets.get(i).map(|p| p.name.clone()) else {
+        return;
+    };
+    if !confirm_delete(hwnd, &name) {
+        return;
+    }
+    presets.remove(i);
+    let left = presets.len();
+    store::set_presets(presets);
+    // The next one down (or the new last one) is selected.
+    PRESET_SEL.set(if left == 0 {
+        None
+    } else {
+        Some(i.min(left - 1))
+    });
+    fill_presets(hwnd);
+    set_status(
+        hwnd,
+        format!("Preset \u{201c}{name}\u{201d} has been deleted."),
+    );
+}
+
+/// "Delete the preset "X"?" with Delete and Cancel (Cancel by default).
+fn confirm_delete(hwnd: HWND, name: &str) -> bool {
+    const DELETE: i32 = 100;
+    let question = HSTRING::from(format!("Delete the preset \u{201c}{name}\u{201d}?"));
+    let buttons = [
+        TASKDIALOG_BUTTON {
+            nButtonID: DELETE,
+            pszButtonText: w!("Delete"),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: IDCANCEL.0,
+            pszButtonText: w!("Cancel"),
+        },
+    ];
+    let config = TASKDIALOGCONFIG {
+        cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: hwnd,
+        dwFlags: TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ALLOW_DIALOG_CANCELLATION,
+        pszWindowTitle: w!("Snowdrift settings"),
+        pszMainInstruction: PCWSTR(question.as_ptr()),
+        pszContent: w!("This cannot be undone."),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: IDCANCEL.0,
+        ..Default::default()
+    };
+    let mut pressed = 0;
+    unsafe {
+        TaskDialogIndirect(&config, Some(&mut pressed), None, None).is_ok() && pressed == DELETE
+    }
+}
+
+/// A name box over row `i`, its text selected, so typing names the preset.
+fn start_rename(hwnd: HWND, i: usize) {
+    finish_rename(hwnd, true);
+    let list = item(hwnd, ID_PRESET_LIST);
+    let Some((font, dpi)) = with_state(|st| (st.font, st.dpi)) else {
+        return;
+    };
+    let Some(name) = store::presets().get(i).map(|p| p.name.clone()) else {
+        return;
+    };
+    unsafe {
+        let mut r = RECT::default();
+        if SendMessageW(
+            list,
+            LB_GETITEMRECT,
+            Some(WPARAM(i)),
+            Some(LPARAM(&mut r as *mut RECT as isize)),
+        )
+        .0 < 0
+        {
+            return;
+        }
+        let mut pts = [
+            POINT {
+                x: r.left,
+                y: r.top,
+            },
+            POINT {
+                x: r.right,
+                y: r.bottom,
+            },
+        ];
+        MapWindowPoints(Some(list), Some(hwnd), &mut pts);
+        let pad = scale(12, dpi);
+        let eh = scale(20, dpi);
+        let Ok(edit) = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("EDIT"),
+            &HSTRING::from(name.as_str()),
+            WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_CHILD | WS_TABSTOP,
+            pts[0].x + pad,
+            (pts[0].y + pts[1].y - eh) / 2,
+            pts[1].x - pts[0].x - 2 * pad,
+            eh,
+            Some(hwnd),
+            Some(HMENU(ID_RENAME as isize as *mut _)),
+            None,
+            None,
+        ) else {
+            return;
+        };
+        SendMessageW(
+            edit,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
+        // EM_LIMITTEXT, then above the list.
+        SendMessageW(
+            edit,
+            0x00C5,
+            Some(WPARAM(snowdrift::core::settings::PRESET_NAME_MAX)),
+            None,
+        );
+        with_state(|st| st.names.set(edit, "Preset name"));
+        RENAMING.set(Some((edit.0 as isize, i)));
+        let _ = SetWindowPos(
+            edit,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = SetFocus(Some(edit));
+        SendMessageW(edit, 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1))); // EM_SETSEL
+    }
+}
+
+/// Ends naming: `keep` takes what was typed (unless empty), else the name stays.
+fn finish_rename(hwnd: HWND, keep: bool) {
+    // Taken first: destroying the focused box comes back here (EN_KILLFOCUS).
+    let Some((edit, i)) = RENAMING.take() else {
+        return;
+    };
+    let edit = HWND(edit as *mut _);
+    let typed = clean_name(&window_text(edit));
+    unsafe {
+        let _ = DestroyWindow(edit);
+    }
+    let mut presets = store::presets();
+    if keep
+        && !typed.is_empty()
+        && let Some(p) = presets.get_mut(i)
+        && p.name != typed
+    {
+        p.name = typed;
+        store::set_presets(presets);
+        fill_presets(hwnd);
+    }
+    let _ = unsafe { InvalidateRect(Some(item(hwnd, ID_PRESET_LIST)), None, true) };
+}
+
+/// A custom preset's row: its name, the selected one on a soft accent.
+unsafe fn draw_preset_item(d: &DRAWITEMSTRUCT) {
+    let Some((p, dpi, font)) = with_state(|st| (st.palette, st.dpi, st.font)) else {
+        return;
+    };
+    if d.itemID == u32::MAX {
+        fill(d.hDC, &d.rcItem, p.field);
+        return;
+    }
+    let selected = d.itemState.0 & ODS_SELECTED.0 != 0;
+    let renaming = RENAMING.get().is_some_and(|(_, i)| i == d.itemID as usize);
+    let back = if selected && !renaming {
+        p.field.mix(p.accent, 0.28)
+    } else {
+        p.field
+    };
+    fill(d.hDC, &d.rcItem, back);
+    unsafe {
+        let len = SendMessageW(d.hwndItem, 0x018A, Some(WPARAM(d.itemID as usize)), None).0; // LB_GETTEXTLEN
+        let mut buf = vec![0u16; len.max(0) as usize + 1];
+        let n = SendMessageW(
+            d.hwndItem,
+            0x0189, // LB_GETTEXT
+            Some(WPARAM(d.itemID as usize)),
+            Some(LPARAM(buf.as_mut_ptr() as isize)),
+        )
+        .0;
+        let name = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        let old = SelectObject(d.hDC, HGDIOBJ(font.0));
+        let tr = RECT {
+            left: d.rcItem.left + scale(12, dpi),
+            right: d.rcItem.right - scale(8, dpi),
+            ..d.rcItem
+        };
+        if !renaming {
+            draw_text(d.hDC, &name, &tr, p.text, false);
+        }
+        SelectObject(d.hDC, old);
+        if d.itemState.0 & ODS_FOCUS.0 != 0 && KEYBOARD.get() {
+            SetTextColor(d.hDC, p.text.colorref());
+            SetBkColor(d.hDC, back.colorref());
+            let _ = DrawFocusRect(d.hDC, &d.rcItem);
+        }
+    }
+}
+
+/// The presets list: with no presets, a grey line saying how to make one.
+unsafe extern "system" fn preset_list_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT if SendMessageW(hwnd, LB_GETCOUNT, None, None).0 == 0 => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                if let Some((p, dpi, font)) = with_state(|st| (st.palette, st.dpi, st.font)) {
+                    fill(hdc, &rc, p.field);
+                    let old = SelectObject(hdc, HGDIOBJ(font.0));
+                    SetBkMode(hdc, TRANSPARENT);
+                    SetTextColor(hdc, p.secondary.colorref());
+                    let mut tr = RECT {
+                        left: rc.left + scale(24, dpi),
+                        right: rc.right - scale(24, dpi),
+                        top: rc.top + scale(PRESET_LIST_H / 2 - 20, dpi),
+                        bottom: rc.bottom,
+                    };
+                    let mut text: Vec<u16> =
+                        "No custom presets yet. Save as new keeps the current settings here."
+                            .encode_utf16()
+                            .collect();
+                    DrawTextW(
+                        hdc,
+                        &mut text,
+                        &mut tr,
+                        DT_CENTER | DT_WORDBREAK | DT_NOPREFIX,
+                    );
+                    SelectObject(hdc, old);
+                }
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                // The frame around the list shows the focus.
+                let parent =
+                    windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).unwrap_or_default();
+                if let Some(r) = with_state(|st| st.list_frame) {
+                    let _ = InvalidateRect(Some(parent), Some(&r), true);
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(hwnd, Some(preset_list_proc), 2);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
 /// Selects `index`, only when it changes: CB_SETCURSEL repaints the combo
 /// every time, which flickered it on each step of a slider drag.
 fn set_combo(cb: HWND, index: usize) {
@@ -1708,13 +2295,25 @@ fn item(hwnd: HWND, id: i32) -> HWND {
 /// Shows tab `i` and hides the others' controls.
 fn show_tab(hwnd: HWND, i: usize) {
     let i = i.min(TABS.len() - 1);
+    if i != 0 {
+        finish_rename(hwnd, true);
+    }
     let before = TAB.replace(i);
     with_state(|st| unsafe {
+        let reset = item(hwnd, ID_RESET);
         for &(h, tab) in &st.children {
             if let Some(t) = tab {
                 let _ = ShowWindow(h, if t == i { SW_SHOW } else { SW_HIDE });
             } else {
-                let _ = ShowWindow(h, SW_SHOW);
+                // The Presets tab has nothing to reset.
+                let _ = ShowWindow(
+                    h,
+                    if h == reset && i == 0 {
+                        SW_HIDE
+                    } else {
+                        SW_SHOW
+                    },
+                );
             }
         }
         st.names.set(
@@ -1880,8 +2479,8 @@ pub(crate) fn draw_text(hdc: HDC, text: &str, r: &RECT, color: Rgb, centre: bool
 unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
     let id = cd.hdr.idFrom as i32;
     let ctrl = cd.hdr.hwndFrom;
-    let Some((p, dpi, font, tab_font)) =
-        with_state(|st| (st.palette, st.dpi, st.font, st.tab_font))
+    let Some((p, dpi, font, tab_font, heading_font)) =
+        with_state(|st| (st.palette, st.dpi, st.font, st.tab_font, st.heading_font))
     else {
         return LRESULT(CDRF_DODEFAULT as isize);
     };
@@ -1992,7 +2591,45 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                 SetBkColor(hdc, p.bg.colorref());
                 let _ = DrawFocusRect(hdc, &fr);
             }
-        } else if id == ID_RESET || id == ID_CLOSE {
+        } else if (ID_TILE0..ID_TILE0 + BuiltIn::ALL.len() as i32).contains(&id) {
+            // A built-in preset: a flat tile, its icon above its name.
+            let face = if pressed {
+                p.bg.mix(p.text, 0.16)
+            } else if hot {
+                p.bg.mix(p.text, 0.09)
+            } else {
+                p.bg.mix(p.text, 0.04)
+            };
+            fill(hdc, &rc, face);
+            if let Some(c) = Canvas::new(hdc) {
+                let (x, y) = (rc.left as f32, rc.top as f32);
+                let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
+                if focus {
+                    c.stroke_round(x, y, w, h, 0.0, 2.0 * k, p.text);
+                } else if hot {
+                    c.stroke_round(x, y, w, h, 0.0, k.round().max(1.0), p.secondary);
+                }
+                let size = 48.0 * k;
+                crate::ui_draw::preset_icon(
+                    &c,
+                    (id - ID_TILE0) as usize,
+                    x + (w - size) / 2.0,
+                    y + 18.0 * k,
+                    size,
+                    p.text,
+                    p.accent,
+                    face,
+                );
+            }
+            let old = SelectObject(hdc, HGDIOBJ(heading_font.0));
+            let tr = RECT {
+                top: rc.top + scale(74, dpi),
+                bottom: rc.bottom - scale(10, dpi),
+                ..rc
+            };
+            draw_text(hdc, &text, &tr, p.text, true);
+            SelectObject(hdc, old);
+        } else if id == ID_RESET || id == ID_CLOSE || (ID_LOAD..=ID_DELETE).contains(&id) {
             let face = if pressed { p.button_pressed } else { p.button };
             fill(hdc, &rc, face);
             let edge = if focus {
@@ -2088,6 +2725,18 @@ unsafe fn paint(hwnd: HWND) {
             };
             fill(hdc, &line, p.divider);
             if let Some(c) = Canvas::new(hdc) {
+                let r = st.list_frame;
+                if tab == 0 && r.right > r.left {
+                    let edge = if focused == ID_PRESET_LIST {
+                        p.accent
+                    } else {
+                        p.track
+                    };
+                    let (x, y) = (r.left as f32, r.top as f32);
+                    let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+                    let width = (st.dpi as f32 / 96.0).round().max(1.0);
+                    c.stroke_round(x, y, w, h, 0.0, width, edge);
+                }
                 for (id, r, t) in &st.boxes {
                     if *t != tab {
                         continue;
@@ -2123,7 +2772,9 @@ unsafe fn control_colour(msg: u32, hdc: HDC, ctrl: HWND) -> LRESULT {
     let s = store::current();
     let (text, back, brush) = match msg {
         WM_CTLCOLOREDIT => (p.text, p.field, field),
+        WM_CTLCOLORLISTBOX if id == ID_PRESET_LIST => (p.text, p.field, field),
         WM_CTLCOLORLISTBOX => (p.text, p.list, list),
+        _ if id == ID_PRESET_STATUS => (p.secondary, p.bg, bg),
         // A disabled number box.
         _ if (EDIT..UNIT).contains(&id) => (p.disabled, p.field, field),
         _ if (UNIT..HEADING).contains(&id) => {
@@ -2219,10 +2870,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         // Select all, so typing replaces the value.
                         SendMessageW(ctrl, 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1))); // EM_SETSEL
                     }
-                    // IDOK (1): Enter. In a number box, apply what was typed.
+                    (t, BN_CLICKED)
+                        if (ID_TILE0..ID_TILE0 + BuiltIn::ALL.len() as i32).contains(&t) =>
+                    {
+                        let b = BuiltIn::ALL[(t - ID_TILE0) as usize];
+                        load_preset(hwnd, b.name(), &b.settings());
+                    }
+                    (ID_PRESET_LIST, LBN_SELCHANGE) => {
+                        finish_rename(hwnd, true);
+                        PRESET_SEL.set(list_selection(hwnd));
+                        sync_preset_buttons(hwnd);
+                    }
+                    (ID_PRESET_LIST, LBN_DBLCLK) | (ID_LOAD, BN_CLICKED) => load_selected(hwnd),
+                    (ID_SAVE_NEW, BN_CLICKED) => save_new_preset(hwnd),
+                    (ID_SAVE, BN_CLICKED) => save_selected(hwnd),
+                    (ID_DELETE, BN_CLICKED) => delete_selected(hwnd),
+                    // Same as F2 on the list.
+                    (ID_RENAME_BUTTON, BN_CLICKED) => {
+                        if let Some(i) = list_selection(hwnd) {
+                            start_rename(hwnd, i);
+                        }
+                    }
+                    (ID_RENAME, EN_KILLFOCUS) => finish_rename(hwnd, true),
+                    // IDOK (1): Enter. In a number box, apply what was typed;
+                    // on the presets list, load the selected one.
                     (1, _) => {
                         let f = GetDlgCtrlID(GetFocus());
-                        if (EDIT..UNIT).contains(&f) {
+                        if f == ID_PRESET_LIST {
+                            load_selected(hwnd);
+                        } else if (EDIT..UNIT).contains(&f) {
                             commit_edit(hwnd, f - EDIT);
                             SendMessageW(item(hwnd, f), 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1)));
                         }
@@ -2253,7 +2929,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_MEASUREITEM => {
                 let m = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
-                if m.CtlType == ODT_COMBOBOX {
+                if m.CtlType == ODT_LISTBOX {
+                    m.itemHeight = scale(PRESET_ROW_H, GetDpiForWindow(hwnd)) as u32;
+                } else if m.CtlType == ODT_COMBOBOX {
                     let dpi = GetDpiForWindow(hwnd);
                     let h = if m.itemID == u32::MAX {
                         COMBO_FIELD_H
@@ -2269,6 +2947,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // The closed field is painted by combo_proc, never here.
                 if d.CtlType == ODT_COMBOBOX && d.itemState.0 & ODS_COMBOBOXEDIT.0 == 0 {
                     draw_list_item(d);
+                } else if d.CtlType == ODT_LISTBOX {
+                    draw_preset_item(d);
                 }
                 LRESULT(1)
             }

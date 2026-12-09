@@ -1,6 +1,7 @@
 //! The live settings, shared by the tray, the settings window and the snow,
-//! and where they are kept: `%APPDATA%\Snowdrift\settings.ini`, plus the
-//! "start with Windows" entry under HKCU\...\Run.
+//! and where they are kept: `%APPDATA%\Snowdrift\settings.ini` (with the
+//! saved presets at its end), plus the "start with Windows" entry under
+//! HKCU\...\Run.
 //!
 //! Everything runs on one thread; the mutex only makes the statics safe to
 //! declare. Writers call `update()`, which flags the change; the frame loop
@@ -10,7 +11,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use snowdrift::core::settings::Settings;
+use snowdrift::core::settings::{
+    Preset, Settings, file_from_text, file_has_unknown_keys, file_to_text,
+};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
@@ -19,6 +22,8 @@ use windows::core::{HSTRING, w};
 
 static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| Mutex::new(Settings::default()));
 static CHANGED: AtomicBool = AtomicBool::new(false);
+/// The presets saved on the Presets tab, in the list's order.
+static PRESETS: LazyLock<Mutex<Vec<Preset>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub fn current() -> Settings {
     *SETTINGS.lock().unwrap_or_else(|e| e.into_inner())
@@ -37,6 +42,16 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
     CHANGED.store(true, Ordering::Relaxed);
 }
 
+pub fn presets() -> Vec<Preset> {
+    PRESETS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Replaces the saved presets and writes the file at once.
+pub fn set_presets(presets: Vec<Preset>) {
+    *PRESETS.lock().unwrap_or_else(|e| e.into_inner()) = presets;
+    save(&current());
+}
+
 /// True once after each `update()`.
 pub fn take_changed() -> bool {
     CHANGED.swap(false, Ordering::Relaxed)
@@ -50,10 +65,11 @@ pub fn load() -> Settings {
     let Some(text) = settings_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
         return Settings::default();
     };
-    let s = Settings::from_text(&text);
+    let (s, presets) = file_from_text(&text);
+    *PRESETS.lock().unwrap_or_else(|e| e.into_inner()) = presets;
     // Rewrite a file that still holds removed settings, so it lists only
     // what the app uses.
-    if Settings::has_unknown_keys(&text) {
+    if file_has_unknown_keys(&text) {
         save(&s);
     }
     s
@@ -67,7 +83,7 @@ pub fn save(s: &Settings) {
         .and_then(|()| {
             // Write then rename, so a crash never leaves half a file.
             let tmp = path.with_extension("ini.tmp");
-            std::fs::write(&tmp, s.to_text())?;
+            std::fs::write(&tmp, file_to_text(s, &presets()))?;
             std::fs::rename(&tmp, &path)
         });
     if let Err(e) = result {
