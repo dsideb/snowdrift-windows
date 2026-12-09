@@ -581,6 +581,10 @@ impl Settings {
         let mut o = Settings::default();
         for line in text.lines() {
             let line = line.trim();
+            // The saved presets follow, in sections of their own.
+            if line.starts_with('[') {
+                break;
+            }
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
                 continue;
             }
@@ -689,6 +693,7 @@ impl Settings {
         let keys = |t: &str| -> Vec<String> {
             t.lines()
                 .map(str::trim)
+                .take_while(|l| !l.starts_with('['))
                 .filter(|l| !l.starts_with('#') && !l.starts_with(';'))
                 .filter_map(|l| l.split_once('=').map(|(k, _)| k.trim().to_string()))
                 .collect()
@@ -710,6 +715,219 @@ fn set<T>(slot: &mut T, value: Option<T>) {
     if let Some(v) = value {
         *slot = v;
     }
+}
+
+/// The Application tab's keys, and the tray's pause: a preset leaves these
+/// alone (Nicolas, 2026-12-09: a preset covers everything else).
+const APP_KEYS: [&str; 6] = [
+    "frame-divisor",
+    "pause-on-battery",
+    "pause-without-animations",
+    "debug-stats",
+    "settings-theme",
+    "paused",
+];
+
+/// The longest preset name kept, in characters.
+pub const PRESET_NAME_MAX: usize = 64;
+
+/// A preset the user saved on the Presets tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preset {
+    pub name: String,
+    /// Only what `apply_preset` takes counts; the Application tab's values
+    /// are the defaults.
+    pub settings: Settings,
+}
+
+impl Preset {
+    /// A preset of everything in `s` but the Application tab's settings.
+    pub fn new(name: &str, s: &Settings) -> Self {
+        let mut settings = Settings::default();
+        settings.apply_preset(s);
+        Preset {
+            name: clean_name(name),
+            settings,
+        }
+    }
+}
+
+/// One line, no control characters, trimmed, at most PRESET_NAME_MAX characters.
+pub fn clean_name(name: &str) -> String {
+    let one_line: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    one_line
+        .trim()
+        .chars()
+        .take(PRESET_NAME_MAX)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// The presets that come with the app (Nicolas, 2026-12-09: each is the
+/// defaults with a few changes; he will tune the numbers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltIn {
+    SilentNight,
+    SnugAtHome,
+    BlizzardHygge,
+}
+
+impl BuiltIn {
+    pub const ALL: [BuiltIn; 3] = [
+        BuiltIn::SilentNight,
+        BuiltIn::SnugAtHome,
+        BuiltIn::BlizzardHygge,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BuiltIn::SilentNight => "Silent Night",
+            BuiltIn::SnugAtHome => "Snug at home",
+            BuiltIn::BlizzardHygge => "Blizzard hygge",
+        }
+    }
+
+    pub fn settings(self) -> Settings {
+        let mut s = Settings::default();
+        match self {
+            // Classic, calmer and slower, less snow.
+            BuiltIn::SilentNight => {
+                s.snow.density = 0.18;
+                s.snow.fall_speed = 0.65;
+                s.wind.strength = 25.0;
+                s.wind.gusts_per_minute = 2.0;
+            }
+            // The defaults, in the Realistic style.
+            BuiltIn::SnugAtHome => s.switch_style(Style::Realistic),
+            // More, longer and stronger gusts (gust strength follows the
+            // wind strength), more and bigger snow.
+            BuiltIn::BlizzardHygge => {
+                s.snow.density = 0.45;
+                s.snow.size = 1.4;
+                s.wind.strength = 100.0;
+                s.wind.gusts_per_minute = 6.0;
+                s.wind.gust_seconds = 8.0;
+            }
+        }
+        s.sanitized()
+    }
+}
+
+impl Settings {
+    /// Takes everything from `p` except the Application tab's settings
+    /// (and the tray's pause), which stay as they are.
+    pub fn apply_preset(&mut self, p: &Settings) {
+        let keep = *self;
+        *self = Settings {
+            frame_divisor: keep.frame_divisor,
+            pause_on_battery: keep.pause_on_battery,
+            pause_without_animations: keep.pause_without_animations,
+            debug_stats: keep.debug_stats,
+            ui_theme: keep.ui_theme,
+            paused: keep.paused,
+            ..*p
+        };
+        *self = self.sanitized();
+    }
+
+    /// The lines a preset section keeps: all but the Application tab's keys.
+    fn preset_text(&self) -> String {
+        self.to_text()
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter(|l| !APP_KEYS.contains(&line_key(l)))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    }
+}
+
+fn line_key(line: &str) -> &str {
+    line.split_once('=').map_or("", |(k, _)| k.trim())
+}
+
+/// The keys in `text`, comments and blank lines left out.
+fn keys_in(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with(';'))
+        .map(line_key)
+        .collect()
+}
+
+/// The settings file split into its parts: the settings before the first
+/// section, then each section's name and text.
+fn sections(text: &str) -> (String, Vec<(String, String)>) {
+    let mut main = String::new();
+    let mut rest: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            rest.push((t[1..t.len() - 1].trim().to_ascii_lowercase(), String::new()));
+            continue;
+        }
+        let part = match rest.last_mut() {
+            Some((_, body)) => body,
+            None => &mut main,
+        };
+        part.push_str(line);
+        part.push('\n');
+    }
+    (main, rest)
+}
+
+/// Reads the whole settings file: the settings and the saved presets.
+/// Sections other than `[preset]` are ignored.
+pub fn file_from_text(text: &str) -> (Settings, Vec<Preset>) {
+    let (main, rest) = sections(text);
+    let settings = Settings::from_text(&main);
+    let presets = rest
+        .iter()
+        .filter(|(name, _)| name == "preset")
+        .enumerate()
+        .map(|(i, (_, body))| {
+            let name = body
+                .lines()
+                .find(|l| line_key(l) == "name")
+                .and_then(|l| l.split_once('='))
+                .map(|(_, v)| clean_name(v))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| format!("Custom preset {}", i + 1));
+            Preset::new(&name, &Settings::from_text(body))
+        })
+        .collect();
+    (settings, presets)
+}
+
+/// The whole settings file: the settings, then a `[preset]` section for each
+/// saved preset, in the list's order.
+pub fn file_to_text(s: &Settings, presets: &[Preset]) -> String {
+    let mut text = s.to_text();
+    for p in presets {
+        text.push_str(&format!(
+            "\n[preset]\nname = {}\n{}",
+            p.name,
+            p.settings.preset_text()
+        ));
+    }
+    text
+}
+
+/// Whether the file has anything a rewrite would drop: keys the app no
+/// longer saves, in the settings or in a preset, or an unknown section.
+pub fn file_has_unknown_keys(text: &str) -> bool {
+    let (main, rest) = sections(text);
+    if Settings::has_unknown_keys(&main) {
+        return true;
+    }
+    let known = Settings::default().preset_text();
+    let mut known = keys_in(&known);
+    known.push("name");
+    rest.iter()
+        .any(|(name, body)| name != "preset" || keys_in(body).iter().any(|k| !known.contains(k)))
 }
 
 #[cfg(test)]
@@ -892,5 +1110,125 @@ mod tests {
         assert_eq!(s.snow.density, 0.8);
         s.reset_style();
         assert_eq!(s.style_settings(), StyleSettings::defaults(Style::Classic));
+    }
+
+    #[test]
+    fn presets_round_trip_after_the_settings() {
+        let s = Settings {
+            frame_divisor: 3,
+            ..Settings::default()
+        };
+        let mut p = BuiltIn::BlizzardHygge.settings();
+        p.monitors = Monitors::PRIMARY;
+        let presets = vec![
+            Preset::new("Evening = flurry", &p),
+            Preset::new("Calm", &BuiltIn::SilentNight.settings()),
+        ];
+        let text = file_to_text(&s, &presets);
+        let (s2, presets2) = file_from_text(&text);
+        assert_eq!(s2, s);
+        assert_eq!(presets2, presets);
+        assert_eq!(presets2[0].name, "Evening = flurry");
+        assert!(!file_has_unknown_keys(&text));
+        // The settings never take a preset's values.
+        assert_eq!(Settings::from_text(&text), s);
+    }
+
+    #[test]
+    fn presets_leave_the_application_tab_alone() {
+        let mut s = Settings {
+            frame_divisor: 1,
+            pause_on_battery: false,
+            ui_theme: UiTheme::Dark,
+            debug_stats: true,
+            paused: true,
+            ..Settings::default()
+        };
+        let before = s;
+        let p = BuiltIn::BlizzardHygge.settings();
+        s.apply_preset(&p);
+        assert_eq!(s.frame_divisor, 1);
+        assert!(!s.pause_on_battery && s.debug_stats && s.paused);
+        assert_eq!(s.ui_theme, UiTheme::Dark);
+        assert_eq!(s.wind, p.wind);
+        assert_eq!(s.snow, p.snow);
+        assert_ne!(s, before);
+        let text = Preset::new("x", &p).settings.preset_text();
+        for k in APP_KEYS {
+            assert!(!text.contains(k), "{k}");
+        }
+        // Every other setting is in a preset.
+        let all = Settings::default().to_text();
+        assert_eq!(keys_in(&text).len() + APP_KEYS.len(), keys_in(&all).len());
+    }
+
+    #[test]
+    fn presets_keep_both_styles_and_monitors() {
+        let mut p = Settings::default();
+        p.switch_style(Style::Realistic);
+        p.snow.density = 0.7;
+        p.switch_style(Style::Classic);
+        p.snow.density = 0.1;
+        p.monitors = Monitors::display(2);
+        p.santa.monitors = SantaMonitors::Primary;
+        let p = p.sanitized();
+        let text = file_to_text(&Settings::default(), &[Preset::new("Two", &p)]);
+        let (_, back) = file_from_text(&text);
+        let mut s = Settings::default();
+        s.apply_preset(&back[0].settings);
+        assert_eq!(s.snow.density, 0.1);
+        assert_eq!(s.monitors, Monitors::display(2));
+        assert_eq!(s.santa.monitors, SantaMonitors::Primary);
+        s.switch_style(Style::Realistic);
+        assert_eq!(s.snow.density, 0.7);
+    }
+
+    #[test]
+    fn preset_sections_are_cleaned_on_rewrite() {
+        let text = "wind-strength = 70\n\n[preset]\nname = Old\nwind-strength = 90\nquality = smooth\n\n[preset]\nwind = false\n\n[window]\nx = 3\n";
+        assert!(file_has_unknown_keys(text));
+        let (s, presets) = file_from_text(text);
+        assert_eq!(s.wind.strength, 70.0);
+        assert_eq!(presets.len(), 2);
+        assert_eq!(presets[0].name, "Old");
+        assert_eq!(presets[0].settings.wind.strength, 90.0);
+        // Missing keys take their defaults.
+        assert_eq!(presets[0].settings.pile, Settings::default().pile);
+        assert_eq!(presets[1].name, "Custom preset 2");
+        assert!(!presets[1].settings.wind.enabled);
+        let rewritten = file_to_text(&s, &presets);
+        assert!(!file_has_unknown_keys(&rewritten));
+        assert!(!rewritten.contains("quality") && !rewritten.contains("[window]"));
+    }
+
+    #[test]
+    fn preset_names_are_one_short_line() {
+        assert_eq!(clean_name("  a\nb\tc  "), "a b c");
+        assert_eq!(
+            clean_name(&"x".repeat(100)).chars().count(),
+            PRESET_NAME_MAX
+        );
+        assert_eq!(clean_name("   "), "");
+    }
+
+    #[test]
+    fn built_ins_follow_nicolas_description() {
+        let d = Settings::default();
+        let snug = BuiltIn::SnugAtHome.settings();
+        assert_eq!(snug.snow.style, Style::Realistic);
+        assert_eq!(snug.wind, d.wind);
+        assert_eq!(snug.pile, d.pile);
+        let calm = BuiltIn::SilentNight.settings();
+        assert_eq!(calm.snow.style, Style::Classic);
+        assert!(calm.wind.strength < d.wind.strength);
+        assert!(calm.snow.fall_speed < d.snow.fall_speed && calm.snow.density < d.snow.density);
+        let storm = BuiltIn::BlizzardHygge.settings();
+        assert!(storm.wind.gusts_per_minute > d.wind.gusts_per_minute);
+        assert!(storm.wind.gust_seconds > d.wind.gust_seconds);
+        assert!(storm.wind.strength > d.wind.strength);
+        assert!(storm.snow.density > d.snow.density && storm.snow.size > d.snow.size);
+        for b in BuiltIn::ALL {
+            assert_eq!(b.settings(), b.settings().sanitized(), "{}", b.name());
+        }
     }
 }

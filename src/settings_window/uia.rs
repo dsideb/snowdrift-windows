@@ -355,6 +355,24 @@ pub(crate) fn announce(combo: HWND, text: &str) {
     }
 }
 
+/// Says `text` (a preset loaded, saved or deleted) from `hwnd`.
+pub(crate) fn notify(hwnd: HWND, text: &str) {
+    if !listening() {
+        return;
+    }
+    unsafe {
+        if let Ok(p) = UiaHostProviderFromHwnd(hwnd) {
+            let _ = UiaRaiseNotificationEvent(
+                &p,
+                NotificationKind_ActionCompleted,
+                NotificationProcessing_MostRecent,
+                &BSTR::from(text),
+                &BSTR::from("SnowdriftPresetStatus"),
+            );
+        }
+    }
+}
+
 fn listening() -> bool {
     unsafe { UiaClientsAreListening().as_bool() }
 }

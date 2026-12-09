@@ -10,11 +10,13 @@ use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::HDC;
 use windows::Win32::Graphics::GdiPlus::{
-    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
-    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
-    GdipDeletePen, GdipDrawPath, GdipFillEllipse, GdipFillPath, GdipSetSmoothingMode,
-    GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill,
-    SmoothingModeAntiAlias, UnitPixel,
+    FillModeAlternate, GdipAddPathArc, GdipAddPathBeziers, GdipClosePathFigure, GdipCreateFromHDC,
+    GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
+    GdipDeletePath, GdipDeletePen, GdipDrawLine, GdipDrawPath, GdipFillEllipse, GdipFillPath,
+    GdipResetWorldTransform, GdipRotateWorldTransform, GdipSetPenEndCap, GdipSetPenLineJoin,
+    GdipSetPenStartCap, GdipSetSmoothingMode, GdipTranslateWorldTransform, GdiplusStartup,
+    GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, LineCapRound,
+    LineJoinRound, MatrixOrderPrepend, PointF, SmoothingModeAntiAlias, UnitPixel,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::core::{BOOL, w};
@@ -287,6 +289,198 @@ impl Canvas {
                 2.0 * radius,
             );
             GdipDeleteBrush(b as *mut GpBrush);
+        }
+    }
+}
+
+impl Canvas {
+    /// A pen with round ends and corners.
+    fn round_pen(width: f32, color: Rgb) -> *mut GpPen {
+        let mut pen: *mut GpPen = std::ptr::null_mut();
+        unsafe {
+            GdipCreatePen1(color.argb(), width, UnitPixel, &mut pen);
+            if !pen.is_null() {
+                GdipSetPenStartCap(pen, LineCapRound);
+                GdipSetPenEndCap(pen, LineCapRound);
+                GdipSetPenLineJoin(pen, LineJoinRound);
+            }
+        }
+        pen
+    }
+
+    pub fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Rgb) {
+        unsafe {
+            let pen = Self::round_pen(width, color);
+            GdipDrawLine(self.g, pen, x1, y1, x2, y2);
+            GdipDeletePen(pen);
+        }
+    }
+
+    /// A curve through cubic Bézier segments: the start point, then three
+    /// points per segment. Filled and/or stroked; `closed` joins the end to
+    /// the start.
+    pub fn bezier(
+        &self,
+        points: &[(f32, f32)],
+        closed: bool,
+        fill: Option<Rgb>,
+        stroke: Option<(f32, Rgb)>,
+    ) {
+        if points.len() < 4 || (points.len() - 1) % 3 != 0 {
+            return;
+        }
+        let pts: Vec<PointF> = points.iter().map(|&(x, y)| PointF { X: x, Y: y }).collect();
+        unsafe {
+            let mut p = std::ptr::null_mut();
+            GdipCreatePath(FillModeAlternate, &mut p);
+            if p.is_null() {
+                return;
+            }
+            GdipAddPathBeziers(p, pts.as_ptr(), pts.len() as i32);
+            if closed {
+                GdipClosePathFigure(p);
+            }
+            if let Some(color) = fill {
+                let mut b: *mut GpSolidFill = std::ptr::null_mut();
+                GdipCreateSolidFill(color.argb(), &mut b);
+                GdipFillPath(self.g, b as *mut GpBrush, p);
+                GdipDeleteBrush(b as *mut GpBrush);
+            }
+            if let Some((width, color)) = stroke {
+                let pen = Self::round_pen(width, color);
+                GdipDrawPath(self.g, pen, p);
+                GdipDeletePen(pen);
+            }
+            GdipDeletePath(p);
+        }
+    }
+
+    /// Turns what is drawn next by `degrees` about (cx, cy), until `unrotate`.
+    pub fn rotate(&self, cx: f32, cy: f32, degrees: f32) {
+        unsafe {
+            GdipTranslateWorldTransform(self.g, cx, cy, MatrixOrderPrepend);
+            GdipRotateWorldTransform(self.g, degrees, MatrixOrderPrepend);
+            GdipTranslateWorldTransform(self.g, -cx, -cy, MatrixOrderPrepend);
+        }
+    }
+
+    pub fn unrotate(&self) {
+        unsafe {
+            GdipResetWorldTransform(self.g);
+        }
+    }
+}
+
+/// The built-in presets' icons (Nicolas, 2026-12-09), drawn in `size` px
+/// at (x, y): line art in `ink`, one touch of `accent`. `which`: 0 Silent
+/// Night (a window pane, small flakes falling straight), 1 Snug at home (a
+/// warm drink), 2 Blizzard hygge (logs, a fire above).
+#[allow(clippy::too_many_arguments)]
+pub fn preset_icon(
+    c: &Canvas,
+    which: usize,
+    x: f32,
+    y: f32,
+    size: f32,
+    ink: Rgb,
+    accent: Rgb,
+    bg: Rgb,
+) {
+    // Designed on a 48 × 48 grid.
+    let u = size / 48.0;
+    let p = |px: f32, py: f32| (x + px * u, y + py * u);
+    let w = 2.0 * u;
+    match which {
+        0 => {
+            c.stroke_round(
+                x + 6.0 * u,
+                y + 4.0 * u,
+                36.0 * u,
+                40.0 * u,
+                3.0 * u,
+                w,
+                ink,
+            );
+            let (a, b) = (p(24.0, 5.0), p(24.0, 43.0));
+            c.line(a.0, a.1, b.0, b.1, w, ink);
+            let (a, b) = (p(7.0, 24.0), p(41.0, 24.0));
+            c.line(a.0, a.1, b.0, b.1, w, ink);
+            let trail = bg.mix(accent, 0.5);
+            for (fx, fy) in [
+                (13.0, 15.0),
+                (18.0, 33.0),
+                (31.0, 12.0),
+                (36.0, 31.0),
+                (30.0, 39.0),
+                (12.0, 40.0),
+            ] {
+                let (t0, t1) = (p(fx, fy - 7.0), p(fx, fy - 2.5));
+                c.line(t0.0, t0.1, t1.0, t1.1, u, trail);
+                let (cx, cy) = p(fx, fy);
+                c.fill_circle(cx, cy, 1.9 * u, accent);
+            }
+        }
+        1 => {
+            c.stroke_round(
+                x + 9.0 * u,
+                y + 19.0 * u,
+                23.0 * u,
+                23.0 * u,
+                4.0 * u,
+                w,
+                ink,
+            );
+            c.bezier(
+                &[p(31.0, 24.0), p(40.0, 23.0), p(40.0, 36.0), p(31.0, 35.0)],
+                false,
+                None,
+                Some((w, ink)),
+            );
+            let (a, b) = (p(6.0, 45.0), p(37.0, 45.0));
+            c.line(a.0, a.1, b.0, b.1, w, ink);
+            for sx in [16.0, 25.0] {
+                c.bezier(
+                    &[p(sx, 15.0), p(sx - 4.0, 11.0), p(sx + 4.0, 8.0), p(sx, 3.0)],
+                    false,
+                    None,
+                    Some((w, accent)),
+                );
+            }
+        }
+        _ => {
+            let (cx, cy) = p(24.0, 39.0);
+            for angle in [-16.0, 16.0] {
+                c.rotate(cx, cy, angle);
+                c.stroke_round(
+                    cx - 18.0 * u,
+                    cy - 4.5 * u,
+                    36.0 * u,
+                    9.0 * u,
+                    4.5 * u,
+                    w,
+                    ink,
+                );
+                c.unrotate();
+            }
+            let flame = [
+                p(24.0, 33.0),
+                p(15.0, 32.0),
+                p(13.0, 22.0),
+                p(20.0, 13.0),
+                p(20.5, 18.0),
+                p(23.0, 19.5),
+                p(24.5, 16.0),
+                p(26.0, 11.0),
+                p(27.0, 7.0),
+                p(25.5, 3.0),
+                p(33.0, 9.0),
+                p(36.0, 21.0),
+                p(32.0, 28.0),
+                p(30.5, 31.0),
+                p(27.5, 33.0),
+                p(24.0, 33.0),
+            ];
+            c.bezier(&flame, true, Some(bg.mix(accent, 0.25)), Some((w, accent)));
         }
     }
 }

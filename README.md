@@ -30,7 +30,9 @@ Run `snowdrift-setup-<version>.exe` (built by `scripts\package.ps1`, see below).
 It installs for the current user only, with no administrator prompt, into
 `%LOCALAPPDATA%\Programs\Snowdrift`, and can start Snowdrift at sign-in.
 Settings are kept in `%APPDATA%\Snowdrift\settings.ini` and survive
-reinstalling or uninstalling.
+reinstalling or uninstalling. Presets saved on the Presets tab are kept at the
+end of the same file, one `[preset]` section each (a name, then the usual keys
+for everything but the Application tab).
 
 ## Command-line options
 
