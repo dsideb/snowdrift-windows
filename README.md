@@ -27,7 +27,7 @@ behaviour and settings names.
 - **Snow piles** along the bottom of every monitor, between the wallpaper and
   the desktop icons. They grow with the snowfall, melt, and are reshaped by the
   wind into drifts against the screen edges; piles on side-by-side monitors
-  join up.
+  join up. They are still there the next time Snowdrift starts.
 - **Spindrift**: in strong wind, bright streams and a haze of snow blow off the
   pile's crests.
 - **Snow on windows.** Snow settles on the top edge of windows where nothing
@@ -64,7 +64,9 @@ Snowdrift needs Windows 10 or 11, 64-bit, and a Direct3D 10 capable GPU.
 
 Settings and saved presets are kept in `%APPDATA%\Snowdrift\settings.ini`,
 a plain text file that is safe to edit by hand; they survive reinstalling and
-uninstalling. Uninstall from Settings > Apps like any other app.
+uninstalling. The piles are kept between runs in
+`%LOCALAPPDATA%\Snowdrift\piles.txt`; delete it to start bare. Uninstall from
+Settings > Apps like any other app.
 
 ## Development environment
 

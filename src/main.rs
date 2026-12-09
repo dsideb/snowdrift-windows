@@ -18,6 +18,8 @@ mod ledge_window;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
+mod piles_file;
+#[cfg(windows)]
 mod settings_window;
 #[cfg(windows)]
 mod stacking;

@@ -129,6 +129,11 @@ impl BottomPile {
         ok
     }
 
+    /// The heightmap's heights, px (the floor not included): what `load` takes.
+    pub fn heights(&self) -> &[f32] {
+        self.map.heights()
+    }
+
     pub fn target(&self) -> &[f32] {
         &self.target
     }
