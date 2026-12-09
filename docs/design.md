@@ -1,0 +1,492 @@
+# Snowdrift for Windows: design
+
+A tour of how Snowdrift works, why it is built this way, and where each part
+lives, for whoever extends it next. The last sections list what was tried and
+dropped, so the same ground is not covered twice.
+
+Snowdrift is a Windows port of
+[snowdrift-gnome](https://github.com/dsideb/snowdrift-gnome), a GNOME Shell
+extension. It is a rewrite, not shared code: the logic in `src/core` follows
+the GNOME code file by file where the two do the same thing, and many
+settings keep GNOME's key names and defaults. Where a module says "keep the
+two in step", a change on one side should be mirrored on the other.
+
+## Principles
+
+These came out of the work so far and hold everywhere:
+
+1. **Never guess window shapes.** Anything that must look like it sits behind
+   or on a window is drawn in a real window placed at the right spot in the
+   z-order, so Windows (DWM) hides it exactly, in the same composition, with
+   no lag. Masking snow with window rectangles from a scan always lags a
+   moving window by a frame or more, and it shows.
+2. **Power is the cost that matters.** The app runs all day. CPU time per frame
+   and GPU milliseconds are tiny and noisy; what counts is whether the GPU
+   stays at its idle clock. Draw at half the refresh rate by default, draw
+   nothing that has not changed, and stop entirely when nothing shows.
+3. **No per-flake state.** The falling snow is a closed-form function of
+   time: the GPU derives every flake from its instance number; the CPU only
+   keeps a few offsets per depth. Up to 262,144 flakes cost no CPU per flake.
+4. **Pure logic in `src/core`, unit-tested on any OS.** No Windows calls
+   there. The Windows modules wire it to the system and the GPU.
+5. **Settings never break.** Reading the settings file never fails: unknown
+   keys and bad values are ignored, everything is clamped, and a file from
+   another version always loads.
+6. **Standard controls, custom paint.** The settings window uses stock Win32
+   controls for keyboard and screen-reader behaviour, and paints them to look
+   like Windows 10.
+
+## Code layout
+
+| Path | What lives there |
+| --- | --- |
+| `src/main.rs` | Entry point: single instance, DPI awareness, the UI thread's message loop, the snow thread, logging |
+| `src/app.rs` | The snow thread's state: settings applied live, wind, snow field, piles, window snow, Santa, pausing, the frame for each monitor, stats |
+| `src/gpu.rs` | Direct3D 11 device, shader compilation, constant buffers, Santa's texture, flake shape tiles, the DirectComposition device |
+| `src/overlay.rs` | Per monitor: the topmost overlay and the desktop layer, each a click-through window with a composition swap chain |
+| `src/desktop.rs` | Finding the wallpaper window, to put the desktop layer between the wallpaper and the icons |
+| `src/stacking.rs` | Keeping the overlays under the taskbars, and fallback desktop layers just above the desktop |
+| `src/wintrack.rs` | WinEvent hooks and the list of windows on screen (frames, z-order, which hold snow, which fill a monitor) |
+| `src/ledge_window.rs` | The small window that draws the snow lying on one app window, stacked right above it |
+| `src/shaders/snow.hlsl` | Falling flakes, bottom pile, spindrift, Santa, snow crumbling off windows |
+| `src/shaders/ledge.hlsl` | The snow lying on one window |
+| `src/tray.rs` | Notification-area icon and menu |
+| `src/store.rs` | The live settings shared between threads, `settings.ini`, the Run registry value |
+| `src/settings_window.rs` | The settings window: tabs, rows, presets, custom draw, keyboard |
+| `src/settings_window/uia.rs` | UI Automation providers so Narrator reads the custom controls correctly |
+| `src/dropdown.rs` | The open list of a drop-down, drawn as Windows 10 Settings does |
+| `src/ui_draw.rs` | Light and dark palettes, accent colour, GDI+ shapes, preset icons |
+| `src/winicon.rs` | HICONs from the icon drawn in `core::icon` |
+| `src/core/particles.rs` | Falling snow, both styles: camera, flake sizes, depth bins, sway, spawn history |
+| `src/core/snowfield.rs` | Snow settings, style enum, Classic's look by depth, the snowfall that feeds the piles |
+| `src/core/flake_shapes.rs` | Procedural outlines of big, sharp Realistic flakes |
+| `src/core/layers.rs` | Which depths each window draws: in front of windows, behind them, over or under Santa |
+| `src/core/wind.rs` | Wind: random process plus gusts |
+| `src/core/heightmap.rs` | 1D snow pile physics: deposit, wind transport, erosion, slope limit, melt, seams |
+| `src/core/bottom_pile.rs` | A monitor's pile as the GPU sees it, eased between steps |
+| `src/core/spindrift.rs` | Wind to the four floats the spindrift shader needs |
+| `src/core/ledges.rs` | Which windows get snow, and each one's pile |
+| `src/core/spans.rs` | Where a window's top edge is open to the sky |
+| `src/core/side_resize.rs` | Snow on a window resized from one side |
+| `src/core/falls.rs` | Snow crumbling off a window: timing and geometry |
+| `src/core/drag.rs` | A dragged window's area as an occluder for the crumbling snow |
+| `src/core/santa.rs` | Santa's sprite sheet and flights |
+| `src/core/settings.rs` | The settings model, file format, presets, built-in presets |
+| `src/core/frame_stats.rs`, `rng.rs`, `icon.rs` | Frame statistics, seeded random numbers, the app icon drawn in code |
+| `assets/santa-sleigh.png` | Santa's sprite sheet (8 frames, 445 x 132), embedded in the exe |
+| `installer/`, `scripts/` | Inno Setup script, packaging script, power measurement script |
+
+## Threads and the frame loop
+
+- **UI thread** (`main.rs`): the tray icon and the settings window. It only
+  edits the settings (`store::update`).
+- **Snow thread** (`main.rs: snow_thread`, `App`): owns the GPU, every snow
+  window and the simulation. It sleeps in `MsgWaitForMultipleObjectsEx` on
+  the swap chains' frame-latency waitables and its own message queue: no
+  timer and no busy loop. The frame rate is the refresh rate divided by the
+  "Frame rate" setting (default 2), set through `Present`'s sync interval.
+  When a waitable signals, `App::frame(i)` draws monitor `i`. Between
+  frames, `App::housekeeping` picks up changed settings, saves them 0.8 s
+  after the last change, checks the pauses and stacking every 0.5 s and steps
+  the piles every 2 s.
+- **One small thread per window-snow window** (`ledge_window.rs`), which only
+  pumps messages. See "Snow on windows" for why.
+
+One wind and one snow field serve all monitors. Each monitor draws its part
+of the shared field in desktop coordinates, so flakes, wind, spindrift and
+Santa cross between monitors without a seam. Time steps are capped at 0.25 s
+so a stall (sleep, pause) resumes smoothly. A lost GPU device is recreated.
+
+## Windows and the z-order
+
+Everything is drawn into click-through, never-activated windows with no
+redirection bitmap (`WS_EX_NOREDIRECTIONBITMAP | LAYERED | TRANSPARENT |
+NOACTIVATE`); each holds one DirectComposition visual with a flip-model swap
+chain in premultiplied alpha, so DWM blends the snow over the desktop on the
+GPU. Bottom to top:
+
+| Z-order | Window | What it draws |
+| --- | --- | --- |
+| 1 | Wallpaper | |
+| 2 | **Desktop layer**, one per monitor (`overlay.rs`, "pile layer" in the code) | falling snow that is behind windows, Santa, the snow in front of Santa, the bottom pile and spindrift |
+| 3 | Desktop icons | |
+| 4 | Each app window, with its **window-snow window** right above it (`ledge_window.rs`) | snow lying on that window |
+| 5 | **Overlay**, one per monitor, topmost, under the taskbars | falling snow in front of windows, snow crumbling off windows |
+| 6 | Taskbars and their pop-ups | |
+
+- **The desktop layer** is a child of the wallpaper window. Sent the
+  undocumented message `0x052C`, Explorer's Progman splits the wallpaper
+  into a WorkerW of its own behind the icons, as wallpaper apps rely on
+  (`desktop.rs`; on Windows 11 24H2 the WorkerW is a child of Progman). A
+  child there shows over the wallpaper, under the icons and every window,
+  and stays put on Show desktop. If Explorer restarts, the layers are
+  rebuilt. If the desktop cannot be split, they fall back to top-level
+  windows kept right above the desktop (`stacking::keep_above_desktop`). The
+  layer covers the whole monitor while it has falling snow or Santa, and
+  shrinks to a strip along the bottom for the pile otherwise.
+- **The overlay** and the taskbar are both topmost; Windows reorders topmost
+  windows as they activate, so every 0.5 s `stacking::keep_below_taskbar`
+  moves the overlays right under the lowest taskbar window if needed. The
+  pile rests on the screen's bottom edge behind the taskbar.
+- **Frame pacing.** One swap chain per monitor paces the frames: the desktop
+  layer's while it draws falling snow, else the overlay's. The other one
+  presents only when it has something new, and is waited on with a zero
+  timeout before each `Present` (a waitable presented but never waited on
+  piles up signals and later runs its monitor unpaced, starving the others).
+  Never skip `Present` after a waitable signalled: it then never signals
+  again.
+
+## Falling snow
+
+`core::particles` and `vs_particle` / `ps_particle` in `snow.hlsl`. Both
+styles are instanced quads, one per flake, with no vertex data. The vertex
+shader hashes the instance number into the flake's size, depth, position and
+sway phase. The CPU keeps 64 depth bins; per bin it sends how far the snow at
+that depth has drifted and fallen (wrapped to a repeating area 128 px larger
+than the desktop on every side), its screen velocity and, for Classic, its
+diameter and opacity. All flakes in a bin move together; per-flake sway and
+wander are closed-form functions of time added in the shader.
+
+- **Amount.** The amount setting maps to a snowfall in mm/h of water (light
+  0.45, moderate 1.2, heavy 3.2), then to flakes per m³ through measured
+  snowflake mass and fall speed by type (aggregates, rimed, dendrites,
+  graupel; `HABITS`), then to flakes per million screen px, capped by a
+  budget. Classic draws `CLASSIC_SHARE` of Realistic's count: Realistic's
+  includes many faint, far flakes; Classic's are all solid.
+- **Spawn history.** A ring of 2048 slots of 0.1 s records the amount that
+  entered at the top. A flake's age is its height in the area over its bin's
+  fall speed at 100 %, so a change of amount only affects new snow (what is
+  falling stays until it leaves), and a change of fall speed does not
+  shuffle flakes in and out. At startup the screen is empty and the snow
+  falls in from the top with a ragged front (`FALL_BAND`); window snow waits
+  until the first snow has reached the bottom of the screens.
+- **Classic**: solid round dots, 2 to 7 px, fainter and slower with depth
+  (28 to 85 px/s, GNOME's layer values made continuous). Each sways at its
+  own slow pace with a harmonic, its fall pulsing slightly, and takes up wind
+  changes with a short lag (`SWAY_*`, `WIND_FOLLOW`). The Sway setting
+  scales the sway.
+- **Realistic**: a camera 65 cm from a 96 dpi screen looking into a volume of
+  snow. Flakes are uniform in volume out to where they would be smaller than
+  the smallest drawn size; image size is focal × size / depth; a thin lens
+  focused at 3 m blurs near and far flakes (circle of confusion); each flake
+  smears into a streak over the exposure; and a flake keeps its light as it
+  spreads, so small and blurred flakes are faint. Near flakes are thinned so
+  big ones are rare, far ones lose light to fog, and flakes drift in eddies.
+  Big, sharp, slow flakes draw a procedural lacy outline
+  (`core::flake_shapes`: 32 tiles of 128 px with mips, made at startup) and
+  blurred ones a soft uneven spot. All constants are at the top of
+  `particles.rs`, with what each one was tuned against.
+- **Depth split** (`core::layers`). Every flake has a depth from 0 (far) to 1
+  (near). "Snow falls: In front of windows" draws the nearest "Amount of
+  coverage" of the depth in the overlay and the rest in the desktop layer.
+  The desktop layer draws its depths in two ranges, under and over Santa
+  ("Snow in front of Santa"), so moving either split costs nothing.
+- **Opacity** multiplies the falling flakes only, not piles or window snow.
+
+## Wind
+
+`core::wind`, a port of GNOME's: an Ornstein-Uhlenbeck process wandering
+around a slowly drifting prevailing direction, plus Poisson-timed gusts with
+a sin² envelope, mostly blowing the same way. `advance_to` takes absolute
+time, so any monitor's frame can step it. The result is px/s for the nearest
+Classic flakes; each depth and style scales it.
+
+## Bottom pile and spindrift
+
+- **Heightmap** (`core::heightmap`, port of GNOME's): 256 samples per
+  monitor, stepped every 2 s on the snow thread. Each step deposits snow
+  (from the snowfall, through `pile_layers` so both styles grow piles at the
+  same pace) over a dune pattern with jitter; the wind moves loose surface
+  snow downwind and, above 45 px/s, erodes crests and windward slopes into the
+  lee; a sand-pile slope limit keeps it under about 35°; and it melts.
+  Windows-only refinements: the slope limit varies along the pile (65-100 %
+  of the maximum) so slopes bend instead of ruling straight lines; snow
+  blown against a screen edge forms a drift that decays exponentially from
+  the edge with a rounded top; and a step never allocates.
+- **Seams.** Where two monitors meet with the same bottom edge, snow blown
+  past the edge lands on the neighbour's pile (rolling snow at its end,
+  airborne snow over it), and the slope limit acts across the seam
+  (`Heightmap::join`), so the two piles read as one.
+- **Floor** (`pile-min-depth`, Windows only): snow always there under the
+  pile, so it shows above the taskbar from the start.
+- **Blending** (`core::bottom_pile`): the GPU gets the heights before and
+  after the last step and eases between them over 2 s. Heights are uploaded
+  only when a sample moved 0.5 px or more: a few small uploads a minute.
+- **Drawing**: the same full-screen pass that draws Santa (`ps_main`) draws
+  the pile in the desktop layer; pixels above the tallest sample skip the
+  pile code. The overlay's flakes end where they reach the pile, except over
+  windows.
+- **Spindrift** (`core::spindrift`, port of GNOME's): above 45 px/s of wind,
+  bright streams and a haze blow off crests and windward slopes. The CPU
+  turns the wind into four floats a frame (strength with inertia, two
+  scrolling noise offsets, height gain); the shader draws it as added light
+  in a band at the bottom, with noise in desktop coordinates so it runs on
+  across monitors.
+- A paused monitor's pile stays as it is. Piles carry over a monitor change
+  when the monitor keeps its width; they start empty at each launch.
+
+## Snow on windows
+
+- **Window tracking** (`wintrack.rs`). WinEvent hooks on the snow thread
+  (foreground, move/size, minimise, show/hide, create/destroy, reorder,
+  location change, cloak/uncloak) mark the window list dirty; the snow thread
+  enumerates windows again at most once a frame, plus once per pile step.
+  Frames come from DWM's extended frame bounds. Windows that do not count:
+  invisible, minimised, shell windows, and see-through overlays
+  (click-through, or layered and always on top: screen recorder frames,
+  annotation tools), which neither hold nor hide snow.
+- **Which windows hold snow**: visible, not minimised, not maximised, not
+  cloaked on this desktop, unowned or app windows, not tool or no-activate
+  windows, at least 120 x 60 px, and not system windows: shell pop-ups that
+  are CoreWindows of their own (Start, search, flyouts), task view and
+  Alt+Tab, and windows of processes at a higher integrity level (elevated
+  apps), since Windows won't let a snow window be owned by or stacked under
+  those. Every visible window still hides what is below it.
+- **Ledges** (`core::ledges`, `core::spans`). The 16 topmost holders get a
+  64-sample heightmap with open ends (snow falls off the sides), stepped with
+  the bottom piles. Snow lands only where the top edge is open to the sky:
+  not under another window and inside a monitor's work area.
+- **Window-snow windows** (`ledge_window.rs`, `ledge.hlsl`). Each ledge is
+  drawn in its own small window (window width × deepest snow) **owned by**
+  the app window it lies on. Windows keeps an owned window above its owner
+  and raises both together in the same frame. A cross-thread owner shares
+  its input queue with the owned window's thread, so each snow window has a
+  thread of its own that only pumps messages, and the snow thread only uses
+  asynchronous calls on it: a hung app can only hold up its own snow
+  window. If ownership is refused, the window is unowned and restacked each
+  frame; if one snow window fails, only that window stays bare. It redraws
+  only when its snow changes, eases in after a step, or its overhang
+  (up to 4 px over the edge and the ends, varying slowly) moves.
+- **Crumbling** (`core::falls`, `xs_falls` in `snow.hlsl`). When a window
+  moves, or is maximised, minimised or closed, its snow lets go: the CPU
+  keeps a frozen copy and sends its age each frame for 1.6 s; the shader
+  cuts it into cells that let go at random moments and drop as powder and
+  chunks with gravity, wind and the window's own speed. Up to 32 falls per
+  monitor, newest first. Falls are drawn in the overlay, hidden under the
+  windows above the one they fell from (rectangles from the last scan,
+  extended ahead of a dragged window by `core::drag` because Windows shows a
+  dragged window 40-70 ms ahead of the overlay). With "Crumble when windows
+  move" off, the snow rides along with a moved window instead (moved from the
+  hook, not at the next frame). A window comes back bare after a maximise
+  or minimise.
+- **Side resizes** (`core::side_resize`, port of GNOME's): resized from one
+  side, only the snow over the part that is gone falls, starting inside the
+  window under the new rounded end; growing crumbles a little at the old end.
+- **Virtual desktops.** A window on another desktop keeps its snow window:
+  Windows cloaks owned windows with their owner and slides them along in the
+  switch animation. A Store app's frame (`ApplicationFrameWindow`) that no
+  longer hosts its app and is not on another desktop
+  (`IVirtualDesktopManager`) was closed, and its snow crumbles. Known gap:
+  a Store app can still lose its snow across a desktop switch.
+
+## Santa
+
+`core::santa` (port of GNOME's), `App::step_santa`, `xs_santa` in
+`snow.hlsl`. A flight every interval ± 50 %, at a random height in the top
+6-40 % of a monitor's work area, in a straight line with a gentle bob across
+every side-by-side monitor whose work area holds that height, left to right
+or mirrored, at a random size between "Smallest" and "Largest Santa", pushed
+by the wind. He moves on the snow's frames (no extra frames) and is drawn in
+each desktop layer he touches with one texture lookup per pixel inside his
+rectangle (premultiplied sprite sheet with mips, sampled within the current
+frame so the next never bleeds in). A flight never starts over a paused
+monitor. Switching him on sends him off within 3 s.
+
+## Pausing and power
+
+- A monitor pauses (its windows hidden, its frame loop stopped) when its
+  front app window is maximised or covers it, after any crumbling has fallen.
+  All monitors pause when paused from the tray, on battery (optional), while
+  Windows animations are off (optional), and during exclusive full-screen
+  Direct3D or presentation mode (`SHQueryUserNotificationState`). Checked on
+  window changes and every 0.5 s.
+- In the default placement (all snow behind windows) the overlay draws and
+  presents nothing while no snow crumbles. Window snow and pile uploads
+  happen only on change.
+- Measured on a GTX 1070 Ti with two 1920 x 1200 monitors at 30 fps: the GPU
+  stays at its idle clock, a few watts above idle, for either style; the
+  pile costs nothing measurable; cheaper settings (frame divisor 3 or 4,
+  half render scale) saved at most about 1 W. GPU timestamp queries proved
+  unreliable (they include other work between the two queries); use power
+  readings (`scripts\perf.ps1`, `nvidia-smi`) instead.
+
+## Settings
+
+- **Model** (`core::settings`). `Settings` holds everything; `sanitized()`
+  clamps it. Each snow style keeps its own Snow tab values
+  (`StyleSettings`: amount, size, opacity, fall speed, sway, placement,
+  coverage); the live values are the current style's, and switching style
+  stores them and restores the other's. Defaults differ from GNOME's where
+  Windows needed it (deeper pile because of the taskbar, wind, Santa sizes,
+  spindrift opacity) and are pinned by a unit test.
+- **File**: `%APPDATA%\Snowdrift\settings.ini`, `key = value` lines,
+  style keys prefixed `classic-` / `realistic-`. Keys follow GNOME's names
+  where the setting exists there. If the file has keys the app no longer
+  saves, it is rewritten at startup. Old keys are not migrated.
+- **Presets**: each saved preset is a `[preset]` section after the
+  settings, with a `name` and the usual keys for everything except the
+  Application tab (frame rate, pauses, theme, logging) and the tray pause.
+  Applying a preset keeps those. The three built-ins are in code
+  (`BuiltIn::settings`): Silent Night and Blizzard hygge as preset text in
+  the file format, Snug at home as the defaults in the Realistic style.
+- **Live**: the UI thread calls `store::update`, which flags a change; the
+  snow thread applies only what changed (`App::apply`), and recreates the
+  overlays only when the monitors or the stats setting change.
+
+## Settings window
+
+`settings_window.rs`. Seven tabs: Presets, Snow, Wind, Spindrift, Snow piles,
+Santa, Application. Each tab is a list of `Row`s (toggle, slider with number
+box, combo, heading, note) with `get`/`set` closures over `Settings`, so a
+new setting is usually one row plus the model. "Reset to defaults" resets the
+tab shown. Layout is in 96-DPI units, rebuilt when the window changes monitor
+scale or the theme, accent or monitors change.
+
+- Tabs are auto radio buttons, switches are check boxes, sliders are
+  trackbars with a borderless edit beside them, drop-downs are owner-drawn
+  combo boxes, all painted by custom draw (`NM_CUSTOMDRAW`) with GDI+ shapes
+  (`ui_draw.rs`). Number boxes apply on Enter or focus loss and clamp; paired
+  min/max values push each other. Focus outlines show only after keyboard
+  use.
+- A drop-down's open list is our own popup (`dropdown.rs`), laid over the
+  field with the chosen item on top, as in Windows 10 Settings. It never
+  takes the focus; it captures the mouse and gets keys from the message loop.
+- Theme: Same as system, Light or Dark; accent from the user's DWM accent
+  colour; dark title bar via `DWMWA_USE_IMMERSIVE_DARK_MODE`.
+- **Narrator** (`uia.rs`): trackbars, tabs, switches and drop-downs answer
+  `WM_GETOBJECT` with UI Automation providers of their own, because the
+  stock ones read wrongly (a slider as a percentage, tabs as unselected radio
+  buttons) and dynamic annotation can't override values or patterns. A
+  custom provider replaces the stock one entirely, so it must give the
+  control type, name where the window text isn't it, its value or state, and
+  raise its own change events. The open list announces items with UIA
+  notifications.
+- **Presets tab**: three large buttons for the built-ins (icons drawn in
+  `ui_draw.rs`), then the custom list with Load (also double-click), Save as
+  new, Save, Rename (also F2, edited in place) and Delete (also the Delete
+  key, after a confirmation). Loading shows a one-line confirmation; there
+  is no "active preset" state.
+- Gotchas found the hard way: GDI+ anti-aliased shapes bleed half a pixel
+  past whole-pixel edges, so custom thumbs stay inside the rect the trackbar
+  repaints; invalidate trackbars without erasing (it flashes); don't send
+  `CB_SETCURSEL` unless the index changed (the combo blinks); don't pass
+  mouse move/leave to the themed combo (it repaints itself).
+
+## Application shell
+
+- **Tray** (`tray.rs`): a hidden top-level window (not message-only, so it
+  gets `TaskbarCreated` and re-adds the icon after Explorer restarts). Click:
+  settings; right-click: Settings, Pause snow, Quit. It also relays
+  `WM_DISPLAYCHANGE` to the snow thread.
+- **Single instance**: a named mutex; a second start asks the running one to
+  open its settings and exits. The process sets the AppUserModelID
+  `dsideb.Snowdrift`, the same as the Start menu shortcut.
+- **Start with Windows**: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
+  written by the installer's task and the Application tab's switch.
+- **Installer** (`installer/snowdrift.iss`, built by `scripts\package.ps1`):
+  Inno Setup, per user, no admin, version from `Cargo.toml`. The icon is
+  drawn in code (`core::icon`) and written to `snowdrift.ico` by
+  `snowdrift.exe --write-icon` during packaging, so there is no binary icon
+  to keep in step. `snowdrift.manifest` (themed controls, per-monitor DPI v2,
+  Windows 10+) is embedded by `build.rs`.
+- **Logging**: `crate::log` goes to stderr (the console in debug builds, or
+  the starting terminal with `--stats`), and to
+  `%LOCALAPPDATA%\Snowdrift\snowdrift.log` while "Log frame statistics" is
+  on. Stats every 10 s: fps, dropped frames, CPU per frame, process CPU, pile
+  steps and uploads.
+- **Shaders** are compiled at startup with the system's `d3dcompiler_47.dll`
+  (shader model 4.0, feature level 10_0 and up). The app prepends `#define`s
+  generated from the Rust constants, so the two never disagree.
+
+## Checks
+
+- `cargo test --lib`: about 120 unit tests over `src/core` (piles, ledges,
+  falls, side resizes, Santa, wind, layers, particles, settings and presets).
+  They run on any OS.
+- `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings`
+  and `cargo fmt --check` check the Windows code from any OS.
+- HLSL can be syntax-checked off Windows with glslang's HLSL front end
+  (`glslangValidator -D -V -e <entry> -S frag|vert -D<defines> file`), but
+  only a run on Windows really compiles it.
+- Everything else needs a run on a PC: layering against real windows, the
+  taskbar and the desktop; Narrator; both themes; two monitors.
+
+## What was tried and dropped
+
+Short, so the same ideas are not tried again without a new reason.
+
+**Layering**
+- *Masking the pile and window snow with scanned window rectangles* in one
+  topmost overlay. A dragged window is shown 40-70 ms ahead of any scan, so
+  the snow lagged or left a gap; tweaks (covering the window's recent path,
+  leading it by 35-60 ms, drawing at full rate while dragging) each made
+  something else worse. Replaced by real windows in the z-order (principle 1).
+- *A top-level pile window just above the desktop*: it drew over the desktop
+  icons and vanished on Show desktop. Replaced by the child of the wallpaper
+  window (kept only as a fallback).
+- *The pile resting on the work area* (on top of the taskbar): the
+  taskbar's translucency showed windows instead of snow, and with auto-hide
+  the pile jumped. It now rests on the screen bottom, behind the taskbar.
+- *Restacking window-snow windows from the snow thread* each frame: a window
+  brought forward showed bare for a couple of frames. Replaced by ownership.
+- *Clearing every window-snow window when one failed* (for example under an
+  elevated app): all window snow flickered. Failures are now per window.
+- *Closing window-snow windows on a virtual desktop switch*: windows slid in
+  bare. They are now kept and cloaked with their owner. Treating any cloaked
+  window as "another desktop" or waiting 0.6 s to decide both misread fast
+  switches; the Store-frame check replaced them.
+- *Snow on system and elevated windows*: Windows refuses ownership and
+  stacking there, so their snow crumbled only sometimes. They hold none now.
+
+**Falling snow**
+- *Classic as a per-pixel cell grid*, ported from GNOME: four depth layers,
+  each a grid of cells with at most one flake, with a Fast quality (one cell
+  per pixel) and a Smooth one (2 x 2 or 3 x 3 cells, for flakes crossing
+  cell edges). Smooth cost 8-10 times the GPU time of Fast and was dropped;
+  then Classic moved to the particle renderer, which gives each flake its
+  own sway for less pixel work. The "layers" and "layers over windows"
+  settings became the continuous "Amount of coverage".
+- *Speeding up the snow at startup* to fill the screen: rejected; the snow
+  falls in from the top at its normal speed.
+- *Changing the amount by adding or removing falling flakes*, with fake
+  fronts to hide it: flakes popped. Replaced by the spawn history.
+- *Flake age from the current fall speed*: a speed change shuffled flakes
+  in and out. Ages are now in seconds of fall at 100 %.
+- *Realistic depth spread uniform in z^2.5* (more middle-distance flakes):
+  looked less natural than uniform in volume (z^3).
+- *Classic moving at Realistic's camera speeds* (54-573 px/s): it lost what
+  makes Classic distinct. It keeps 28-85 px/s.
+- *Realistic at 1.0-1.1 m/s* (real light snow): felt too fast on a
+  desktop; 0.7 m/s with eddy wander reads better.
+- *Soft round spots for big Realistic flakes*: read as blobs. Sharp flakes
+  now show procedural outlines. Tiles that reached their edge showed grey
+  squares in small mips (clamp sampler), so tiles fade out radially.
+
+**Piles**
+- *A straight wall ramp* (GNOME's) where wind drives snow against a screen
+  edge: a flat shelf at the maximum and a ruler-straight 27° line. Replaced
+  by an exponential drift. Between two monitors the ramp also looked like an
+  odd slant in the middle of the desk: replaced by joining the piles.
+- *A constant slope limit*: perfectly straight eroded slopes. Now varies.
+
+**Settings and accessibility**
+- *Migrating old settings keys*: dropped; old keys are ignored and the file
+  is rewritten without them.
+- *`IAccPropServices` annotations for slider values and control types*: UI
+  Automation ignores annotated values and patterns. Replaced by providers.
+- *The native drop-down list*: could not be themed to match Windows 10
+  Settings. Replaced by our own popup over a stock combo box.
+
+**Measuring**
+- *GPU milliseconds from timestamp queries* as the cost metric: they swung
+  tenfold between identical runs. Power and clock are the metric. An early
+  reading of a GPU held at a high clock (+25-30 W) did not reproduce and was
+  traced to other GPU work on the machine.
+
+## Not done yet
+
+- Keeping the piles (bottom and on windows) across restarts; GNOME keeps the
+  snow on windows that are still there.
+- Store apps can lose their window snow across a virtual desktop switch.
+- `santa-monitors` takes `all` or `primary` only (GNOME also takes connector
+  names).

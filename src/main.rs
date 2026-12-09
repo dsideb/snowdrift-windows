@@ -89,18 +89,7 @@ pub fn set_log_file(on: bool) {
 #[cfg(windows)]
 fn main() {
     if let Err(e) = run() {
-        log(&format!("error: {e}"));
-        unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-            let text = windows::core::HSTRING::from(format!("Snowdrift could not start:\n\n{e}"));
-            MessageBoxW(
-                None,
-                &text,
-                windows::core::w!("Snowdrift"),
-                MB_OK | MB_ICONERROR,
-            );
-        }
-        std::process::exit(1);
+        fail(&e);
     }
 }
 

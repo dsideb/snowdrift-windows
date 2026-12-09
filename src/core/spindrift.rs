@@ -50,7 +50,7 @@ impl DriftLayer {
     }
 }
 
-/// The GNOME schema's defaults (tuned by Nicolas on GNOME 40, 2026-11-25).
+/// The GNOME schema's defaults.
 pub const STREAMS: DriftLayer = DriftLayer {
     opacity: 0.85,
     height_min: 4.0,
@@ -68,7 +68,7 @@ pub const HAZE: DriftLayer = DriftLayer {
 pub const MAX_INTENSITY: f64 = 3.0;
 /// Wind above the threshold at which the spindrift reaches full strength, px/s.
 const FULL_EXCESS: f64 = 40.0;
-/// Inertia (Nicolas, 2026-12-01): the airborne snow does not follow the wind
+/// Inertia: the airborne snow does not follow the wind
 /// at once. It catches a stronger wind in about a second and keeps blowing for
 /// a few seconds after the wind drops. Time constants, s.
 const SPEED_UP: f64 = 0.33;
@@ -125,6 +125,7 @@ impl Spindrift {
         self.strength != 0.0
     }
 
+    #[cfg(test)]
     pub fn snow_speed(&self) -> f64 {
         self.speed
     }
@@ -183,13 +184,6 @@ impl Spindrift {
         self.uniform[0] = self.strength as f32;
         self.uniform[1] = self.slow as f32;
         self.uniform[2] = self.fast as f32;
-    }
-
-    pub fn reset(&mut self) {
-        self.strength = 0.0;
-        self.speed = 0.0;
-        self.uniform[0] = 0.0;
-        self.haze_size = 0.0;
     }
 }
 

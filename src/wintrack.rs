@@ -180,7 +180,7 @@ pub fn snapshot(scale_at: &dyn Fn(i32, i32) -> f32) -> Snapshot {
     unsafe fn look_at(hwnd: HWND, ctx: &mut Ctx) {
         unsafe {
             // Minimised windows count as gone: their snow falls (crumbles)
-            // where it was, and they come back bare (Nicolas, 2026-12-05).
+            // where it was, and they come back bare.
             if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                 return;
             }
@@ -332,7 +332,8 @@ fn is_shell(class: &str) -> bool {
 
 /// Windows that hold no snow (they still hide the snow behind them): system
 /// windows that Windows handles in its own way, where window snow can't be
-/// made to behave like it does on ordinary windows (Nicolas, 2026-12-06).
+/// made to behave like it does on ordinary windows: better none than a
+/// flaky one.
 ///
 /// - Shell pop-ups that are CoreWindows of their own (Start, search, Action
 ///   Center, the volume and network flyouts) and the task view / Alt+Tab.
@@ -442,7 +443,7 @@ fn store_app_gone(frame: HWND) -> bool {
 /// snow is kept for when you switch back), false when it is on this one or
 /// on none (closed or minimised Store apps, which Windows often only cloaks).
 /// Without the virtual desktop service, every cloaked window counts as on
-/// another desktop, as before 0.9.7.
+/// another desktop.
 fn on_other_desktop(hwnd: HWND) -> bool {
     DESKTOPS.with(|m| {
         let Some(m) = m else { return true };

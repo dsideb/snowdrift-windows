@@ -1,6 +1,6 @@
-//! The settings window: six tabs (Snow, Wind, Spindrift, Snow piles, Santa,
-//! Application) in the style of Windows 10, light or dark. Every change applies
-//! at once and is saved; there is no OK or Apply. One window at a time;
+//! The settings window: seven tabs (Presets, Snow, Wind, Spindrift, Snow
+//! piles, Santa, Application) in the style of Windows 10, light or dark.
+//! Every change applies at once and is saved; there is no OK or Apply. One window at a time;
 //! opening it again brings it to the front.
 //!
 //! The controls are the standard Win32 ones, so keyboard use and screen

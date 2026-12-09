@@ -350,6 +350,7 @@ impl Santa {
     }
 
     /// The current flight, if any.
+    #[cfg(test)]
     pub fn flight(&self) -> Option<&Flight> {
         self.flight.as_ref().map(|f| &f.0)
     }

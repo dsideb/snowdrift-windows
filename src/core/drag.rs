@@ -2,13 +2,13 @@
 //! overlay's frame is on screen.
 //!
 //! The overlay draws from the last window scan, and Windows shows a dragged
-//! window ahead of the overlay's frame: recordings on the test PC showed the
+//! window ahead of the overlay's frame: screen recordings showed the
 //! snow on the window below reaching ~10 px into the dragged window's leading
 //! edge at 150-300 px/s, about 40-70 ms of lag (never behind it). So, as an
 //! occluder, the dragged window covers where it was scanned and where it is
-//! about to be, LEAD s ahead at its current speed, plus MARGIN px. (0.5.2
-//! also covered the last 0.1 s of its path: that hid a wide band of snow
-//! behind it. GNOME has no such lag: the shell draws the snow with the windows.)
+//! about to be, LEAD s ahead at its current speed, plus MARGIN px. (Also
+//! covering the last 0.1 s of its path hid a wide band of snow behind it.
+//! GNOME has no such lag: the shell draws the snow with the windows.)
 
 use super::spans::Rect;
 

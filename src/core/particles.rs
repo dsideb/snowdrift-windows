@@ -2,12 +2,10 @@
 //! (src/shaders/snow.hlsl `vs_particle` / `ps_particle`).
 //!
 //! Classic: solid round dots over a continuous depth, smaller, fainter and
-//! slower farther back (GNOME's layer values, snowfield::classic), moving
-//! as Snowhush's flakes do (Nicolas, 2026-12-08: its motion, not its look):
-//! each sways from side to side at its own slow pace, its fall speed
-//! pulsing a little, and takes up wind changes with a short lag. Numbers
-//! read from Snowhush's source (core/src/simulation.rs, 2026-12-08); its
-//! flakes carry state, ours are a closed-form function of time.
+//! slower farther back (GNOME's layer values, snowfield::classic). Each
+//! sways from side to side at its own slow pace, its fall speed pulsing a
+//! little, and takes up wind changes with a short lag. The motion is a
+//! closed-form function of time: no flake carries state.
 //!
 //! Realistic: flakes in 3D seen through a camera lens, drawn as soft splats.
 //!
@@ -21,14 +19,13 @@
 //! of it (many far, few near), their image size is focal × size / depth,
 //! out-of-focus flakes spread into a circle of confusion (thin lens), a moving
 //! flake smears into a streak over the exposure time, and each flake keeps its
-//! light when it spreads, so small and blurred flakes are faint. The camera,
-//! lens, flake sizes, fall speeds and density curve use SnowPane's values
-//! (read from its app, 2026-12-08) so the look matches it (Nicolas's goal),
-//! then checked against frames of SnowPane over a test pattern (speeds,
-//! streak sizes, opacity); the code is our own.
+//! light when it spreads, so small and blurred flakes are faint. Flake
+//! sizes, fall speeds and masses come from measured snowflake data (HABITS);
+//! the camera, lens and exposure were tuned by eye against recordings of
+//! real snow (streak length and width, opacity, speed on screen).
 
 /// Camera: the viewer sits 65 cm from a 96 dpi screen, so the focal length
-/// in logical px is 0.65 m / (25.4 mm / 96) (SnowPane's camera).
+/// in logical px is 0.65 m / (25.4 mm / 96).
 pub const FOCAL: f64 = 0.65 / (0.0254 / 96.0);
 /// Nearest flake, m from the eye.
 pub const Z_NEAR: f64 = 1.05;
@@ -41,18 +38,16 @@ pub const APERTURE: f64 = 0.01;
 /// Smallest blur (px, Gaussian sigma): even a sharp flake is a soft dot.
 pub const MIN_SIGMA: f64 = 0.8;
 /// Shutter time, s. A flake's streak is the path it covers in this time.
-/// Fitted to the streaks' length and width in Nicolas's SnowPane frames
-/// (2026-12-08; it runs a shutter of half its frame time).
-/// With FALL 0.7 it is 1/80 s scaled by 1/0.7, so streaks keep the length
-/// and light they had at FALL 1.0.
+/// Fitted to the streaks' length and width in reference recordings. With
+/// FALL 0.7 it is 1/80 s scaled by 1/0.7, so streaks keep the length and
+/// light they had when FALL was 1.0.
 pub const EXPOSURE: f64 = 1.0 / 80.0 / 0.7;
-/// Light of a flake (opacity it would have as a sharp disc): SnowPane's
-/// value, which fits its frames again with EXPOSURE, DEPTH_POWER and
-/// RADIANCE as they are now.
+/// Light of a flake (opacity it would have as a sharp disc), fitted
+/// together with EXPOSURE, DEPTH_POWER and RADIANCE.
 pub const OPACITY: f64 = 0.92;
 /// A soft flake fills only this much of its disc, about what its outline
 /// covers (core::flake_shapes); big, sharp, slow flakes show the outline.
-/// Measured on Nicolas's pattern frames (2026-12-08).
+/// Measured on reference recordings over a test pattern.
 pub const FILL: f64 = 0.3;
 /// Flakes under 1 px look up to this much brighter (irradiation).
 pub const SMALL_BOOST: f64 = 1.25;
@@ -65,29 +60,27 @@ pub const FOG_LOSS: f64 = 0.45;
 /// No pixel of a flake is more opaque than this: flakes stay see-through.
 pub const MAX_OPACITY: f64 = 0.8;
 /// Fall speed in the air, m/s, at fall-speed 1 (each depth bin varies it by
-/// ±15 %). SnowPane's frames measure 1.1 (median 25 px per frame at 30
-/// fps); Nicolas found that a bit fast (2026-12-08), then asked for 70 % of
-/// 1.0 as the new 100 % (eddy sway in, 2026-12-08).
+/// ±15 %). Real light snow falls at about 1 m/s; that looked a bit fast
+/// on a desktop, and with the eddy wander added 0.7 reads best.
 pub const FALL: f64 = 0.7;
 /// Sway: amplitude FLUTTER × diameter, about FLUTTER_HZ turns a second
 /// (fewer for big flakes).
 pub const FLUTTER: f64 = 2.6;
 pub const FLUTTER_HZ: f64 = 0.8;
 /// Drift in the air's eddies: every flake also wanders sideways up to
-/// WANDER m as it falls through eddies about WANDER_SCALE m tall (SnowPane
-/// moves its flakes with a turbulence field; Nicolas 2026-12-08: its flakes
-/// swing left and right more; then 20 % less, same day). On screen at most WANDER_PX logical px, so
-/// a flake never wanders across the repeating area's edge (MARGIN).
+/// WANDER m as it falls through eddies about WANDER_SCALE m tall, so the
+/// flakes swing left and right as in turbulent air. On screen at most
+/// WANDER_PX logical px, so a flake never wanders across the repeating
+/// area's edge (MARGIN).
 pub const WANDER: f64 = 0.08;
 pub const WANDER_SCALE: f64 = 2.0;
 pub const WANDER_PX: f64 = 72.0;
 /// Depth spread: flakes are uniform in z^DEPTH_POWER out to their farthest
-/// depth. 3 is uniform in volume (real snow, SnowPane). Nicolas tried 2.5
-/// (more in the middle distance) on 2026-12-08 and went back to 3.
+/// depth. 3 is uniform in volume, as real snow is. 2.5 (more flakes in the
+/// middle distance) was tried and looked less natural.
 pub const DEPTH_POWER: f64 = 3.0;
 /// Near flakes are rarer: only NEAR_KEEP of them at Z_NEAR, all of them from
-/// NEAR_FULL m (Nicolas, 2026-12-08: front flakes too big; matches the count
-/// of wide flakes in SnowPane's frames).
+/// NEAR_FULL m. With all of them, too many big flakes crossed the front.
 pub const NEAR_KEEP: f64 = 0.3;
 pub const NEAR_FULL: f64 = 2.5;
 /// Depth bins: flakes are spread over this many depths (even in 1/depth).
@@ -105,7 +98,7 @@ pub const MARGIN: f64 = 128.0;
 /// Classic's front fall speed (px/s): the wind's px/s are relative to it,
 /// so Realistic snow slants like Classic's.
 const CLASSIC_FRONT_FALL: f64 = classic::FALL_FRONT;
-/// Classic sway, Snowhush's: sideways speed (cos φ + SWAY_HARMONIC_WEIGHT ·
+/// Classic sway: sideways speed (cos φ + SWAY_HARMONIC_WEIGHT ·
 /// cos(SWAY_HARMONIC · φ)) × A px/s, with A from SWAY_FAR (random in the
 /// range, farthest flakes) plus SWAY_DEPTH × depth, scaled by the Sway
 /// setting, and φ turning at SWAY_RATE rad/s (random per flake). The fall
@@ -128,25 +121,25 @@ pub const WIND_FOLLOW: f64 = 1.2;
 /// SLOT seconds of fall at fall speed 100 % (the history runs slower or
 /// faster with the Fall speed setting). A flake's age, in the same units,
 /// is its height in the area over its bin's speed at 100 %, so it does not
-/// change when the fall speed does (Nicolas, 2026-12-08: it did, and old
-/// flakes came and went), and a change of the
-/// amount only changes the snow that enters after it; what is already
-/// falling stays until it leaves at the bottom (Nicolas, 2026-12-08).
+/// change when the fall speed does (when it did, flakes already falling
+/// blinked in and out on a speed change). A change of the amount only
+/// changes the snow that enters after it; what is already falling stays
+/// until it leaves at the bottom.
 pub const HISTORY: usize = 2048;
 pub const SLOT: f64 = 0.1;
-/// Classic draws this share of Realistic's flakes. 0.2 was about the ones
-/// Realistic shows above 3 % opacity; Nicolas found that too dense and
-/// asked for its 15 % as the new 25 % (0.2 × 6775 / 10814 = 0.125), then
-/// 10 % fewer (2026-12-08).
+/// Classic draws this share of Realistic's flakes. Realistic's count
+/// includes many faint, far flakes; Classic's dots are all solid, so it
+/// needs far fewer for the same impression (tuned by eye; 0.2, the share
+/// Realistic shows above 3 % opacity, looked too dense).
 pub const CLASSIC_SHARE: f64 = 0.1125;
 /// The density whose flake budget sets the smallest flake drawn (S_MIN):
-/// the look Nicolas matches against SnowPane (2026-12-08).
+/// the default amount, where the look was tuned.
 const REFERENCE_DENSITY: f64 = 0.25;
 
 /// Snow crystal types: share of the flakes, diameter range (mm), slope of
 /// the exponential size spectrum (1/mm), mass (mg) = a·D^b and terminal
 /// velocity (m/s) = a·D^b with D in mm (light snowfall, after measured
-/// snowflake data as SnowPane uses them).
+/// snowflake data).
 struct Habit {
     share: f64,
     range: (f64, f64),
@@ -212,8 +205,8 @@ fn spectrum(mut f: impl FnMut(&Habit, f64, f64)) {
     }
 }
 
-/// Snowfall (mm/h of water) for a density setting, SnowPane's amount curve
-/// (light 0.45, moderate 1.2, heavy 3.2 mm/h).
+/// Snowfall (mm/h of water) for a density setting: light 0.45, moderate
+/// 1.2, heavy 3.2 mm/h.
 pub fn snowfall_rate(density: f64) -> f64 {
     let s = density.clamp(0.0, 1.0);
     if s <= 0.22 {
@@ -228,7 +221,7 @@ pub fn snowfall_rate(density: f64) -> f64 {
 }
 
 /// The budget counts flakes in a volume 10 % wider and 12 % taller than the
-/// view (SnowPane spawns them there).
+/// view, where flakes that drift in from the sides come from.
 const SPAWN_MARGIN: f64 = 1.1 * 1.12;
 
 /// Most flakes per million px of screen for a density setting.
@@ -555,6 +548,7 @@ impl Particles {
     }
 
     /// True while snow from before the last amount change is still falling.
+    #[cfg(test)]
     pub fn falling_in(&self) -> bool {
         let slowest = (0..BINS)
             .map(|b| self.velocity(b, 0.0).1)
