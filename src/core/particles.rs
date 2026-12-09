@@ -357,7 +357,7 @@ pub struct ParticleUniforms {
     /// Spawn history ring (see HISTORY), flakes per million px, 4 per float4.
     pub hist: [[f32; 4]; HISTORY / 4],
     /// Classic sway clock (s, wrapped at SWAY_PERIOD), Snow opacity (0..1),
-    /// unused x2.
+    /// flakes drawn (set by the GPU upload), unused.
     pub motion: [f32; 4],
 }
 

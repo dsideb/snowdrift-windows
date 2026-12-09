@@ -10,28 +10,33 @@ use snowdrift::core::layers::Split;
 use snowdrift::core::particles::{self, ParticleUniforms};
 use snowdrift::core::snowfield::{FALL_BAND, TIME_PERIOD, Uniforms};
 use snowdrift::core::spindrift::{DRIFT_CELL, DRIFT_PERIOD, HAZE, STREAMS};
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
     D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-    ID3DBlob,
+    D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, ID3DBlob,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD,
-    D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_WRITE_DISCARD,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_RESOURCE_MISC_GENERATE_MIPS,
-    D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE,
-    D3D11_VIEWPORT, D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device,
-    ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState,
-    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_BIND_UNORDERED_ACCESS, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE,
+    D3D11_BLEND_OP_ADD, D3D11_BUFFER_DESC, D3D11_BUFFER_UAV, D3D11_BUFFER_UAV_FLAG_APPEND,
+    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CULL_BACK, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_WRITE_DISCARD,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
+    D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS,
+    D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC,
+    D3D11_UAV_DIMENSION_BUFFER, D3D11_UNORDERED_ACCESS_VIEW_DESC,
+    D3D11_UNORDERED_ACCESS_VIEW_DESC_0, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
+    D3D11_USAGE_IMMUTABLE, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer,
+    ID3D11ComputeShader, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
+    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11UnorderedAccessView, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIFactory2};
 use windows::core::{Interface, PCSTR, Result, s};
@@ -221,6 +226,10 @@ pub struct Gpu {
     particle_buffer: ID3D11Buffer,
     blend: ID3D11BlendState,
     particle_count: u32,
+    /// Feature level 11 and up: the flakes placed once per draw (see FlakePass).
+    flake_pass: Option<FlakePass>,
+    /// Scissor on: ps_main draws only where the pile, spindrift or Santa can be.
+    scissor: ID3D11RasterizerState,
     /// Outlines of big, sharp flakes (core::flake_shapes), with mips.
     shapes: Option<ID3D11ShaderResourceView>,
     /// Santa's sprite sheet (premultiplied BGRA, with mipmaps), and its sampler.
@@ -271,6 +280,28 @@ impl Gpu {
             device.CreateVertexShader(blob_bytes(&pvs_blob), None, Some(&mut particle_vs))?;
             let mut particle_ps = None;
             device.CreatePixelShader(blob_bytes(&pps_blob), None, Some(&mut particle_ps))?;
+            let flake_pass = if device.GetFeatureLevel().0 >= D3D_FEATURE_LEVEL_11_0.0 {
+                match FlakePass::new(&device, &source) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        crate::log(&format!("flakes placed per vertex (no compute pass): {e}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let mut scissor = None;
+            device.CreateRasterizerState(
+                &D3D11_RASTERIZER_DESC {
+                    FillMode: D3D11_FILL_SOLID,
+                    CullMode: D3D11_CULL_BACK,
+                    DepthClipEnable: true.into(),
+                    ScissorEnable: true.into(),
+                    ..Default::default()
+                },
+                Some(&mut scissor),
+            )?;
             let mut particle_buffer = None;
             device.CreateBuffer(
                 &D3D11_BUFFER_DESC {
@@ -353,6 +384,8 @@ impl Gpu {
                 particle_buffer: particle_buffer.expect("no particle buffer"),
                 blend: blend.expect("no blend state"),
                 particle_count: 0,
+                flake_pass,
+                scissor: scissor.expect("no rasterizer state"),
                 shapes,
                 santa,
                 sampler: sampler.expect("no sampler"),
@@ -496,12 +529,15 @@ impl Gpu {
                 mapped.pData as *mut u8,
                 size_of::<ParticleUniforms>(),
             );
+            // The compute pass's thread count is rounded up to whole groups.
+            (*(mapped.pData as *mut ParticleUniforms)).motion[2] = count as f32;
             self.context.Unmap(&self.particle_buffer, 0);
         }
         Ok(())
     }
 
     /// Draws the snow and the pile into `target` (width × height render px).
+    /// `falling` is true while snow crumbles off windows (overlay pass).
     pub fn draw(
         &self,
         target: &ID3D11RenderTargetView,
@@ -510,6 +546,7 @@ impl Gpu {
         constants: &SnowConstants,
         // cbuffers Pile, Ledges and Falls.
         [pile, ledges, falls]: [&ID3D11Buffer; 3],
+        falling: bool,
     ) -> Result<()> {
         let mut constants = *constants;
         constants.view = [
@@ -560,9 +597,20 @@ impl Gpu {
             );
             ctx.PSSetShaderResources(0, Some(&[self.santa.clone(), self.shapes.clone()]));
             ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            // The shader writes every pixel (premultiplied, transparent where
-            // there is no flake), so no clear and no blending are needed.
-            ctx.Draw(3, 0);
+            // Cleared, then ps_main (no blending) only where it can draw
+            // something: the pile and spindrift strip and Santa in the
+            // desktop layer, the whole window while snow crumbles in the
+            // overlay. A clear costs far less than shading every pixel.
+            ctx.ClearRenderTargetView(target, &[0.0; 4]);
+            let regions = main_regions(&constants, width, height, falling);
+            if !regions.is_empty() {
+                ctx.RSSetState(&self.scissor);
+                for r in &regions {
+                    ctx.RSSetScissorRects(Some(&[*r]));
+                    ctx.Draw(3, 0);
+                }
+                ctx.RSSetState(None);
+            }
             if particles {
                 // Realistic: the flakes over it, one quad each.
                 ctx.VSSetShader(&self.particle_vs, None);
@@ -578,12 +626,183 @@ impl Gpu {
                 );
                 ctx.PSSetShader(&self.particle_ps, None);
                 ctx.OMSetBlendState(&self.blend, None, 0xffff_ffff);
-                ctx.DrawInstanced(6, self.particle_count, 0, 0);
+                if let Some(fp) = &self.flake_pass {
+                    fp.draw(
+                        ctx,
+                        [&self.constants, &self.particle_buffer],
+                        self.particle_count,
+                    );
+                } else {
+                    ctx.DrawInstanced(6, self.particle_count, 0, 0);
+                }
                 ctx.OMSetBlendState(None, None, 0xffff_ffff);
             }
             ctx.OMSetRenderTargets(None, None);
         }
         Ok(())
+    }
+}
+
+/// Where ps_main can draw anything (render px): in the desktop layer the
+/// strip of the pile and its spindrift, and Santa; in the overlay the whole
+/// window while snow crumbles off windows. Elsewhere the clear is enough.
+fn main_regions(c: &SnowConstants, width: u32, height: u32, falling: bool) -> Vec<RECT> {
+    let (w, h) = (width as i32, height as i32);
+    let rect = |left: f32, top: f32, right: f32, bottom: f32| {
+        let r = RECT {
+            left: ((left * c.scale).floor() as i32 - 1).clamp(0, w),
+            top: ((top * c.scale).floor() as i32 - 1).clamp(0, h),
+            right: ((right * c.scale).ceil() as i32 + 1).clamp(0, w),
+            bottom: ((bottom * c.scale).ceil() as i32 + 1).clamp(0, h),
+        };
+        (r.left < r.right && r.top < r.bottom).then_some(r)
+    };
+    let mut out = Vec::new();
+    if c.pass <= 0.5 {
+        if falling {
+            out.push(RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            });
+        }
+        return out;
+    }
+    // As ps_main: the pile's tallest sample, plus the spindrift's height.
+    if c.pile_geom[1] > 0.0 {
+        let mut top = c.pile_geom[1];
+        if c.drift[0] != 0.0 {
+            let s = c.drift[0].abs();
+            let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            let streams = lerp(c.stream[1], c.stream[2], s);
+            let haze = lerp(c.haze[1], c.haze[2], c.haze_size);
+            top += streams.max(haze) * c.drift[3];
+        }
+        let ground = c.res[1] - c.pile_geom[0];
+        out.extend(rect(0.0, ground - top, c.res[0], ground));
+    }
+    let s = c.santa_rect;
+    if s[2] > 0.0 {
+        out.extend(rect(s[0], s[1], s[0] + s[2], s[1] + s[3]));
+    }
+    out
+}
+
+/// Bytes of one placed flake (`struct XsFlake` in snow.hlsl: five float4).
+const FLAKE_BYTES: u32 = 5 * 16;
+
+/// Feature level 11 and up: cs_flakes places every flake once per draw and
+/// appends the ones on the window to a buffer; vs_flake then draws only those,
+/// 4 vertices each, the count coming from the buffer (DrawInstancedIndirect).
+/// Without it, vs_particle places each flake again for each of its 6
+/// vertices, for every flake of the whole desktop on every monitor.
+struct FlakePass {
+    cs: ID3D11ComputeShader,
+    vs: ID3D11VertexShader,
+    uav: ID3D11UnorderedAccessView,
+    srv: ID3D11ShaderResourceView,
+    /// Vertices per instance (4), instances (from the append count), 0, 0.
+    args: ID3D11Buffer,
+}
+
+impl FlakePass {
+    fn new(device: &ID3D11Device, source: &str) -> Result<Self> {
+        let source = format!("#define XS_SM5 1\n{source}");
+        let cs_blob = compile(&source, s!("cs_flakes"), s!("cs_5_0"))?;
+        let vs_blob = compile(&source, s!("vs_flake"), s!("vs_5_0"))?;
+        let max = particles::MAX_FLAKES as u32;
+        unsafe {
+            let mut cs = None;
+            device.CreateComputeShader(blob_bytes(&cs_blob), None, Some(&mut cs))?;
+            let mut vs = None;
+            device.CreateVertexShader(blob_bytes(&vs_blob), None, Some(&mut vs))?;
+            let mut placed = None;
+            device.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: FLAKE_BYTES * max,
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_UNORDERED_ACCESS.0)
+                        as u32,
+                    MiscFlags: D3D11_RESOURCE_MISC_BUFFER_STRUCTURED.0 as u32,
+                    StructureByteStride: FLAKE_BYTES,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut placed),
+            )?;
+            let placed = placed.expect("no flake buffer");
+            let mut uav = None;
+            device.CreateUnorderedAccessView(
+                &placed,
+                Some(&D3D11_UNORDERED_ACCESS_VIEW_DESC {
+                    Format: DXGI_FORMAT_UNKNOWN,
+                    ViewDimension: D3D11_UAV_DIMENSION_BUFFER,
+                    Anonymous: D3D11_UNORDERED_ACCESS_VIEW_DESC_0 {
+                        Buffer: D3D11_BUFFER_UAV {
+                            FirstElement: 0,
+                            NumElements: max,
+                            Flags: D3D11_BUFFER_UAV_FLAG_APPEND.0 as u32,
+                        },
+                    },
+                }),
+                Some(&mut uav),
+            )?;
+            let mut srv = None;
+            device.CreateShaderResourceView(&placed, None, Some(&mut srv))?;
+            let init: [u32; 4] = [4, 0, 0, 0];
+            let mut args = None;
+            device.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: size_of_val(&init) as u32,
+                    Usage: D3D11_USAGE_DEFAULT,
+                    MiscFlags: D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS.0 as u32,
+                    ..Default::default()
+                },
+                Some(&D3D11_SUBRESOURCE_DATA {
+                    pSysMem: init.as_ptr() as *const c_void,
+                    ..Default::default()
+                }),
+                Some(&mut args),
+            )?;
+            Ok(Self {
+                cs: cs.expect("no compute shader"),
+                vs: vs.expect("no flake vertex shader"),
+                uav: uav.expect("no flake UAV"),
+                srv: srv.expect("no flake view"),
+                args: args.expect("no draw arguments"),
+            })
+        }
+    }
+
+    /// Places `count` flakes and draws the ones on the window (render target,
+    /// pixel shader and blend state already set).
+    unsafe fn draw(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        [snow, flakes]: [&ID3D11Buffer; 2],
+        count: u32,
+    ) {
+        unsafe {
+            ctx.CSSetShader(&self.cs, None);
+            ctx.CSSetConstantBuffers(
+                0,
+                Some(&[Some(snow.clone()), None, None, None, Some(flakes.clone())]),
+            );
+            let uav = Some(self.uav.clone());
+            let zero = 0u32;
+            ctx.CSSetUnorderedAccessViews(0, 1, Some(&uav), Some(&zero));
+            ctx.Dispatch(count.div_ceil(64), 1, 1);
+            ctx.CSSetUnorderedAccessViews(0, 1, Some(&None), None);
+            ctx.CopyStructureCount(&self.args, 4, &self.uav);
+
+            ctx.VSSetShader(&self.vs, None);
+            ctx.VSSetShaderResources(2, Some(&[Some(self.srv.clone())]));
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            ctx.DrawInstancedIndirect(&self.args, 0);
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.VSSetShaderResources(2, Some(&[None]));
+        }
     }
 }
 
