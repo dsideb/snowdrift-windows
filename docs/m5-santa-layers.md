@@ -1,5 +1,10 @@
 # Step 4c: Santa, and snow behind windows
 
+> Historical plan. Since 0.12 the snow settings are per style (`classic-*`,
+> `realistic-*`: `snow-placement`, `coverage`, ...) and `santa-front-snow`
+> became `santa-snow-in-front` (0..1). The old keys are no longer read;
+> see `src/core/settings.rs` for the current ones.
+
 Port of snowdrift-gnome's Santa (`src/core/santa.ts`, [santa.md](https://github.com/dsideb/snowdrift-gnome/blob/main/docs/santa.md))
 and of its snow placement (`snow-placement`, `layers-over-windows`,
 [layers.md](https://github.com/dsideb/snowdrift-gnome/blob/main/docs/layers.md)).
