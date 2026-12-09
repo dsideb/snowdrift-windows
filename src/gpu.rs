@@ -230,6 +230,9 @@ pub struct Gpu {
     flake_pass: Option<FlakePass>,
     /// Scissor on: ps_main draws only where the pile, spindrift or Santa can be.
     scissor: ID3D11RasterizerState,
+    /// `--legacy-render`: no compute pass, no clear (a full-screen ps_main), 24
+    /// streak taps, as 0.14.0 drew; for comparing.
+    pub legacy: bool,
     /// Outlines of big, sharp flakes (core::flake_shapes), with mips.
     shapes: Option<ID3D11ShaderResourceView>,
     /// Santa's sprite sheet (premultiplied BGRA, with mipmaps), and its sampler.
@@ -238,7 +241,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new() -> Result<Self> {
+    pub fn new(legacy: bool) -> Result<Self> {
         unsafe {
             let levels = [
                 D3D_FEATURE_LEVEL_11_1,
@@ -267,7 +270,7 @@ impl Gpu {
             let factory: IDXGIFactory2 = adapter.GetParent()?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
 
-            let source = shader_source();
+            let source = shader_source(if legacy { 24 } else { 8 });
             let vs_blob = compile(&source, s!("vs_main"), s!("vs_4_0"))?;
             let ps_blob = compile(&source, s!("ps_main"), s!("ps_4_0"))?;
             let mut vs = None;
@@ -280,7 +283,7 @@ impl Gpu {
             device.CreateVertexShader(blob_bytes(&pvs_blob), None, Some(&mut particle_vs))?;
             let mut particle_ps = None;
             device.CreatePixelShader(blob_bytes(&pps_blob), None, Some(&mut particle_ps))?;
-            let flake_pass = if device.GetFeatureLevel().0 >= D3D_FEATURE_LEVEL_11_0.0 {
+            let flake_pass = if !legacy && device.GetFeatureLevel().0 >= D3D_FEATURE_LEVEL_11_0.0 {
                 match FlakePass::new(&device, &source) {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -386,6 +389,7 @@ impl Gpu {
                 particle_count: 0,
                 flake_pass,
                 scissor: scissor.expect("no rasterizer state"),
+                legacy,
                 shapes,
                 santa,
                 sampler: sampler.expect("no sampler"),
@@ -601,9 +605,13 @@ impl Gpu {
             // something: the pile and spindrift strip and Santa in the
             // desktop layer, the whole window while snow crumbles in the
             // overlay. A clear costs far less than shading every pixel.
-            ctx.ClearRenderTargetView(target, &[0.0; 4]);
+            if self.legacy {
+                ctx.Draw(3, 0);
+            } else {
+                ctx.ClearRenderTargetView(target, &[0.0; 4]);
+            }
             let regions = main_regions(&constants, width, height, falling);
-            if !regions.is_empty() {
+            if !self.legacy && !regions.is_empty() {
                 ctx.RSSetState(&self.scissor);
                 for r in &regions {
                     ctx.RSSetScissorRects(Some(&[*r]));
@@ -958,7 +966,8 @@ fn ledge_source() -> String {
     )
 }
 
-fn shader_source() -> String {
+/// `max_taps`: most texture taps along a sharp flake's streak.
+fn shader_source(max_taps: u32) -> String {
     let pile_samples = PILE_SAMPLES as f64;
     let pile_vecs = PILE_SAMPLES / 4;
     let ledge_samples = LEDGE_SAMPLES as f64;
@@ -978,6 +987,7 @@ fn shader_source() -> String {
          #define XS_FALL_GRAVITY {FALL_GRAVITY:.1}\n\
          #define XS_PUSH_TAU {PUSH_TAU:.2}\n\
          #define XS_DRIFT_PERIOD {DRIFT_PERIOD:.1}\n\
+         #define XS_MAX_TAPS {max_taps}.0\n\
          {}\
          #line 1 \"snow.hlsl\"\n{SHADER_SOURCE}",
         particle_defines()

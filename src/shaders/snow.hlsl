@@ -752,10 +752,10 @@ float xs_camera_flake(XsParticle i) {
   [branch] if (i.sel.y > 0.001) {
     // Sharp: the outline, averaged over its path during the exposure.
     float sn = sin(i.prm.y), cs = cos(i.prm.y);
-    // One tap per 0.8 px of streak, at most 8 (up to 24 cost a lot in wind
-    // for no visible gain); taps spaced wider than 2 px read a slightly
+    // One tap per 0.8 px of streak, at most XS_MAX_TAPS (8; 24 cost a lot in
+    // wind for no visible gain); taps spaced wider than 2 px read a slightly
     // softer mip so the copies along the streak still merge.
-    float ntaps = clamp(ceil(len / 0.8), 1.0, 8.0);
+    float ntaps = clamp(ceil(len / 0.8), 1.0, XS_MAX_TAPS);
     int taps = (int)ntaps;
     float lod = i.prm.w + max(0.0, log2(len / ntaps * 0.5));
     float scale = 0.5 / (XS_SHAPE_EXTENT * max(dpx, 0.5));

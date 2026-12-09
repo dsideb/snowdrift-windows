@@ -339,7 +339,10 @@ off within 3 s.
   pile costs nothing measurable; cheaper settings (frame divisor 3 or 4,
   half render scale) saved at most about 1 W. GPU timestamp queries proved
   unreliable (they include other work between the two queries); use power
-  readings (`scripts\perf.ps1`, `nvidia-smi`) instead.
+  readings (`scripts\perf.ps1`, `nvidia-smi`) instead. `scripts\bench.ps1`
+  compares renderers on fixed scenes (`--preset`, `--seed`,
+  `--legacy-render`) with Windows' per-process GPU engine counters, which
+  also work on Intel, and separates Snowdrift's load from DWM's.
 - On an Intel N150 (two 1920 x 1080 monitors, 0.14.0) Task Manager showed
   about 35 % GPU for Classic and 60 % for Realistic, up to 80 % in strong
   wind. 0.14.1 cut the work with no visual change: each flake placed once

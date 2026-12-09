@@ -108,11 +108,20 @@ snowdrift.exe --divisor 1            # draw at the refresh rate (default 2: half
 snowdrift.exe --style realistic --density 0.8 --sway 0.5 --wind 120 --gusts 6
 snowdrift.exe --pile-growth 50       # piles grow fast, to see them; --no-pile for none
 snowdrift.exe --empty                # draw no flakes (cost of presenting alone)
-snowdrift.exe --render-scale 0.5     # draw at half the monitor resolution
+snowdrift.exe --render-scale 0.5     # draw the in-front-of-windows layer at half resolution
+snowdrift.exe --preset snug-at-home --seed 1234   # a built-in preset (put it first), same snow every run
+snowdrift.exe --wind 200 --gusts 0 --wind-randomness 0   # a steady strong wind
+snowdrift.exe --no-santa             # no Santa
+snowdrift.exe --legacy-render        # draw as 0.14.0 did, to compare
 ```
 
-`scripts\perf.ps1` runs the app through a series of these and reports CPU,
-and GPU power, clock and load where `nvidia-smi` is available. The `build`
+`scripts\bench.ps1` is the benchmark: the built-in presets and a strong wind,
+each with the current and the 0.14.0 renderer, alternating, repeated, with a
+fixed seed. It records GPU load of Snowdrift and of the Desktop Window Manager
+from Windows' counters (any GPU), power from `nvidia-smi` or Windows' Energy
+Meter counters where present, CPU, fps and dropped frames, into a CSV and a
+summary. `scripts\perf.ps1` is the older per-flag sweep (CPU, and GPU power,
+clock and load where `nvidia-smi` is available). The `build`
 workflow on GitHub runs the same checks on a Windows runner and keeps the exe;
 it only runs when started by hand from the Actions tab.
 
