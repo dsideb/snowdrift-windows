@@ -52,6 +52,7 @@ These came out of the work so far and hold everywhere:
 | `src/shaders/ledge.hlsl` | The snow lying on one window |
 | `src/tray.rs` | Notification-area icon and menu |
 | `src/store.rs` | The live settings shared between threads, `settings.ini`, the Run registry value |
+| `src/piles_file.rs` | `piles.txt`: the piles kept between runs, and which saved window snow still applies |
 | `src/settings_window.rs` | The settings window: tabs, rows, presets, custom draw, keyboard |
 | `src/settings_window/uia.rs` | UI Automation providers so Narrator reads the custom controls correctly |
 | `src/dropdown.rs` | The open list of a drop-down, drawn as Windows 10 Settings does |
@@ -66,6 +67,7 @@ These came out of the work so far and hold everywhere:
 | `src/core/bottom_pile.rs` | A monitor's pile as the GPU sees it, eased between steps |
 | `src/core/spindrift.rs` | Wind to the four floats the spindrift shader needs |
 | `src/core/ledges.rs` | Which windows get snow, and each one's pile |
+| `src/core/pile_state.rs` | The saved piles and their text format |
 | `src/core/spans.rs` | Where a window's top edge is open to the sky |
 | `src/core/side_resize.rs` | Snow on a window resized from one side |
 | `src/core/falls.rs` | Snow crumbling off a window: timing and geometry |
@@ -279,6 +281,25 @@ Classic flakes; each depth and style scales it.
   (`IVirtualDesktopManager`) was closed, and its snow crumbles. Known gap:
   a Store app can still lose its snow across a desktop switch.
 
+## Piles across restarts
+
+`core::pile_state`, `piles_file.rs`, `App::save_piles`. The bottom piles
+and the snow on windows are written to `%LOCALAPPDATA%\Snowdrift\piles.txt`
+(per user and per PC, apart from `settings.ini`, since it changes all the
+time): on quit, as Windows signs out or shuts down (the tray window's
+`WM_ENDSESSION` waits up to 2 s for the snow thread), and every 5 minutes if
+anything changed. Heights in 0.1 px steps, empty piles left out; a few KB.
+- **Bottom piles** come back on the same `\\.\DISPLAYn` at the same width
+  in logical px; otherwise that monitor starts bare. Piles of displays not
+  connected now stay in the file for when they are.
+- **Window snow** comes back only on a window that is still open, in the
+  same Windows session (boot time from the clock and `GetTickCount64`), with
+  the same handle, process id and frame. A window that moved or resized
+  while the app was off starts bare; so does every window after a restart
+  of Windows. Saved snow for a window on another virtual desktop waits until
+  it shows.
+- A run with tuning flags (nothing saved) neither restores nor saves piles.
+
 ## Santa
 
 `core::santa` (port of GNOME's), `App::step_santa`, `xs_santa` in
@@ -290,7 +311,10 @@ by the wind. He moves on the snow's frames (no extra frames) and is drawn in
 each desktop layer he touches with one texture lookup per pixel inside his
 rectangle (premultiplied sprite sheet with mips, sampled within the current
 frame so the next never bleeds in). A flight never starts over a paused
-monitor. Switching him on sends him off within 3 s.
+monitor. "Santa flies over" (`santa-monitors`) takes the same choices as
+"Snow on" (`all`, `primary`, display numbers); if none of the monitors it
+names has snow, he flies over the ones that do. Switching him on sends him
+off within 3 s.
 
 ## Pausing and power
 
@@ -485,8 +509,4 @@ Short, so the same ideas are not tried again without a new reason.
 
 ## Not done yet
 
-- Keeping the piles (bottom and on windows) across restarts; GNOME keeps the
-  snow on windows that are still there.
 - Store apps can lose their window snow across a virtual desktop switch.
-- `santa-monitors` takes `all` or `primary` only (GNOME also takes connector
-  names).

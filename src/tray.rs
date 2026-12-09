@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{Result, w};
 
@@ -222,6 +222,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_OPEN_SETTINGS => {
                 open_settings();
+                LRESULT(0)
+            }
+            WM_ENDSESSION if wparam.0 != 0 => {
+                // Signing out or shutting down: the process may be stopped
+                // once this returns.
+                crate::piles_file::save_now_and_wait(std::time::Duration::from_secs(2));
                 LRESULT(0)
             }
             WM_DISPLAYCHANGE => {

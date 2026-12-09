@@ -22,8 +22,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use snowdrift::core::layers::Placement;
 use snowdrift::core::santa::limits as santa_limits;
 use snowdrift::core::settings::{
-    BuiltIn, MAX_DIVISOR, Monitors, PileSettings, Preset, SantaMonitors, Settings, UiTheme,
-    clean_name, range,
+    BuiltIn, MAX_DIVISOR, Monitors, PileSettings, Preset, Settings, UiTheme, clean_name, range,
 };
 use snowdrift::core::snowfield::Style;
 use windows::Win32::Foundation::POINT;
@@ -764,6 +763,26 @@ fn monitor_choices(current: Monitors) -> Vec<(String, Monitors)> {
     list
 }
 
+/// The monitors a monitor drop-down sets: "Snow on" or "Santa flies over".
+fn monitors_of(id: i32, s: &Settings) -> Monitors {
+    if id == ID_SANTA_MONITORS {
+        s.santa.monitors
+    } else {
+        s.monitors
+    }
+}
+
+/// A monitor drop-down's choices, in its order, from when it was filled.
+fn monitor_choice_list(id: i32) -> Vec<Monitors> {
+    MONITOR_CHOICES.with(|c| {
+        c.borrow()
+            .iter()
+            .find(|(k, _)| *k == id)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    })
+}
+
 /// A drop-down's label, as its accessible name.
 fn combo_label(id: i32) -> &'static str {
     TABS.iter()
@@ -779,7 +798,6 @@ fn combo_items(id: i32, s: &Settings) -> Vec<String> {
     let owned = |items: &[&str]| items.iter().map(|t| t.to_string()).collect();
     match id {
         ID_PLACEMENT => owned(&["Behind windows", "In front of windows"]),
-        ID_SANTA_MONITORS => owned(&["All monitors", "The main monitor only"]),
         ID_STYLE => owned(&["Classic", "Realistic"]),
         ID_THEME => owned(&["Same as system", "Light", "Dark"]),
         ID_RATE => {
@@ -794,9 +812,13 @@ fn combo_items(id: i32, s: &Settings) -> Vec<String> {
                 .map(|(i, name)| format!("{name}{}", fps_note(i as u32 + 1, &rates)))
                 .collect()
         }
-        ID_MONITORS => {
-            let choices = monitor_choices(s.monitors);
-            MONITOR_CHOICES.with(|c| *c.borrow_mut() = choices.iter().map(|x| x.1).collect());
+        ID_MONITORS | ID_SANTA_MONITORS => {
+            let choices = monitor_choices(monitors_of(id, s));
+            MONITOR_CHOICES.with(|c| {
+                let mut c = c.borrow_mut();
+                c.retain(|(k, _)| *k != id);
+                c.push((id, choices.iter().map(|x| x.1).collect()));
+            });
             choices.into_iter().map(|(t, _)| t).collect()
         }
         _ => Vec::new(),
@@ -806,7 +828,6 @@ fn combo_items(id: i32, s: &Settings) -> Vec<String> {
 fn combo_get(id: i32, s: &Settings) -> usize {
     match id {
         ID_PLACEMENT => usize::from(s.placement == Placement::AboveWindows),
-        ID_SANTA_MONITORS => usize::from(s.santa.monitors == SantaMonitors::Primary),
         ID_STYLE => usize::from(s.snow.style == Style::Realistic),
         ID_THEME => match s.ui_theme {
             UiTheme::System => 0,
@@ -814,15 +835,19 @@ fn combo_get(id: i32, s: &Settings) -> usize {
             UiTheme::Dark => 2,
         },
         ID_RATE => s.frame_divisor as usize - 1,
-        ID_MONITORS => MONITOR_CHOICES
-            .with(|c| c.borrow().iter().position(|m| *m == s.monitors))
-            .unwrap_or(0),
+        ID_MONITORS | ID_SANTA_MONITORS => {
+            let current = monitors_of(id, s);
+            monitor_choice_list(id)
+                .iter()
+                .position(|m| *m == current)
+                .unwrap_or(0)
+        }
         _ => 0,
     }
 }
 
 fn combo_set(id: i32, i: usize) {
-    let choice = MONITOR_CHOICES.with(|c| c.borrow().get(i).copied());
+    let choice = monitor_choice_list(id).get(i).copied();
     store::update(|s| match id {
         ID_PLACEMENT => {
             s.placement = if i == 1 {
@@ -831,13 +856,7 @@ fn combo_set(id: i32, i: usize) {
                 Placement::Desktop
             }
         }
-        ID_SANTA_MONITORS => {
-            s.santa.monitors = if i == 1 {
-                SantaMonitors::Primary
-            } else {
-                SantaMonitors::All
-            }
-        }
+        ID_SANTA_MONITORS => s.santa.monitors = choice.unwrap_or(Monitors::ALL),
         ID_STYLE => s.switch_style(if i == 1 {
             Style::Realistic
         } else {
@@ -949,9 +968,10 @@ thread_local! {
     static KEYBOARD: Cell<bool> = const { Cell::new(false) };
     /// The tab shown; kept across rebuilds.
     static TAB: Cell<usize> = const { Cell::new(0) };
-    /// The "Snow on" list's choices, from when the window was built (listing
-    /// the monitors is too slow to repeat on every slider move).
-    static MONITOR_CHOICES: RefCell<Vec<Monitors>> = const { RefCell::new(Vec::new()) };
+    /// The "Snow on" and "Santa flies over" lists' choices, by control id,
+    /// from when the window was built (listing the monitors is too slow to
+    /// repeat on every slider move).
+    static MONITOR_CHOICES: RefCell<Vec<(i32, Vec<Monitors>)>> = const { RefCell::new(Vec::new()) };
     /// The custom preset selected; kept across rebuilds.
     static PRESET_SEL: Cell<Option<usize>> = const { Cell::new(None) };
     /// What the Presets tab last did ("Preset "X" has been loaded.").
@@ -1943,11 +1963,13 @@ fn set_status(hwnd: HWND, text: String) {
 fn load_preset(hwnd: HWND, name: &str, p: &Settings) {
     finish_rename(hwnd, true);
     store::update(|s| s.apply_preset(p));
-    let monitors = store::current().monitors;
-    if MONITOR_CHOICES.with(|c| c.borrow().contains(&monitors)) {
+    let now = store::current();
+    let offered = |id: i32| monitor_choice_list(id).contains(&monitors_of(id, &now));
+    if offered(ID_MONITORS) && offered(ID_SANTA_MONITORS) {
         refresh(hwnd);
     } else {
-        // A display list "Snow on" does not offer yet: rebuild its choices.
+        // A display list "Snow on" or "Santa flies over" does not offer yet:
+        // rebuild their choices.
         let _ = unsafe { PostMessageW(Some(hwnd), WM_REBUILD, WPARAM(0), LPARAM(0)) };
     }
     set_status(

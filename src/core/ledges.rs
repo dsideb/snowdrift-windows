@@ -85,6 +85,9 @@ pub struct Ledges {
     falls: Vec<FallStart>,
     /// A moved window keeps its snow (crumbling off: the snow goes with the window).
     follow: bool,
+    /// Snow saved by the last run, by window: it comes back when the window's
+    /// ledge is laid out, if the window is still where it was.
+    pending: Vec<(u64, Rect, Vec<f32>)>,
 }
 
 impl Ledges {
@@ -95,7 +98,19 @@ impl Ledges {
             seed,
             falls: Vec::new(),
             follow: false,
+            pending: Vec::new(),
         }
+    }
+
+    /// Saved snow not put back yet (windows on another desktop).
+    pub fn pending(&self) -> &[(u64, Rect, Vec<f32>)] {
+        &self.pending
+    }
+
+    /// Snow to put back on windows (id, frame then, heights) as their ledges
+    /// appear; see `pending`.
+    pub fn restore(&mut self, saved: Vec<(u64, Rect, Vec<f32>)>) {
+        self.pending = saved;
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Ledge> {
@@ -124,6 +139,7 @@ impl Ledges {
     pub fn clear(&mut self) {
         self.ledges.clear();
         self.falls.clear();
+        self.pending.clear();
     }
 
     /// Whether a moved window keeps its snow instead of dropping it.
@@ -159,15 +175,22 @@ impl Ledges {
             if !windows[i].holds_snow {
                 continue;
             }
-            let has_snow = self
-                .find(windows[i].id)
-                .is_some_and(|l| l.pile.peak() > EMPTY);
+            let id = windows[i].id;
+            let has_snow = self.find(id).is_some_and(|l| l.pile.peak() > EMPTY)
+                || self.pending.iter().any(|p| p.0 == id);
             if !spans[i].is_empty() || has_snow {
                 keep.push(i);
             }
         }
         let kept = |id: u64| keep.iter().any(|&i| windows[i].id == id);
         let on_screen = |id: u64| windows.iter().any(|w| w.id == id);
+        // Saved snow waits for windows on another desktop; it is gone for
+        // closed or minimised windows and those that hold no snow now.
+        self.pending
+            .retain(|p| match windows.iter().find(|w| w.id == p.0) {
+                Some(w) => w.holds_snow,
+                None => exists(p.0),
+            });
         let mut parked = 0;
         let falls = &mut self.falls;
         self.ledges.retain_mut(|l| {
@@ -195,7 +218,14 @@ impl Ledges {
                 Some(k) => k,
                 None => {
                     self.seed = self.seed.wrapping_add(0x9e37_79b9);
-                    let pile = BottomPile::ledge(width, self.params, Rng::new(self.seed));
+                    let mut pile = BottomPile::ledge(width, self.params, Rng::new(self.seed));
+                    if let Some(k) = self.pending.iter().position(|p| p.0 == w.id) {
+                        let (_, rect, heights) = self.pending.swap_remove(k);
+                        // Moved or resized while the app was not running: it would have fallen.
+                        if rect == w.rect {
+                            pile.load(&heights);
+                        }
+                    }
                     let n = pile.target().len();
                     self.ledges.push(Ledge {
                         id: w.id,
@@ -313,6 +343,7 @@ impl Ledges {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::heightmap::LEDGE_SAMPLES;
 
     const SKY: [Rect; 1] = [Rect {
         x: 0,
@@ -347,6 +378,28 @@ mod tests {
         for i in 0..30 {
             l.step(2.0, 0.5, 0.0, i as f32, None);
         }
+    }
+
+    #[test]
+    fn saved_snow_comes_back_only_where_the_window_still_is() {
+        let mut l = ledges();
+        let saved = vec![5.0f32; LEDGE_SAMPLES];
+        let a = win(1, 100, 100, 600);
+        let b = win(2, 800, 100, 600);
+        l.restore(vec![
+            (1, a.rect, saved.clone()),
+            (2, b.rect, saved.clone()),
+            (3, a.rect, saved.clone()),
+            (4, a.rect, saved.clone()),
+        ]);
+        let moved = win(2, 820, 100, 600);
+        // 3 is on another desktop, 4 is gone.
+        l.update(&[a, moved], &SKY, |id| id == 3);
+        assert!(l.find(1).unwrap().pile.peak() > 4.0);
+        assert!(l.find(2).unwrap().pile.peak() <= EMPTY);
+        assert_eq!(l.pending().len(), 1);
+        assert_eq!(l.pending()[0].0, 3);
+        assert!(l.take_falls().is_empty());
     }
 
     #[test]

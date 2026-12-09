@@ -10,6 +10,7 @@ pub mod icon;
 pub mod layers;
 pub mod ledges;
 pub mod particles;
+pub mod pile_state;
 pub mod rng;
 pub mod santa;
 pub mod settings;

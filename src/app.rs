@@ -16,9 +16,10 @@ use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
 use snowdrift::core::layers::{LayerMasks, Split, layer_masks};
 use snowdrift::core::ledges::{Ledges, WindowInfo};
 use snowdrift::core::particles::style_per_mpx;
+use snowdrift::core::pile_state::{SavedMonitor, SavedPiles, SavedWindow, worth_saving};
 use snowdrift::core::rng::Rng;
 use snowdrift::core::santa::{Area, Pose, SANTA_SHEET, Santa};
-use snowdrift::core::settings::{SantaMonitors, Settings};
+use snowdrift::core::settings::Settings;
 use snowdrift::core::snowfield::{SnowField, Style};
 use snowdrift::core::spans::Rect;
 use snowdrift::core::spindrift::{MAX_INTENSITY, Spindrift};
@@ -60,6 +61,9 @@ const PAUSE_CHECK_PERIOD: Duration = Duration::from_millis(500);
 /// Settings are saved this long after the last change, so dragging a slider
 /// writes the file once.
 const SAVE_DELAY: Duration = Duration::from_millis(800);
+/// The piles are saved this often (if they changed), on quit and as Windows
+/// signs out, so a crash or power cut loses little.
+const PILE_SAVE_PERIOD: Duration = Duration::from_secs(300);
 
 /// Command-line options. Tuning flags override the saved settings for this
 /// run only (nothing is saved while they are in use), for measuring.
@@ -241,6 +245,13 @@ pub struct App {
     pile_steps: u32,
     pile_uploads: u32,
     pile_work_max_us: f64,
+    /// Bottom piles saved by the last run, until the first overlays take them.
+    restore: Option<SavedPiles>,
+    /// Saved bottom piles of displays not connected now, kept for when they are.
+    other_monitors: Vec<SavedMonitor>,
+    /// When the piles were last saved, and what was written.
+    last_pile_save: Instant,
+    last_piles: Option<SavedPiles>,
 }
 
 impl App {
@@ -302,11 +313,37 @@ impl App {
             pile_steps: 0,
             pile_uploads: 0,
             pile_work_max_us: 0.0,
+            // A run with tuning flags neither saves nor restores the piles.
+            restore: if options.save {
+                crate::piles_file::load()
+            } else {
+                None
+            },
+            other_monitors: Vec::new(),
+            last_pile_save: now,
+            last_piles: None,
         };
+        if let Some(saved) = &mut app.restore {
+            let windows = std::mem::take(&mut saved.windows);
+            app.ledges.restore(
+                windows
+                    .into_iter()
+                    .map(|w| (w.id, w.rect, w.heights))
+                    .collect(),
+            );
+        }
         app.pile_rate = snowfall_rate(app.field.layers());
         app.masks = masks_for(&settings);
         app.sync_santa(false);
         app.build_overlays()?;
+        if let Some(saved) = app.restore.take() {
+            let shown: Vec<u32> = app.overlays.iter().map(|o| o.monitor.number).collect();
+            app.other_monitors = saved
+                .monitors
+                .into_iter()
+                .filter(|m| !shown.contains(&m.number))
+                .collect();
+        }
         // The screen starts empty and the snow falls in from the top.
         app.field.fall_in();
         Ok(app)
@@ -366,7 +403,17 @@ impl App {
                     p.mark_dirty();
                     Some(p)
                 }
-                _ => self.new_pile(i, width),
+                _ => self.new_pile(i, width).map(|mut p| {
+                    // Saved by the last run on this display at this width.
+                    if let Some(h) = self
+                        .restore
+                        .as_ref()
+                        .and_then(|r| r.monitor(m.number, width))
+                    {
+                        p.load(h);
+                    }
+                    p
+                }),
             };
             self.piles.push(pile);
             self.overlays.push(Overlay::new(
@@ -442,12 +489,13 @@ impl App {
         };
         let dt = (now - self.santa_time).clamp(0.0, 0.25);
         self.santa_time = now;
-        let primary_only = self.settings.santa.monitors == SantaMonitors::Primary;
+        let chosen = self.settings.santa.monitors;
         let areas: Vec<Area> = if santa.flying() || santa.wait() <= dt {
-            self.overlays
-                .iter()
-                .filter(|o| o.visible)
-                .filter(|o| !primary_only || (o.monitor.rect.left == 0 && o.monitor.rect.top == 0))
+            let visible = || self.overlays.iter().filter(|o| o.visible);
+            // None of his monitors has snow: he flies over the ones that do.
+            let any = visible().any(|o| chosen.includes(o.monitor.number, o.monitor.primary));
+            visible()
+                .filter(|o| !any || chosen.includes(o.monitor.number, o.monitor.primary))
                 .map(|o| Area {
                     rect: rect(o.monitor.work),
                     scale: f64::from(o.monitor.scale),
@@ -1164,6 +1212,12 @@ impl App {
                     .map(|l| l.hwnd()),
             );
         }
+        if crate::piles_file::SAVE_NOW.load(Ordering::Relaxed) {
+            self.save_piles();
+            crate::piles_file::SAVE_NOW.store(false, Ordering::Relaxed);
+        } else if now.duration_since(self.last_pile_save) >= PILE_SAVE_PERIOD {
+            self.save_piles();
+        }
         if now.duration_since(self.last_pile_step).as_secs_f64() >= PILE_STEP_SECONDS {
             self.last_pile_step = now;
             self.step_piles();
@@ -1231,10 +1285,75 @@ impl App {
         Ok(())
     }
 
-    /// Saves settings that changed less than SAVE_DELAY ago (on quit).
+    /// Saves settings that changed less than SAVE_DELAY ago, and the piles (on quit).
     pub fn flush(&mut self) {
         if self.unsaved_since.take().is_some() {
             crate::store::save(&self.settings);
+        }
+        self.save_piles();
+    }
+
+    /// Writes the piles for the next run, if they changed since the last write.
+    fn save_piles(&mut self) {
+        self.last_pile_save = Instant::now();
+        if !self.save {
+            return;
+        }
+        let mut saved = SavedPiles {
+            boot: crate::piles_file::boot_time(),
+            ..Default::default()
+        };
+        for (o, pile) in self.overlays.iter().zip(&self.piles) {
+            if let Some(p) = pile
+                && o.monitor.number > 0
+                && worth_saving(p.heights())
+            {
+                saved.monitors.push(SavedMonitor {
+                    number: o.monitor.number,
+                    width: f64::from(o.monitor.logical_size().0).round() as u32,
+                    heights: p.heights().to_vec(),
+                });
+            }
+        }
+        let shown: Vec<u32> = self.overlays.iter().map(|o| o.monitor.number).collect();
+        saved.monitors.extend(
+            self.other_monitors
+                .iter()
+                .filter(|m| !shown.contains(&m.number))
+                .cloned(),
+        );
+        for l in self.ledges.iter() {
+            if worth_saving(l.pile.heights()) {
+                let pid = crate::piles_file::window_pid(l.id);
+                if pid != 0 {
+                    saved.windows.push(SavedWindow {
+                        id: l.id,
+                        pid,
+                        rect: l.rect,
+                        heights: l.pile.heights().to_vec(),
+                    });
+                }
+            }
+        }
+        for (id, rect, heights) in self.ledges.pending() {
+            let pid = crate::piles_file::window_pid(*id);
+            if pid != 0 {
+                saved.windows.push(SavedWindow {
+                    id: *id,
+                    pid,
+                    rect: *rect,
+                    heights: heights.clone(),
+                });
+            }
+        }
+        // The boot time wobbles by a second: compare without it.
+        let same = self
+            .last_piles
+            .as_ref()
+            .is_some_and(|l| l.monitors == saved.monitors && l.windows == saved.windows);
+        if !same {
+            crate::piles_file::save(&saved.to_text());
+            self.last_piles = Some(saved);
         }
     }
 
