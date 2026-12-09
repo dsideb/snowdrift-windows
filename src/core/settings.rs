@@ -794,10 +794,12 @@ impl BuiltIn {
     pub fn settings(self) -> Settings {
         match self {
             BuiltIn::SilentNight => Settings::from_text(SILENT_NIGHT),
-            // The defaults, in the Realistic style.
+            // The defaults, in the Realistic style, with Santa 75-110 %.
             BuiltIn::SnugAtHome => {
                 let mut s = Settings::default();
                 s.switch_style(Style::Realistic);
+                s.santa.params.size_min = 0.75;
+                s.santa.params.size_max = 1.1;
                 s.sanitized()
             }
             BuiltIn::BlizzardHygge => Settings::from_text(BLIZZARD_HYGGE),
@@ -850,7 +852,7 @@ santa-enabled = true\n\
 santa-interval = 5\n\
 santa-speed = 180\n\
 santa-wind = 0.25\n\
-santa-size-min = 0.6\n\
+santa-size-min = 0.75\n\
 santa-size-max = 1.1\n\
 santa-snow-in-front = 0.25\n\
 santa-monitors = all\n\
@@ -1332,5 +1334,9 @@ mod tests {
         assert!(!storm.santa.enabled);
         assert_eq!(calm.snow.opacity, 0.88);
         assert_eq!(calm.styles[style_index(Style::Realistic)].fall_speed, 0.3);
+        for p in [&calm, &snug] {
+            let sp = &p.santa.params;
+            assert_eq!((sp.size_min, sp.size_max), (0.75, 1.1));
+        }
     }
 }
