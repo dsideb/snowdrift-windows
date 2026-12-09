@@ -136,9 +136,10 @@ pub enum SantaMonitors {
 pub struct SantaSettings {
     pub enabled: bool,
     pub params: SantaParams,
-    /// The front snow layer falls in front of him; false: all the snow behind
-    /// the windows is behind him too.
-    pub front_snow: bool,
+    /// Share of the falling snow's depth, nearest first, that flies in front
+    /// of him (0..1): 0 = he is in front of all of it, 1 = behind all of it.
+    /// Snow drawn in front of windows is always in front of him too.
+    pub front_snow: f64,
     pub monitors: SantaMonitors,
 }
 
@@ -152,7 +153,7 @@ impl Default for SantaSettings {
                 size_max: 1.1,
                 ..SantaParams::default()
             },
-            front_snow: true,
+            front_snow: crate::core::layers::SANTA_FRONT as f64,
             monitors: SantaMonitors::All,
         }
     }
@@ -242,6 +243,7 @@ pub struct StyleSettings {
     pub sway: f64,
     pub placement: Placement,
     pub coverage: f64,
+    pub opacity: f64,
 }
 
 impl StyleSettings {
@@ -255,6 +257,7 @@ impl StyleSettings {
                 sway: 1.0,
                 placement: Placement::Desktop,
                 coverage: 0.25,
+                opacity: 1.0,
             },
             Style::Realistic => Self {
                 density: 0.25,
@@ -263,6 +266,7 @@ impl StyleSettings {
                 sway: 1.0,
                 placement: Placement::Desktop,
                 coverage: 0.25,
+                opacity: 1.0,
             },
         }
     }
@@ -355,6 +359,7 @@ impl Settings {
             sway: self.snow.sway,
             placement: self.placement,
             coverage: self.coverage,
+            opacity: self.snow.opacity,
         }
     }
 
@@ -365,6 +370,7 @@ impl Settings {
         self.snow.sway = v.sway;
         self.placement = v.placement;
         self.coverage = v.coverage;
+        self.snow.opacity = v.opacity;
     }
 
     /// Another snow style: the current one keeps its values, the new one's
@@ -433,9 +439,11 @@ impl Settings {
             v.fall_speed = clamp(v.fall_speed, range::FALL_SPEED, dv.fall_speed);
             v.sway = clamp(v.sway, (0.0, 2.0), dv.sway);
             v.coverage = clamp(v.coverage, (0.0, 1.0), dv.coverage);
+            v.opacity = clamp(v.opacity, (0.0, 1.0), dv.opacity);
         }
         self.styles[style_index(self.snow.style)] = self.style_settings();
         self.santa.params = sanitize_santa(self.santa.params);
+        self.santa.front_snow = clamp(self.santa.front_snow, (0.0, 1.0), d.santa.front_snow);
         self.frame_divisor = self.frame_divisor.clamp(1, MAX_DIVISOR);
         self
     }
@@ -464,13 +472,15 @@ impl Settings {
                      {k}-fall-speed = {}\n\
                      {k}-sway = {}\n\
                      {k}-snow-placement = {}\n\
-                     {k}-coverage = {}\n",
+                     {k}-coverage = {}\n\
+                     {k}-opacity = {}\n",
                     v.density,
                     v.size,
                     v.fall_speed,
                     v.sway,
                     placement_text(v.placement),
-                    v.coverage
+                    v.coverage,
+                    v.opacity
                 )
             })
             .collect();
@@ -527,7 +537,7 @@ impl Settings {
              santa-wind = {}\n\
              santa-size-min = {}\n\
              santa-size-max = {}\n\
-             santa-front-snow = {}\n\
+             santa-snow-in-front = {}\n\
              santa-monitors = {santa_monitors}\n\
              frame-divisor = {}\n\
              pause-on-battery = {}\n\
@@ -569,16 +579,6 @@ impl Settings {
 
     pub fn from_text(text: &str) -> Self {
         let mut o = Settings::default();
-        // Before 0.12.0 the Snow tab values were not kept per style: they
-        // go to the style the file was saved with, unless it has its own.
-        // Per field (size, fall speed, sway, placement, coverage): the old
-        // key's value, and which styles had their own.
-        let mut legacy_density = None;
-        let mut legacy_size = None;
-        let mut legacy_fall = None;
-        let mut legacy_placement = None;
-        let mut legacy_coverage = None;
-        let mut own = [[false; 6]; 2];
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -595,11 +595,6 @@ impl Settings {
                 _ => None,
             };
             match key {
-                "density" => legacy_density = num(value),
-                "snow-size" => legacy_size = num(value),
-                "fall-speed" => legacy_fall = num(value),
-                "snow-placement" => legacy_placement = parse_placement(value),
-                "coverage" => legacy_coverage = num(value),
                 "style" => match value {
                     "classic" => o.snow.style = Style::Classic,
                     "realistic" => o.snow.style = Style::Realistic,
@@ -611,18 +606,17 @@ impl Settings {
                         .map(|f| (st, f))
                 }) =>
                 {
-                    let i = style_index(st);
-                    let v = &mut o.styles[i];
-                    let (f, known) = match field {
-                        "snow-size" => (0, put(&mut v.size, num(value))),
-                        "fall-speed" => (1, put(&mut v.fall_speed, num(value))),
-                        "sway" => (2, put(&mut v.sway, num(value))),
-                        "snow-placement" => (3, put(&mut v.placement, parse_placement(value))),
-                        "coverage" => (4, put(&mut v.coverage, num(value))),
-                        "density" => (5, put(&mut v.density, num(value))),
-                        _ => (0, false),
-                    };
-                    own[i][f] |= known;
+                    let v = &mut o.styles[style_index(st)];
+                    match field {
+                        "snow-size" => set(&mut v.size, num(value)),
+                        "fall-speed" => set(&mut v.fall_speed, num(value)),
+                        "sway" => set(&mut v.sway, num(value)),
+                        "snow-placement" => set(&mut v.placement, parse_placement(value)),
+                        "coverage" => set(&mut v.coverage, num(value)),
+                        "density" => set(&mut v.density, num(value)),
+                        "opacity" => set(&mut v.opacity, num(value)),
+                        _ => {}
+                    }
                 }
                 "santa-enabled" => set(&mut o.santa.enabled, flag(value)),
                 "santa-interval" => set(&mut o.santa.params.interval, num(value)),
@@ -630,7 +624,7 @@ impl Settings {
                 "santa-wind" => set(&mut o.santa.params.wind, num(value)),
                 "santa-size-min" => set(&mut o.santa.params.size_min, num(value)),
                 "santa-size-max" => set(&mut o.santa.params.size_max, num(value)),
-                "santa-front-snow" => set(&mut o.santa.front_snow, flag(value)),
+                "santa-snow-in-front" => set(&mut o.santa.front_snow, num(value)),
                 "santa-monitors" => match value {
                     "all" => o.santa.monitors = SantaMonitors::All,
                     "primary" => o.santa.monitors = SantaMonitors::Primary,
@@ -684,25 +678,23 @@ impl Settings {
                 _ => {}
             }
         }
-        let i = style_index(o.snow.style);
-        let v = &mut o.styles[i];
-        if !own[i][0] {
-            set(&mut v.size, legacy_size);
-        }
-        if !own[i][1] {
-            set(&mut v.fall_speed, legacy_fall);
-        }
-        if !own[i][3] {
-            set(&mut v.placement, legacy_placement);
-        }
-        if !own[i][4] {
-            set(&mut v.coverage, legacy_coverage);
-        }
-        if !own[i][5] {
-            set(&mut v.density, legacy_density);
-        }
-        o.load_style(o.styles[i]);
+        o.load_style(o.styles[style_index(o.snow.style)]);
         o.sanitized()
+    }
+
+    /// Whether `text` has keys these settings no longer save (settings
+    /// removed in an earlier version), so the file is worth rewriting.
+    pub fn has_unknown_keys(text: &str) -> bool {
+        let saved = Settings::default().to_text();
+        let keys = |t: &str| -> Vec<String> {
+            t.lines()
+                .map(str::trim)
+                .filter(|l| !l.starts_with('#') && !l.starts_with(';'))
+                .filter_map(|l| l.split_once('=').map(|(k, _)| k.trim().to_string()))
+                .collect()
+        };
+        let known = keys(&saved);
+        keys(text).iter().any(|k| !known.contains(k))
     }
 }
 
@@ -720,13 +712,6 @@ fn set<T>(slot: &mut T, value: Option<T>) {
     }
 }
 
-/// As set; true when there was a value.
-fn put<T>(slot: &mut T, value: Option<T>) -> bool {
-    let some = value.is_some();
-    set(slot, value);
-    some
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -737,6 +722,7 @@ mod tests {
         s.snow.density = 0.8;
         s.snow.size = 1.5;
         s.snow.sway = 0.6;
+        s.snow.opacity = 0.7;
         s.wind.enabled = false;
         s.wind.strength = 120.0;
         s.frame_divisor = 1;
@@ -761,7 +747,7 @@ mod tests {
         s.santa.params.wind = 1.5;
         s.santa.params.size_min = 0.5;
         s.santa.params.size_max = 2.5;
-        s.santa.front_snow = false;
+        s.santa.front_snow = 0.6;
         s.santa.monitors = SantaMonitors::Primary;
         s.pile.streams.opacity = 0.5;
         s.pile.streams.height_max = 30.0;
@@ -796,16 +782,18 @@ mod tests {
 
     #[test]
     fn old_keys_are_ignored() {
-        // Flake quality went in 0.10.11, layers and flake sizes in 0.11.0;
-        // files that still have them load with the defaults.
-        let s = Settings::from_text(
-            "quality = smooth\nsize-min = 3\nsize-max = 12\nlayers = 2\nlayers-over-windows = 2\ndensity = 0.7\n",
-        );
-        assert_eq!(s.snow.density, 0.7);
-        assert_eq!(s.snow.size, 1.0);
-        assert_eq!(s.coverage, 0.25);
+        // Removed settings load as nothing, are dropped on the next save,
+        // and mark the file as worth rewriting.
+        let old = "quality = smooth\nlayers = 2\ndensity = 0.7\nsanta-front-snow = false\n";
+        let s = Settings::from_text(old);
+        assert_eq!(s, Settings::default());
         let text = s.to_text();
         assert!(!text.contains("quality") && !text.contains("layers"));
+        assert!(Settings::has_unknown_keys(old));
+        assert!(!Settings::has_unknown_keys(&text));
+        assert!(!Settings::has_unknown_keys(
+            "# comment\nclassic-sway = 0.5\n"
+        ));
     }
 
     #[test]
@@ -858,7 +846,7 @@ mod tests {
     #[test]
     fn values_are_clamped_and_pairs_ordered() {
         let s = Settings::from_text(
-            "density = 9\nsnow-size = 15\nclassic-sway = -1\ncoverage = 2\nframe-divisor = 0\nwind-strength = -5\n",
+            "classic-density = 9\nclassic-snow-size = 15\nclassic-sway = -1\nclassic-coverage = 2\nframe-divisor = 0\nwind-strength = -5\n",
         );
         assert_eq!(s.snow.density, 1.0);
         assert_eq!(s.snow.size, 3.0);
@@ -877,7 +865,8 @@ mod tests {
 
     #[test]
     fn tolerates_spacing_and_comments() {
-        let s = Settings::from_text("  ; comment\n# other\n  fall-speed=2.5  \r\nwind=off\r\n");
+        let s =
+            Settings::from_text("  ; comment\n# other\n  classic-fall-speed=2.5  \r\nwind=off\r\n");
         assert_eq!(s.snow.fall_speed, 2.5);
         assert!(!s.wind.enabled);
     }
@@ -903,19 +892,5 @@ mod tests {
         assert_eq!(s.snow.density, 0.8);
         s.reset_style();
         assert_eq!(s.style_settings(), StyleSettings::defaults(Style::Classic));
-    }
-
-    #[test]
-    fn old_snow_tab_keys_go_to_the_saved_style() {
-        let s = Settings::from_text(
-            "style = realistic\nsnow-size = 1.5\nfall-speed = 0.5\nclassic-sway = 0.3\ncoverage = 0.6\n",
-        );
-        assert_eq!(s.snow.style, Style::Realistic);
-        assert_eq!(
-            (s.snow.size, s.snow.fall_speed, s.coverage),
-            (1.5, 0.5, 0.6)
-        );
-        let c = s.styles[style_index(Style::Classic)];
-        assert_eq!((c.size, c.sway), (1.0, 0.3));
     }
 }

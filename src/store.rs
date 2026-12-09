@@ -47,10 +47,16 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Settings {
-    settings_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|t| Settings::from_text(&t))
-        .unwrap_or_default()
+    let Some(text) = settings_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return Settings::default();
+    };
+    let s = Settings::from_text(&text);
+    // Rewrite a file that still holds removed settings, so it lists only
+    // what the app uses.
+    if Settings::has_unknown_keys(&text) {
+        save(&s);
+    }
+    s
 }
 
 pub fn save(s: &Settings) {

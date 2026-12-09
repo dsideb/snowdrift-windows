@@ -363,7 +363,8 @@ pub struct ParticleUniforms {
     pub cam: [f32; 4],
     /// Spawn history ring (see HISTORY), flakes per million px, 4 per float4.
     pub hist: [[f32; 4]; HISTORY / 4],
-    /// Classic sway clock (s, wrapped at SWAY_PERIOD), unused x3.
+    /// Classic sway clock (s, wrapped at SWAY_PERIOD), Snow opacity (0..1),
+    /// unused x2.
     pub motion: [f32; 4],
 }
 
@@ -425,6 +426,8 @@ pub struct Particles {
     fall_speed: f64,
     size: f64,
     sway: f64,
+    /// Snow opacity setting, 0..1.
+    opacity: f64,
     off_x: [f64; BINS],
     off_y: [f64; BINS],
     /// Sideways speed per bin (px/s): Classic's lags the wind.
@@ -457,6 +460,7 @@ impl Particles {
             fall_speed: 1.0,
             size: 1.0,
             sway: 0.0,
+            opacity: 1.0,
             off_x: [0.0; BINS],
             off_y: [0.0; BINS],
             drift: [0.0; BINS],
@@ -501,6 +505,7 @@ impl Particles {
         self.fall_speed = p.fall_speed;
         self.size = p.size;
         self.sway = p.sway;
+        self.opacity = p.opacity;
         self.fill();
     }
 
@@ -657,7 +662,7 @@ impl Particles {
         u.cam[2] = if classic { 1.0 } else { 0.0 };
         u.cam[3] = self.size as f32;
         u.area = self.area.map(|v| v as f32);
-        u.motion = [self.sway_time as f32, 0.0, 0.0, 0.0];
+        u.motion = [self.sway_time as f32, self.opacity as f32, 0.0, 0.0];
         u.count = [
             self.head as f32,
             self.slot_age as f32,

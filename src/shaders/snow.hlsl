@@ -474,7 +474,7 @@ cbuffer Particles : register(b4) {
   float4 u_pt_size[XS_SIZE_VECS]; // diameter quantiles, m
   float4 u_pt_cam;           // smallest flake drawn (px), farthest depth (m), Classic (1), size multiplier
   float4 u_pt_hist[XS_HISTORY / 4]; // spawn history ring: flakes per million px that entered in each slot
-  float4 u_pt_motion;        // Classic sway clock (s, wrapped at XS_SWAY_PERIOD)
+  float4 u_pt_motion;        // Classic sway clock (s, wrapped at XS_SWAY_PERIOD), Snow opacity (0..1)
 };
 
 // Outlines of big, sharp flakes (core::flake_shapes): coverage tiles with
@@ -709,6 +709,7 @@ float4 ps_particle(XsParticle i) : SV_Target {
   } else {
     a = xs_camera_flake(i);
   }
+  a *= u_pt_motion.y; // the Snow opacity setting
   float2 local = i.pos.xy / u_scale;
   bool pile_pass = u_pass > 0.5;
   // Behind the pile (ps_main draws the pile over the flakes in the desktop
