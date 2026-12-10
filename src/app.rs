@@ -43,8 +43,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Result};
 
 use crate::gpu::{
-    FallConstants, Gpu, LIP, LedgeConstants, LedgeWindowConstants, MAX_OCCLUDERS, SIDE_OVERHANG,
-    SnowConstants,
+    FAINT_CUT, FallConstants, Gpu, LIP, LedgeConstants, LedgeWindowConstants, MAX_OCCLUDERS,
+    SIDE_OVERHANG, SnowConstants,
 };
 
 /// The overhang of the snow on windows changes slowly: redrawn this often, s.
@@ -87,6 +87,9 @@ pub struct Options {
     /// `--legacy-render`: draw as 0.14.0 did (flakes placed per vertex on
     /// every monitor, full-screen pass, 24 streak taps), to compare.
     pub legacy_render: bool,
+    /// `--faint-cut X`: Realistic flakes fainter than this peak opacity are
+    /// not drawn (default 0.003), to try what skipping faint flakes saves.
+    pub faint_cut: f32,
     /// `--wind-log`: a line a second with the wind and spindrift, so a
     /// benchmark can line GPU samples up with the gusts.
     pub wind_log: bool,
@@ -95,7 +98,8 @@ pub struct Options {
 impl Options {
     /// `--stats --preset NAME --seed N --divisor N --style classic|realistic
     ///  --sway X --density X --wind X --gusts X --wind-randomness X
-    ///  --pile-growth X --no-pile --no-santa --legacy-render --wind-log --settings
+    ///  --pile-growth X --no-pile --no-santa --legacy-render --wind-log
+    ///  --faint-cut X --settings
     ///  --write-icon PATH`.
     /// Flags apply in order, so put `--preset` first.
     pub fn from_args(saved: Settings) -> Self {
@@ -109,6 +113,7 @@ impl Options {
             empty: false,
             seed: None,
             legacy_render: false,
+            faint_cut: FAINT_CUT,
             wind_log: false,
         };
         let s = &mut o.settings;
@@ -198,6 +203,12 @@ impl Options {
                     }
                 }
                 "--wind-log" => o.wind_log = true,
+                "--faint-cut" => {
+                    if let Some(v) = num() {
+                        o.faint_cut = (v as f32).clamp(0.0, 0.5);
+                        o.save = false;
+                    }
+                }
                 "--legacy-render" => {
                     o.legacy_render = true;
                     o.save = false;
@@ -309,7 +320,7 @@ pub struct App {
 impl App {
     pub fn new(options: Options) -> Result<Self> {
         let settings = options.settings;
-        let gpu = Gpu::new(options.legacy_render)?;
+        let gpu = Gpu::new(options.legacy_render, options.faint_cut)?;
         let seed = options.seed.unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1048,7 +1059,7 @@ impl App {
         self.overlays.clear();
         self.ledge_windows.clear();
         if new_device {
-            self.gpu = Gpu::new(self.gpu.legacy)?;
+            self.gpu = Gpu::new(self.gpu.legacy, self.gpu.faint_cut)?;
         }
         self.build_overlays()
     }

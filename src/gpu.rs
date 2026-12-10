@@ -233,6 +233,8 @@ pub struct Gpu {
     /// `--legacy-render`: no compute pass, no clear (a full-screen ps_main), 24
     /// streak taps, as 0.14.0 drew; for comparing.
     pub legacy: bool,
+    /// Realistic flakes fainter than this peak opacity are not drawn.
+    pub faint_cut: f32,
     /// Outlines of big, sharp flakes (core::flake_shapes), with mips.
     shapes: Option<ID3D11ShaderResourceView>,
     /// Santa's sprite sheet (premultiplied BGRA, with mipmaps), and its sampler.
@@ -241,7 +243,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(legacy: bool) -> Result<Self> {
+    pub fn new(legacy: bool, faint_cut: f32) -> Result<Self> {
         unsafe {
             let levels = [
                 D3D_FEATURE_LEVEL_11_1,
@@ -270,7 +272,7 @@ impl Gpu {
             let factory: IDXGIFactory2 = adapter.GetParent()?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
 
-            let source = shader_source(if legacy { 24 } else { 8 });
+            let source = shader_source(if legacy { 24 } else { 8 }, faint_cut);
             let vs_blob = compile(&source, s!("vs_main"), s!("vs_4_0"))?;
             let ps_blob = compile(&source, s!("ps_main"), s!("ps_4_0"))?;
             let mut vs = None;
@@ -390,6 +392,7 @@ impl Gpu {
                 flake_pass,
                 scissor: scissor.expect("no rasterizer state"),
                 legacy,
+                faint_cut,
                 shapes,
                 santa,
                 sampler: sampler.expect("no sampler"),
@@ -697,6 +700,9 @@ fn main_regions(c: &SnowConstants, width: u32, height: u32, falling: bool) -> Ve
     out
 }
 
+/// Realistic flakes fainter than this peak opacity are not drawn.
+pub const FAINT_CUT: f32 = 0.003;
+
 /// Bytes of one placed flake (`struct XsFlake` in snow.hlsl: five float4).
 const FLAKE_BYTES: u32 = 5 * 16;
 
@@ -967,7 +973,8 @@ fn ledge_source() -> String {
 }
 
 /// `max_taps`: most texture taps along a sharp flake's streak.
-fn shader_source(max_taps: u32) -> String {
+/// `faint_cut`: Realistic flakes fainter than this peak opacity are skipped.
+fn shader_source(max_taps: u32, faint_cut: f32) -> String {
     let pile_samples = PILE_SAMPLES as f64;
     let pile_vecs = PILE_SAMPLES / 4;
     let ledge_samples = LEDGE_SAMPLES as f64;
@@ -988,6 +995,7 @@ fn shader_source(max_taps: u32) -> String {
          #define XS_PUSH_TAU {PUSH_TAU:.2}\n\
          #define XS_DRIFT_PERIOD {DRIFT_PERIOD:.1}\n\
          #define XS_MAX_TAPS {max_taps}.0\n\
+         #define XS_FAINT_CUT {faint_cut:.5}\n\
          {}\
          #line 1 \"snow.hlsl\"\n{SHADER_SOURCE}",
         particle_defines()

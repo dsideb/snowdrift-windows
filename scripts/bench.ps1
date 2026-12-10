@@ -21,6 +21,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Exe C:\path\to\snowdrift.exe
 #
+# Try settings against the current build (here: fainter flakes skipped):
+#   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug at home','Blizzard hygge' -NoIdle -Variants 'cut 0.02=--faint-cut 0.02'
 # Only some scenes:
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug, gusty' -NoIdle
 # Quick check that everything works (about 5 minutes):
@@ -35,6 +37,9 @@ param(
     [string[]]$Scenes = @(),
     # Skip the idle run (no Snowdrift).
     [switch]$NoIdle,
+    # Compare "new" with these instead of 0.14.0: 'name=flags', e.g.
+    # -Variants 'cut 0.02=--faint-cut 0.02', 'cut 0.05=--faint-cut 0.05'
+    [string[]]$Variants = @(),
     [string]$Out = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'snowdrift-bench')
 )
 $ErrorActionPreference = 'Stop'
@@ -62,6 +67,13 @@ if ($Scenes.Count) {
 $renderers = [ordered]@{
     'new'   = @()
     '0.14.0' = @('--legacy-render')
+}
+if ($Variants.Count) {
+    $renderers = [ordered]@{ 'new' = @() }
+    foreach ($v in $Variants) {
+        $name, $flags = $v -split '=', 2
+        $renderers[$name.Trim()] = @($flags.Trim() -split '\s+')
+    }
 }
 
 # --- Performance counters by their English names, on any Windows language ---
@@ -265,7 +277,7 @@ try {
             foreach ($rname in $order) {
                 $n++
                 Write-Host "[$n/$total] repeat $rep, $scene, renderer $rname"
-                $log = Join-Path $Out ("r$rep-" + ($scene -replace '[^A-Za-z0-9]+', '-') + "-$rname.txt")
+                $log = Join-Path $Out ("r$rep-" + ($scene -replace '[^A-Za-z0-9]+', '-') + "-" + ($rname -replace "[^A-Za-z0-9.]+", "-") + ".txt")
                 $argv = @('--stats', '--wind-log', '--seed', "$Seed") + $scenes[$scene] + $renderers[$rname]
                 $launched = Get-Date
                 $proc = Start-Process -FilePath $Exe -ArgumentList $argv -RedirectStandardError $log -PassThru -WindowStyle Hidden
