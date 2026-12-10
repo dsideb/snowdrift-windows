@@ -19,7 +19,7 @@ use snowdrift::core::particles::style_per_mpx;
 use snowdrift::core::pile_state::{SavedMonitor, SavedPiles, SavedWindow, worth_saving};
 use snowdrift::core::rng::Rng;
 use snowdrift::core::santa::{Area, Pose, SANTA_SHEET, Santa};
-use snowdrift::core::settings::Settings;
+use snowdrift::core::settings::{BuiltIn, Settings};
 use snowdrift::core::snowfield::{SnowField, Style};
 use snowdrift::core::spans::Rect;
 use snowdrift::core::spindrift::{MAX_INTENSITY, Spindrift};
@@ -82,11 +82,22 @@ pub struct Options {
     pub render_scale: f32,
     /// `--empty`: draw no flakes (measures the cost of presenting alone).
     pub empty: bool,
+    /// `--seed N`: the same snow, wind, piles and Santa on every run (benchmarks).
+    pub seed: Option<u32>,
+    /// `--legacy-render`: draw as 0.14.0 did (flakes placed per vertex on
+    /// every monitor, full-screen pass, 24 streak taps), to compare.
+    pub legacy_render: bool,
+    /// `--wind-log`: a line a second with the wind and spindrift, so a
+    /// benchmark can line GPU samples up with the gusts.
+    pub wind_log: bool,
 }
 
 impl Options {
-    /// `--stats --divisor N --style classic|realistic --sway X --density X
-    ///  --wind X --gusts X --pile-growth X --no-pile --settings --write-icon PATH`
+    /// `--stats --preset NAME --seed N --divisor N --style classic|realistic
+    ///  --sway X --density X --wind X --gusts X --wind-randomness X
+    ///  --pile-growth X --no-pile --no-santa --legacy-render --wind-log --settings
+    ///  --write-icon PATH`.
+    /// Flags apply in order, so put `--preset` first.
     pub fn from_args(saved: Settings) -> Self {
         let mut o = Self {
             settings: saved,
@@ -96,6 +107,9 @@ impl Options {
             open_settings: false,
             render_scale: 1.0,
             empty: false,
+            seed: None,
+            legacy_render: false,
+            wind_log: false,
         };
         let s = &mut o.settings;
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -157,6 +171,41 @@ impl Options {
                     s.pile.bottom = false;
                     o.save = false;
                 }
+                "--preset" => {
+                    // A built-in preset by name, spaces or dashes, any case:
+                    // "Snug at home", snug-at-home. Unpaused, for benchmarks.
+                    let want = it.next().map(|v| v.to_lowercase().replace('-', " "));
+                    match BuiltIn::ALL
+                        .into_iter()
+                        .find(|b| Some(b.name().to_lowercase()) == want)
+                    {
+                        Some(b) => {
+                            s.apply_preset(&b.settings());
+                            s.paused = false;
+                        }
+                        None => crate::log(&format!("unknown preset {want:?}")),
+                    }
+                    o.save = false;
+                }
+                "--seed" => {
+                    o.seed = num().map(|v| v as u32);
+                    o.save = false;
+                }
+                "--wind-randomness" => {
+                    if let Some(v) = num() {
+                        s.wind.randomness = v;
+                        o.save = false;
+                    }
+                }
+                "--wind-log" => o.wind_log = true,
+                "--legacy-render" => {
+                    o.legacy_render = true;
+                    o.save = false;
+                }
+                "--no-santa" => {
+                    s.santa.enabled = false;
+                    o.save = false;
+                }
                 "--gusts" => {
                     if let Some(v) = num() {
                         s.wind.gusts_per_minute = v;
@@ -179,6 +228,9 @@ pub struct App {
     stats_on: bool,
     /// Started with `--stats` (always on, printed to the console).
     stats_arg: bool,
+    /// `--wind-log`, and when it last wrote.
+    wind_log: bool,
+    last_wind_log: Instant,
     save: bool,
     /// When settings last changed and are not saved yet.
     unsaved_since: Option<Instant>,
@@ -257,11 +309,13 @@ pub struct App {
 impl App {
     pub fn new(options: Options) -> Result<Self> {
         let settings = options.settings;
-        let gpu = Gpu::new()?;
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos())
-            ^ std::process::id();
+        let gpu = Gpu::new(options.legacy_render)?;
+        let seed = options.seed.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos())
+                ^ std::process::id()
+        });
         let now = Instant::now();
         let mut app = Self {
             settings,
@@ -269,6 +323,8 @@ impl App {
             empty: options.empty,
             stats_on: options.stats || settings.debug_stats,
             stats_arg: options.stats,
+            wind_log: options.wind_log,
+            last_wind_log: now,
             save: options.save,
             unsaved_since: None,
             on_battery: false,
@@ -992,7 +1048,7 @@ impl App {
         self.overlays.clear();
         self.ledge_windows.clear();
         if new_device {
-            self.gpu = Gpu::new()?;
+            self.gpu = Gpu::new(self.gpu.legacy)?;
         }
         self.build_overlays()
     }
@@ -1224,6 +1280,17 @@ impl App {
         }
         if self.stats_on && now.duration_since(self.last_stats) >= STATS_PERIOD {
             self.print_stats(now);
+        }
+        if self.wind_log && now.duration_since(self.last_wind_log) >= Duration::from_secs(1) {
+            self.last_wind_log = now;
+            let d = self.drift.uniform();
+            crate::log(&format!(
+                "wind t={:.1} speed={:+.0} gust={} spindrift={:.2}",
+                now.duration_since(self.start).as_secs_f64(),
+                self.wind.speed(),
+                u8::from(self.wind.gusting()),
+                d[0].abs()
+            ));
         }
         Ok(())
     }

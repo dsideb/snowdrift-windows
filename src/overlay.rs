@@ -487,6 +487,7 @@ impl Overlay {
                 self.surface.height,
                 constants,
                 [&self.pile_buffer, &self.ledge_buffer, &self.fall_buffer],
+                self.falls_shown > 0,
             )?;
             if let Some(t) = self.timing.get_mut(slot) {
                 gpu.context.End(&t.end);
@@ -522,6 +523,7 @@ impl Overlay {
                     p.surface.height,
                     constants,
                     [&self.pile_buffer, &self.ledge_buffer, &self.fall_buffer],
+                    false,
                 )?;
                 p.surface
                     .swap_chain
@@ -543,6 +545,7 @@ impl Overlay {
                 p.surface.height,
                 constants,
                 [&self.pile_buffer, &self.ledge_buffer, &self.fall_buffer],
+                false,
             )?;
             p.surface.swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
         }

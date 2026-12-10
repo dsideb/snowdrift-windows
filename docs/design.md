@@ -140,10 +140,15 @@ GPU. Bottom to top:
 
 ## Falling snow
 
-`core::particles` and `vs_particle` / `ps_particle` in `snow.hlsl`. Both
-styles are instanced quads, one per flake, with no vertex data. The vertex
-shader hashes the instance number into the flake's size, depth, position and
-sway phase. The CPU keeps 64 depth bins; per bin it sends how far the snow at
+`core::particles` and `xs_flake`, `cs_flakes`, `vs_flake` / `ps_particle`
+in `snow.hlsl`. Both styles are instanced quads, one per flake, with no
+vertex data. The GPU hashes the instance number into the flake's size,
+depth, position and sway phase (`xs_flake`). Each draw first runs a compute
+pass that places every flake once and appends the ones on this window to a
+buffer; the vertex shader then draws only those, 4 vertices each, with the
+count taken from the buffer (`DrawInstancedIndirect`). Without feature level
+11, `vs_particle` places each flake again for each of its 6 vertices, for
+every flake of the whole desktop on every monitor. The CPU keeps 64 depth bins; per bin it sends how far the snow at
 that depth has drifted and fallen (wrapped to a repeating area 128 px larger
 than the desktop on every side), its screen velocity and, for Classic, its
 diameter and opacity. All flakes in a bin move together; per-flake sway and
@@ -214,9 +219,11 @@ Classic flakes; each depth and style scales it.
 - **Blending** (`core::bottom_pile`): the GPU gets the heights before and
   after the last step and eases between them over 2 s. Heights are uploaded
   only when a sample moved 0.5 px or more: a few small uploads a minute.
-- **Drawing**: the same full-screen pass that draws Santa (`ps_main`) draws
-  the pile in the desktop layer; pixels above the tallest sample skip the
-  pile code. The overlay's flakes end where they reach the pile, except over
+- **Drawing**: the same pass that draws Santa (`ps_main`) draws the pile in
+  the desktop layer. Each window is cleared first and `ps_main` runs only
+  inside scissor rectangles: the strip from the tallest sample (plus the
+  spindrift's height) down, Santa's rectangle, and in the overlay the whole
+  window while snow crumbles (`gpu::main_regions`). The overlay's flakes end where they reach the pile, except over
   windows.
 - **Spindrift** (`core::spindrift`, port of GNOME's): above 45 px/s of wind,
   bright streams and a haze blow off crests and windward slopes. The CPU
@@ -332,7 +339,18 @@ off within 3 s.
   pile costs nothing measurable; cheaper settings (frame divisor 3 or 4,
   half render scale) saved at most about 1 W. GPU timestamp queries proved
   unreliable (they include other work between the two queries); use power
-  readings (`scripts\perf.ps1`, `nvidia-smi`) instead.
+  readings (`scripts\perf.ps1`, `nvidia-smi`) instead. `scripts\bench.ps1`
+  compares renderers on fixed scenes (`--preset`, `--seed`,
+  `--legacy-render`) with Windows' per-process GPU engine counters, which
+  also work on Intel, and separates Snowdrift's load from DWM's.
+- On an Intel N150 (two 1920 x 1080 monitors, 0.14.0) Task Manager showed
+  about 35 % GPU for Classic and 60 % for Realistic, up to 80 % in strong
+  wind. 0.14.1 cut the work with no visual change: each flake placed once
+  per draw instead of once per vertex and only on its own monitor, a clear
+  instead of a full-screen pass, and at most 8 texture taps (was 24) along
+  a sharp flake's streak, with a slightly softer mip when they are spaced
+  more than 2 px apart. "Render scale" (`--render-scale`) only scales the
+  overlay; the desktop layer always draws at full size.
 
 ## Settings
 

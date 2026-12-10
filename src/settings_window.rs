@@ -1921,7 +1921,7 @@ fn fill_presets(hwnd: HWND) {
         SendMessageW(
             list,
             LB_SETCURSEL,
-            Some(WPARAM(sel.map_or(usize::MAX, |i| i))),
+            Some(WPARAM(sel.unwrap_or(usize::MAX))),
             None,
         );
         let _ = InvalidateRect(Some(list), None, true);

@@ -3,22 +3,26 @@
 // Falling snow and the bottom pile. The pile, spindrift and crumbling parts
 // are ports of snowdrift-gnome's src/shaders/snow.frag.glsl and
 // ledge.frag.glsl; the falling flakes are this port's own (particles).
-// Shader model 4.0 (feature level 10_0 and up).
+// Shader model 4.0 (feature level 10_0 and up); cs_flakes and vs_flake
+// (#ifdef XS_SM5) are shader model 5.0, used from feature level 11_0.
 //
 // The app prepends #defines from src/core/snowfield.rs (XS_TIME_PERIOD,
 // XS_FALL_BAND), src/core/particles.rs (XS_BINS ...) and, from
 // src/core/heightmap.rs, XS_PILE_SAMPLES, XS_PILE_VECS (samples / 4) and
 // XS_PILE_STEP_SECONDS.
 //
-// Two draws per window. ps_main, a full-screen triangle, draws the snow pile
+// Per window: a clear, then ps_main, a full-screen triangle scissored to
+// where it can draw something (gpu.rs main_regions), draws the snow pile
 // at the bottom of the monitor (heights from src/core/heightmap.rs in a
 // second constant buffer, uploaded only when the pile changed), Santa and,
 // in strong wind, spindrift: streaks of snow blown off the pile's crests
 // (the pile's erosion itself is CPU work in the heightmap; this is only its
 // visible part, src/core/spindrift.rs), and in the overlay the snow
-// crumbling off windows. Then vs_particle / ps_particle draw the falling
-// flakes, one small quad each, both styles (Classic round dots, Realistic
-// camera flakes); flakes end where they reach the pile and go behind Santa.
+// crumbling off windows. Then the falling flakes, one small quad each, both
+// styles (Classic round dots, Realistic camera flakes): cs_flakes places
+// every flake once and keeps the ones on this window, vs_flake / ps_particle
+// draw those (without compute shaders vs_particle places each flake per
+// vertex instead); flakes end where they reach the pile and go behind Santa.
 
 cbuffer Snow : register(b0) {
   float3 u_color;  // flake colour, not premultiplied
@@ -475,7 +479,8 @@ cbuffer Particles : register(b4) {
   float4 u_pt_size[XS_SIZE_VECS]; // diameter quantiles, m
   float4 u_pt_cam;           // smallest flake drawn (px), farthest depth (m), Classic (1), size multiplier
   float4 u_pt_hist[XS_HISTORY / 4]; // spawn history ring: flakes per million px that entered in each slot
-  float4 u_pt_motion;        // Classic sway clock (s, wrapped at XS_SWAY_PERIOD), Snow opacity (0..1)
+  float4 u_pt_motion;        // Classic sway clock (s, wrapped at XS_SWAY_PERIOD), Snow opacity (0..1),
+                             // flakes drawn (instances, set by gpu.rs)
 };
 
 // Outlines of big, sharp flakes (core::flake_shapes): coverage tiles with
@@ -499,18 +504,33 @@ float xs_pt_size(float u) {
   return lerp(a, b, k - (float)i);
 }
 
-static const float2 xs_corners[6] = {
-  float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0),
-  float2(-1.0, 1.0), float2(1.0, -1.0), float2(1.0, 1.0)
+// One flake as placed for this window (core::particles): its quad's centre
+// in this window's logical px, the streak's direction, the quad's half
+// length along it and half width across, and what the pixel shader needs.
+// The quad's corners are centre +- e * half_len +- (-e.y, e.x) * half_width.
+struct XsFlake {
+  float4 ce;  // centre xy (logical px in this window), direction e xy (unit)
+  float4 ext; // half length along e, half width across, unused x2
+  float4 geo; // as XsParticle
+  float4 prm;
+  float4 sel;
 };
 
-XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
-  XsParticle o;
-  o.pos = float4(-2.0, -2.0, 0.0, 1.0); // culled
-  o.q = float2(0.0, 0.0);
-  o.geo = float4(0.0, 0.0, 1.0, 0.0);
-  o.prm = float4(0.0, 0.0, 1.0, 0.0);
-  o.sel = float4(0.0, 0.0, 0.0, 0.0);
+// True when the flake's quad reaches into this window.
+bool xs_on_window(XsFlake f) {
+  float2 e = abs(f.ce.zw);
+  float2 half_box = e * f.ext.x + e.yx * f.ext.y;
+  return all(f.ce.xy + half_box >= 0.0) && all(f.ce.xy - half_box <= u_view);
+}
+
+// Places flake `iid` for this window. False when it is not drawn: not
+// falling now, not in this pass's depths, too faint, or off this window.
+bool xs_flake(uint iid, out XsFlake f) {
+  f.ce = float4(0.0, 0.0, 1.0, 0.0);
+  f.ext = float4(0.0, 0.0, 0.0, 0.0);
+  f.geo = float4(0.0, 0.0, 1.0, 0.0);
+  f.prm = float4(0.0, 0.0, 1.0, 0.0);
+  f.sel = float4(0.0, 0.0, 0.0, 0.0);
   float2 id = float2((float)(iid & 4095u), (float)(iid >> 12));
   float3 h1 = xs_hash32(id + float2(0.37, 211.0));
   float3 h2 = xs_hash32(id + float2(57.1, 419.0));
@@ -538,13 +558,13 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float z = vel.z;
   // Near flakes are rarer, so big ones in front only pass now and then.
   float keep = lerp(XS_NEAR_KEEP, 1.0, saturate((z - XS_Z_NEAR) / (XS_NEAR_FULL - XS_Z_NEAR)));
-  if (!classic && frac(h3.z * 31.7 + h2.x * 5.3) >= keep) return o;
+  if (!classic && frac(h3.z * 31.7 + h2.x * 5.3) >= keep) return false;
   d *= u_pt_cam.w; // the Snow size setting
 
   // Which pass draws it (core::layers): by depth, 0 far .. 1 near.
   float w_lo = (vel.w >= u_split.x && vel.w < u_split.y) ? 1.0 : 0.0;
   float w_hi = (u_pass > 0.5 && vel.w >= u_split.z && vel.w < u_split.w) ? 1.0 : 0.0;
-  if (w_lo + w_hi <= 0.0) return o;
+  if (w_lo + w_hi <= 0.0) return false;
 
   float2 wp = h2.xy * u_pt_area.zw + bin.xy;
   float2 p = u_pt_area.xy + wp - u_pt_area.zw * floor(wp / u_pt_area.zw);
@@ -559,7 +579,7 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   uint back = after <= 0.0 ? 0u : (uint)min(floor(after / XS_SLOT) + 1.0, (float)XS_HISTORY - 1.0);
   uint slot = ((uint)u_pt_count.x + (uint)XS_HISTORY - back) % (uint)XS_HISTORY;
   float count = min(u_pt_hist[slot / 4u][slot % 4u] * u_pt_count.z, XS_MAX_FLAKES);
-  if ((float)iid >= count) return o;
+  if ((float)iid >= count) return false;
 
   // Sway: XS_FLUTTER diameters wide, about XS_FLUTTER_HZ turns a second
   // (slower for big flakes), a whole number of turns per XS_TIME_PERIOD.
@@ -594,14 +614,12 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     p.x += A / rate * (sin(phi) + XS_SWAY_HARMONIC_WEIGHT / XS_SWAY_HARMONIC * sin(XS_SWAY_HARMONIC * phi));
     p.y -= vel.y * XS_SWAY_FLUTTER / (XS_SWAY_FLUTTER_RATE * rate) * cos(XS_SWAY_FLUTTER_RATE * phi);
     float r = 0.5 * look.x * lerp(0.6, 1.0, h2.z);
-    float2 off = xs_corners[vid] * (r + 1.0);
-    float2 local = p + off - u_origin;
-    o.pos = float4(local / u_view * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-    o.q = off;
-    o.geo = float4(0.0, 0.0, r, 0.0);
-    o.prm = float4(look.y, 0.0, 1.0, 0.0);
-    o.sel = float4(0.0, -1.0, 0.0, w_hi > 0.0 ? 0.0 : 1.0);
-    return o;
+    f.ce = float4(p - u_origin, 1.0, 0.0);
+    f.ext = float4(r + 1.0, r + 1.0, 0.0, 0.0);
+    f.geo = float4(0.0, 0.0, r, 0.0);
+    f.prm = float4(look.y, 0.0, 1.0, 0.0);
+    f.sel = float4(0.0, -1.0, 0.0, w_hi > 0.0 ? 0.0 : 1.0);
+    return xs_on_window(f);
   }
   float wamp = min(XS_WANDER * XS_FOCAL / z, XS_WANDER_PX); // px
   p += amp * float2(sin(phase), -0.25 * sin(2.0 * phase)) + wamp * eddy;
@@ -632,29 +650,79 @@ XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float disc = saturate((coc - 6.0) / 10.0) * (z < XS_FOCUS ? 1.0 : 0.0);
   // Its light spread over the blur and along the streak.
   float peak = energy * XS_FILL * min(1.0, dpx * dpx / (8.0 * sigma2)) * (2.5066 * sigma / (2.5066 * sigma + len));
-  if (max(peak, energy * shape) < 0.003) return o;
+  if (max(peak, energy * shape) < 0.003) return false;
 
   float ext = 2.5 * sigma + 1.0;
   if (shape > 0.0) ext = max(ext, 0.5 * dpx + 1.5);
   if (disc > 0.0) ext = max(ext, 0.57 * (coc + dpx) + 1.0);
   float2 e = len > 1e-3 ? L / len : float2(0.0, 1.0);
-  float2 n = float2(-e.y, e.x);
-  float2 k = xs_corners[vid];
-  float2 off = e * k.x * (0.5 * len + ext) + n * k.y * ext;
-  float2 local = p + off - u_origin;
-  o.pos = float4(local / u_view * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-  o.q = off;
-  o.geo = float4(L, dpx, coc);
+  f.ce = float4(p - u_origin, e);
+  f.ext = float4(0.5 * len + ext, ext, 0.0, 0.0);
+  f.geo = float4(L, dpx, coc);
   // The outline: turned at random, rocking and tilting a little as it
   // sways; the mip level softens it to its size and blur.
   float texels = XS_SHAPE_TEXELS / max(dpx, 0.5);
   float lod = max(log2(max(1.0, texels)) + lerp(1.4, 0.6, saturate((dpx - 6.0) / 14.0)),
                   log2(1.0 + coc * texels));
-  o.prm = float4(energy, h2.z * XS_TAU + 0.3 * sin(phase), 0.82 + 0.18 * abs(cos(0.5 * phase)),
+  f.prm = float4(energy, h2.z * XS_TAU + 0.3 * sin(phase), 0.82 + 0.18 * abs(cos(0.5 * phase)),
                  min(lod, XS_SHAPE_LODS - 4.0));
-  o.sel = float4(floor(frac(h3.x * 13.1 + h2.z * 7.7) * XS_SHAPES), shape, disc, w_hi > 0.0 ? 0.0 : 1.0);
+  f.sel = float4(floor(frac(h3.x * 13.1 + h2.z * 7.7) * XS_SHAPES), shape, disc, w_hi > 0.0 ? 0.0 : 1.0);
+  return xs_on_window(f);
+}
+
+// A quad corner (k: -1 or 1 on each axis) of a placed flake.
+XsParticle xs_corner(XsFlake f, float2 k) {
+  XsParticle o;
+  float2 e = f.ce.zw;
+  float2 off = e * k.x * f.ext.x + float2(-e.y, e.x) * k.y * f.ext.y;
+  float2 local = f.ce.xy + off;
+  o.pos = float4(local / u_view * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+  o.q = off;
+  o.geo = f.geo;
+  o.prm = f.prm;
+  o.sel = f.sel;
   return o;
 }
+
+static const float2 xs_corners[6] = {
+  float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0),
+  float2(-1.0, 1.0), float2(1.0, -1.0), float2(1.0, 1.0)
+};
+
+// Fallback without compute shaders (feature level 10): each of a flake's 6
+// vertices places the flake again.
+XsParticle vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+  XsFlake f;
+  if (!xs_flake(iid, f)) {
+    XsParticle o;
+    o.pos = float4(-2.0, -2.0, 0.0, 1.0); // culled
+    o.q = float2(0.0, 0.0);
+    o.geo = f.geo;
+    o.prm = f.prm;
+    o.sel = f.sel;
+    return o;
+  }
+  return xs_corner(f, xs_corners[vid]);
+}
+
+#ifdef XS_SM5
+// cs_flakes places every flake once per draw and keeps the ones on this
+// window; vs_flake draws those, 4 vertices each (a triangle strip), and
+// DrawInstancedIndirect takes their count from the append buffer.
+AppendStructuredBuffer<XsFlake> u_placed : register(u0);
+StructuredBuffer<XsFlake> u_flakes : register(t2);
+
+[numthreads(64, 1, 1)]
+void cs_flakes(uint3 id : SV_DispatchThreadID) {
+  if ((float)id.x >= u_pt_motion.z) return; // the last group's spare threads
+  XsFlake f;
+  if (xs_flake(id.x, f)) u_placed.Append(f);
+}
+
+XsParticle vs_flake(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+  return xs_corner(u_flakes[iid], float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0));
+}
+#endif
 
 // Realistic flake's opacity at this pixel.
 float xs_camera_flake(XsParticle i) {
@@ -684,7 +752,12 @@ float xs_camera_flake(XsParticle i) {
   [branch] if (i.sel.y > 0.001) {
     // Sharp: the outline, averaged over its path during the exposure.
     float sn = sin(i.prm.y), cs = cos(i.prm.y);
-    int taps = (int)clamp(ceil(len / 0.8), 1.0, 24.0);
+    // One tap per 0.8 px of streak, at most XS_MAX_TAPS (8; 24 cost a lot in
+    // wind for no visible gain); taps spaced wider than 2 px read a slightly
+    // softer mip so the copies along the streak still merge.
+    float ntaps = clamp(ceil(len / 0.8), 1.0, XS_MAX_TAPS);
+    int taps = (int)ntaps;
+    float lod = i.prm.w + max(0.0, log2(len / ntaps * 0.5));
     float scale = 0.5 / (XS_SHAPE_EXTENT * max(dpx, 0.5));
     [loop] for (int k = 0; k < taps; k++) {
       float2 qk = i.q - L * (((float)k + 0.5) / (float)taps - 0.5);
@@ -695,7 +768,7 @@ float xs_camera_flake(XsParticle i) {
       // which in the small mips is not empty, and the tile is square.
       float edge = saturate((0.5 - length(uv - 0.5)) * 12.0);
       [branch] if (edge > 0.0)
-        tex += edge * u_shapes.SampleLevel(u_santa_smp, float3(uv, i.sel.x), i.prm.w).r;
+        tex += edge * u_shapes.SampleLevel(u_santa_smp, float3(uv, i.sel.x), lod).r;
     }
     tex /= (float)taps;
   }
