@@ -246,6 +246,7 @@ try {
                 Write-Host "[$n/$total] repeat $rep, $scene, renderer $rname"
                 $log = Join-Path $Out ("r$rep-" + ($scene -replace '[^A-Za-z0-9]+', '-') + "-$rname.txt")
                 $argv = @('--stats', '--wind-log', '--seed', "$Seed") + $scenes[$scene] + $renderers[$rname]
+                $launched = Get-Date
                 $proc = Start-Process -FilePath $Exe -ArgumentList $argv -RedirectStandardError $log -PassThru -WindowStyle Hidden
                 Start-Sleep -Seconds $Settle
                 $proc.Refresh()
@@ -263,7 +264,9 @@ try {
                 # Per second, with the wind the app logged nearest that moment.
                 $wind = Read-Wind $log
                 foreach ($x in $run.Samples) {
-                    $t = ($x.Timestamp - $proc.StartTime).TotalSeconds
+                    # The app's clock starts about when it was launched (the
+                    # Process object loses its StartTime once it is stopped).
+                    $t = ([datetime]$x.Timestamp - $launched).TotalSeconds
                     $w = $null
                     if ($wind.Count) { $w = $wind | Sort-Object { [math]::Abs($_.T - $t) } | Select-Object -First 1 }
                     $allSamples += [pscustomobject][ordered]@{
