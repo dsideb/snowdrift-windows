@@ -21,6 +21,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Exe C:\path\to\snowdrift.exe
 #
+# Only some scenes:
+#   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug, gusty' -NoIdle
 # Quick check that everything works (about 5 minutes):
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Exe ... -Seconds 15 -Repeats 1
 param(
@@ -29,6 +31,10 @@ param(
     [int]$Settle = 15,
     [int]$Repeats = 3,
     [int]$Seed = 1234,
+    # Only these scenes (names as below, e.g. -Scenes 'Snug, gusty'); default all.
+    [string[]]$Scenes = @(),
+    # Skip the idle run (no Snowdrift).
+    [switch]$NoIdle,
     [string]$Out = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'snowdrift-bench')
 )
 $ErrorActionPreference = 'Stop'
@@ -48,6 +54,10 @@ $scenes = [ordered]@{
     'Snug, strong wind' = @('--preset', 'snug-at-home', '--wind', '200', '--gusts', '0', '--wind-randomness', '0')
     'Snug, gusty'       = @('--preset', 'snug-at-home', '--wind', '80', '--gusts', '8')
     'Blizzard hygge'    = @('--preset', 'blizzard-hygge')
+}
+if ($Scenes.Count) {
+    foreach ($k in @($scenes.Keys)) { if ($Scenes -notcontains $k) { $scenes.Remove($k) } }
+    if ($scenes.Count -eq 0) { throw "No scene matches -Scenes $($Scenes -join ', ')" }
 }
 $renderers = [ordered]@{
     'new'   = @()
@@ -213,13 +223,16 @@ $shell = New-Object -ComObject Shell.Application
 $shell.MinimizeAll()
 Start-Sleep -Seconds 2
 
-$total = ($scenes.Count * $renderers.Count + 1) * $Repeats
+$idleRuns = 1
+if ($NoIdle) { $idleRuns = 0 }
+$total = ($scenes.Count * $renderers.Count + $idleRuns) * $Repeats
 $n = 0
 $results = @()
 $allSamples = @()
 try {
     for ($rep = 1; $rep -le $Repeats; $rep++) {
         # Idle: no Snowdrift at all (what the desktop costs by itself).
+        if (-not $NoIdle) {
         $n++
         Write-Host "[$n/$total] repeat $rep, idle (no Snowdrift)"
         Start-Sleep -Seconds 5
@@ -237,6 +250,7 @@ try {
         }
         $row['Snowdrift CPU %'] = $null; $row['Fps'] = $null; $row['Dropped'] = $null
         $results += [pscustomobject]$row
+        }
 
         $order = @($renderers.Keys)
         if ($rep % 2 -eq 0) { [array]::Reverse($order) }
