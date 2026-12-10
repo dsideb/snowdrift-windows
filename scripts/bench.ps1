@@ -219,6 +219,13 @@ if ($running) {
     Get-Process snowdrift | Stop-Process -Force
     Start-Sleep -Seconds 3
 }
+# Keep the display on and the PC awake while it runs (a screen that goes to
+# sleep stops the frames and the GPU, and spoils the runs).
+Add-Type -Namespace Bench -Name Power -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);
+'@
+# ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+$null = [Bench.Power]::SetThreadExecutionState([uint32]'0x80000003')
 $shell = New-Object -ComObject Shell.Application
 $shell.MinimizeAll()
 Start-Sleep -Seconds 2
@@ -303,6 +310,7 @@ try {
 } finally {
     Get-Process snowdrift -ErrorAction SilentlyContinue | Stop-Process -Force
     $shell.UndoMinimizeALL()
+    $null = [Bench.Power]::SetThreadExecutionState([uint32]'0x80000000')
     if ($restart) { Start-Process -FilePath $restart }
 }
 
