@@ -296,6 +296,18 @@ const SNOW_ROWS: &[Row] = &[
         get: |s| pct(s.snow.sway),
         set: |s, v| s.snow.sway = f64::from(v) / 100.0,
     }),
+    // Realistic only: 100 % draws every flake; less skips its faintest, mostly
+    // far flakes, which are most of its GPU work (core::particles::faint_cut).
+    Row::Slider(Slider {
+        id: 108,
+        label: "Faint distant snow",
+        unit: "%",
+        min: 0,
+        max: 100,
+        step: 1.0,
+        get: |s| pct(s.snow.faint),
+        set: |s, v| s.snow.faint = f64::from(v) / 100.0,
+    }),
     Row::Combo(ID_PLACEMENT, "Snow falls"),
     Row::Slider(Slider {
         id: 105,
@@ -890,6 +902,7 @@ fn enabled(id: i32, s: &Settings) -> bool {
         131 => s.pile.windows && wind,
         105 => s.placement == Placement::AboveWindows,
         106 => s.snow.style == Style::Classic,
+        108 => s.snow.style == Style::Realistic,
         142 => s.santa.enabled && wind,
         140..=145 | ID_SANTA_MONITORS => s.santa.enabled,
         _ => true,

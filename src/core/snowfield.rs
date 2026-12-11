@@ -42,6 +42,9 @@ pub struct SnowParams {
     /// How opaque the falling flakes are, 0..1 (1 = as designed). Piles and
     /// window snow are not changed.
     pub opacity: f64,
+    /// Realistic: how much of its faintest, farthest snow is drawn, 0..1
+    /// (core::particles::faint_cut). 1 draws every flake.
+    pub faint: f64,
     pub style: Style,
 }
 
@@ -53,6 +56,7 @@ impl Default for SnowParams {
             fall_speed: 1.0,
             sway: 1.0,
             opacity: 1.0,
+            faint: 0.25,
             style: Style::Classic,
         }
     }
@@ -68,6 +72,7 @@ pub fn sanitize(p: SnowParams) -> SnowParams {
         fall_speed: finite(p.fall_speed, d.fall_speed).clamp(0.1, 5.0),
         sway: finite(p.sway, d.sway).clamp(0.0, 2.0),
         opacity: finite(p.opacity, d.opacity).clamp(0.0, 1.0),
+        faint: finite(p.faint, d.faint).clamp(0.0, 1.0),
         style: p.style,
     }
 }
@@ -225,6 +230,7 @@ mod tests {
             fall_speed: 100.0,
             sway: -1.0,
             opacity: 2.0,
+            faint: -3.0,
             style: Style::Realistic,
         });
         assert_eq!(p.density, 0.5);
@@ -232,6 +238,7 @@ mod tests {
         assert_eq!(p.fall_speed, 5.0);
         assert_eq!(p.sway, 0.0);
         assert_eq!(p.opacity, 1.0);
+        assert_eq!(p.faint, 0.0);
     }
 
     #[test]

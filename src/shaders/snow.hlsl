@@ -480,7 +480,8 @@ cbuffer Particles : register(b4) {
   float4 u_pt_cam;           // smallest flake drawn (px), farthest depth (m), Classic (1), size multiplier
   float4 u_pt_hist[XS_HISTORY / 4]; // spawn history ring: flakes per million px that entered in each slot
   float4 u_pt_motion;        // Classic sway clock (s, wrapped at XS_SWAY_PERIOD), Snow opacity (0..1),
-                             // flakes drawn (instances, set by gpu.rs)
+                             // flakes drawn (instances, set by gpu.rs), Realistic's
+                             // faint-flake cut (peak opacity; core::particles::faint_cut)
 };
 
 // Outlines of big, sharp flakes (core::flake_shapes): coverage tiles with
@@ -650,7 +651,7 @@ bool xs_flake(uint iid, out XsFlake f) {
   float disc = saturate((coc - 6.0) / 10.0) * (z < XS_FOCUS ? 1.0 : 0.0);
   // Its light spread over the blur and along the streak.
   float peak = energy * XS_FILL * min(1.0, dpx * dpx / (8.0 * sigma2)) * (2.5066 * sigma / (2.5066 * sigma + len));
-  if (max(peak, energy * shape) < XS_FAINT_CUT) return false;
+  if (max(peak, energy * shape) < u_pt_motion.w) return false; // Faint distant snow
 
   float ext = 2.5 * sigma + 1.0;
   if (shape > 0.0) ext = max(ext, 0.5 * dpx + 1.5);

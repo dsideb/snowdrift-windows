@@ -15,7 +15,7 @@ use snowdrift::core::frame_stats::{FrameStats, format_summary};
 use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
 use snowdrift::core::layers::{LayerMasks, Split, layer_masks};
 use snowdrift::core::ledges::{Ledges, WindowInfo};
-use snowdrift::core::particles::style_per_mpx;
+use snowdrift::core::particles::{self, style_per_mpx};
 use snowdrift::core::pile_state::{SavedMonitor, SavedPiles, SavedWindow, worth_saving};
 use snowdrift::core::rng::Rng;
 use snowdrift::core::santa::{Area, Pose, SANTA_SHEET, Santa};
@@ -43,8 +43,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Result};
 
 use crate::gpu::{
-    FAINT_CUT, FallConstants, Gpu, LIP, LedgeConstants, LedgeWindowConstants, MAX_OCCLUDERS,
-    SIDE_OVERHANG, SnowConstants,
+    FallConstants, Gpu, LIP, LedgeConstants, LedgeWindowConstants, MAX_OCCLUDERS, SIDE_OVERHANG,
+    SnowConstants,
 };
 
 /// The overhang of the snow on windows changes slowly: redrawn this often, s.
@@ -88,8 +88,8 @@ pub struct Options {
     /// every monitor, full-screen pass, 24 streak taps), to compare.
     pub legacy_render: bool,
     /// `--faint-cut X`: Realistic flakes fainter than this peak opacity are
-    /// not drawn (default gpu::FAINT_CUT, 0.025), to compare values.
-    pub faint_cut: f32,
+    /// not drawn, in place of the Faint distant snow setting, to compare values.
+    pub faint_cut: Option<f32>,
     /// `--wind-log`: a line a second with the wind and spindrift, so a
     /// benchmark can line GPU samples up with the gusts.
     pub wind_log: bool,
@@ -113,7 +113,7 @@ impl Options {
             empty: false,
             seed: None,
             legacy_render: false,
-            faint_cut: FAINT_CUT,
+            faint_cut: None,
             wind_log: false,
         };
         let s = &mut o.settings;
@@ -205,7 +205,7 @@ impl Options {
                 "--wind-log" => o.wind_log = true,
                 "--faint-cut" => {
                     if let Some(v) = num() {
-                        o.faint_cut = (v as f32).clamp(0.0, 0.5);
+                        o.faint_cut = Some((v as f32).clamp(0.0, 0.5));
                         o.save = false;
                     }
                 }
@@ -320,7 +320,12 @@ pub struct App {
 impl App {
     pub fn new(options: Options) -> Result<Self> {
         let settings = options.settings;
-        let gpu = Gpu::new(options.legacy_render, options.faint_cut)?;
+        let gpu = Gpu::new(
+            options.legacy_render,
+            options
+                .faint_cut
+                .or(options.legacy_render.then_some(particles::FAINT_ALL as f32)),
+        )?;
         let seed = options.seed.unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
