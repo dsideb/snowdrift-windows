@@ -215,6 +215,7 @@ foreach ($g in Get-CimInstance Win32_VideoController) {
     $info += "GPU: $($g.Name), driver $($g.DriverVersion), $($g.CurrentHorizontalResolution)x$($g.CurrentVerticalResolution) @ $($g.CurrentRefreshRate) Hz"
 }
 Add-Type -AssemblyName System.Windows.Forms
+$screenCount = @([System.Windows.Forms.Screen]::AllScreens).Count
 foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
     $info += "Screen: $($s.DeviceName) $($s.Bounds.Width)x$($s.Bounds.Height) primary=$($s.Primary)"
 }
@@ -314,6 +315,12 @@ try {
                 $row['Snowdrift CPU %'] = [math]::Round($cpu / [Environment]::ProcessorCount, 2)
                 $row['Fps'] = $st.Fps
                 $row['Dropped'] = $st.Dropped
+                # A screen that went to standby or was unplugged spoils the run.
+                $screensNow = @([System.Windows.Forms.Screen]::AllScreens).Count
+                $row['Screens'] = $screensNow
+                if ($screensNow -ne $screenCount) {
+                    Write-Warning "Only $screensNow of $screenCount screens now: this run does not count. Is a screen asleep or off?"
+                }
                 $results += [pscustomobject]$row
                 Write-Host ("    Snowdrift {0} % (peak {1}), DWM {2} % (peak {3}), all {4} %, fps {5}" -f $row['Snowdrift GPU %'], $row['Snowdrift GPU % max'], $row['DWM GPU %'], $row['DWM GPU % max'], $row['All GPU %'], $row['Fps'])
             }
