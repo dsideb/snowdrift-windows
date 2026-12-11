@@ -24,7 +24,7 @@
 # Try settings against the current build (here: fainter flakes skipped):
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug at home','Blizzard hygge' -NoIdle -Variants 'cut 0.02=--faint-cut 0.02'
 # Only some scenes:
-#   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug, gusty' -NoIdle
+#   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug gusty' -NoIdle
 # Quick check that everything works (about 5 minutes):
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Exe ... -Seconds 15 -Repeats 1
 param(
@@ -33,7 +33,7 @@ param(
     [int]$Settle = 15,
     [int]$Repeats = 3,
     [int]$Seed = 1234,
-    # Only these scenes (names as below, e.g. -Scenes 'Snug, gusty'); default all.
+    # Only these scenes (names as below, e.g. -Scenes 'Snug gusty'); default all.
     [string[]]$Scenes = @(),
     # Skip the idle run (no Snowdrift).
     [switch]$NoIdle,
@@ -56,13 +56,16 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $sceneFlags = [ordered]@{
     'Silent Night'      = @('--preset', 'silent-night')
     'Snug at home'      = @('--preset', 'snug-at-home')
-    'Snug, strong wind' = @('--preset', 'snug-at-home', '--wind', '200', '--gusts', '0', '--wind-randomness', '0')
-    'Snug, gusty'       = @('--preset', 'snug-at-home', '--wind', '80', '--gusts', '8')
+    'Snug strong wind'  = @('--preset', 'snug-at-home', '--wind', '200', '--gusts', '0', '--wind-randomness', '0')
+    'Snug gusty'        = @('--preset', 'snug-at-home', '--wind', '80', '--gusts', '8')
     'Blizzard hygge'    = @('--preset', 'blizzard-hygge')
 }
+# "powershell -File" passes 'a','b' as one string "a,b": split it here.
+$Scenes = @($Scenes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$Variants = @($Variants | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($Scenes.Count) {
     foreach ($k in @($sceneFlags.Keys)) { if ($Scenes -notcontains $k) { $sceneFlags.Remove($k) } }
-    if ($sceneFlags.Count -eq 0) { throw "No scene matches -Scenes $($Scenes -join ', ')" }
+    if ($sceneFlags.Count -eq 0) { throw "No scene matches -Scenes $($Scenes -join ' / '). Scenes: Silent Night, Snug at home, Snug strong wind, Snug gusty, Blizzard hygge" }
 }
 $renderers = [ordered]@{
     'new'   = @()
