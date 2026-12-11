@@ -233,6 +233,9 @@ pub struct Gpu {
     /// `--legacy-render`: no compute pass, no clear (a full-screen ps_main), 24
     /// streak taps, as 0.14.0 drew; for comparing.
     pub legacy: bool,
+    /// `--faint-cut X` (or 0.003 with `legacy`): Realistic's faint-flake cut
+    /// in place of the Faint distant snow setting's.
+    pub faint_cut: Option<f32>,
     /// Outlines of big, sharp flakes (core::flake_shapes), with mips.
     shapes: Option<ID3D11ShaderResourceView>,
     /// Santa's sprite sheet (premultiplied BGRA, with mipmaps), and its sampler.
@@ -241,7 +244,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(legacy: bool) -> Result<Self> {
+    pub fn new(legacy: bool, faint_cut: Option<f32>) -> Result<Self> {
         unsafe {
             let levels = [
                 D3D_FEATURE_LEVEL_11_1,
@@ -390,6 +393,7 @@ impl Gpu {
                 flake_pass,
                 scissor: scissor.expect("no rasterizer state"),
                 legacy,
+                faint_cut,
                 shapes,
                 santa,
                 sampler: sampler.expect("no sampler"),
@@ -534,7 +538,11 @@ impl Gpu {
                 size_of::<ParticleUniforms>(),
             );
             // The compute pass's thread count is rounded up to whole groups.
-            (*(mapped.pData as *mut ParticleUniforms)).motion[2] = count as f32;
+            let motion = &mut (*(mapped.pData as *mut ParticleUniforms)).motion;
+            motion[2] = count as f32;
+            if let Some(cut) = self.faint_cut {
+                motion[3] = cut;
+            }
             self.context.Unmap(&self.particle_buffer, 0);
         }
         Ok(())

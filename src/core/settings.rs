@@ -234,6 +234,8 @@ pub struct StyleSettings {
     pub placement: Placement,
     pub coverage: f64,
     pub opacity: f64,
+    /// Faint distant snow, 0..1. Used by Realistic only.
+    pub faint: f64,
 }
 
 impl StyleSettings {
@@ -248,6 +250,7 @@ impl StyleSettings {
                 placement: Placement::Desktop,
                 coverage: 0.25,
                 opacity: 1.0,
+                faint: 0.25,
             },
             Style::Realistic => Self {
                 density: 0.25,
@@ -257,6 +260,7 @@ impl StyleSettings {
                 placement: Placement::Desktop,
                 coverage: 0.25,
                 opacity: 1.0,
+                faint: 0.25,
             },
         }
     }
@@ -349,6 +353,7 @@ impl Settings {
             placement: self.placement,
             coverage: self.coverage,
             opacity: self.snow.opacity,
+            faint: self.snow.faint,
         }
     }
 
@@ -360,6 +365,7 @@ impl Settings {
         self.placement = v.placement;
         self.coverage = v.coverage;
         self.snow.opacity = v.opacity;
+        self.snow.faint = v.faint;
     }
 
     /// Another snow style: the current one keeps its values, the new one's
@@ -429,6 +435,7 @@ impl Settings {
             v.sway = clamp(v.sway, (0.0, 2.0), dv.sway);
             v.coverage = clamp(v.coverage, (0.0, 1.0), dv.coverage);
             v.opacity = clamp(v.opacity, (0.0, 1.0), dv.opacity);
+            v.faint = clamp(v.faint, (0.0, 1.0), dv.faint);
         }
         self.styles[style_index(self.snow.style)] = self.style_settings();
         self.santa.params = sanitize_santa(self.santa.params);
@@ -462,14 +469,16 @@ impl Settings {
                      {k}-sway = {}\n\
                      {k}-snow-placement = {}\n\
                      {k}-coverage = {}\n\
-                     {k}-opacity = {}\n",
+                     {k}-opacity = {}\n\
+                     {k}-faint-snow = {}\n",
                     v.density,
                     v.size,
                     v.fall_speed,
                     v.sway,
                     placement_text(v.placement),
                     v.coverage,
-                    v.opacity
+                    v.opacity,
+                    v.faint
                 )
             })
             .collect();
@@ -605,6 +614,7 @@ impl Settings {
                         "coverage" => set(&mut v.coverage, num(value)),
                         "density" => set(&mut v.density, num(value)),
                         "opacity" => set(&mut v.opacity, num(value)),
+                        "faint-snow" => set(&mut v.faint, num(value)),
                         _ => {}
                     }
                 }

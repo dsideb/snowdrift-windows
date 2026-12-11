@@ -132,6 +132,26 @@ pub const SLOT: f64 = 0.1;
 /// needs far fewer for the same impression (tuned by eye; 0.2, the share
 /// Realistic shows above 3 % opacity, looked too dense).
 pub const CLASSIC_SHARE: f64 = 0.1125;
+/// Realistic's faint-flake cut (peak opacity) at the ends of the Faint
+/// distant snow setting: 100 % draws every flake down to FAINT_ALL, 0 % skips
+/// those under FAINT_NONE. Most Realistic flakes are faint and far, so this
+/// trades their pixel fill (most of its GPU work) for thinner far snow.
+pub const FAINT_ALL: f64 = 0.003;
+pub const FAINT_NONE: f64 = 0.05;
+
+/// The peak opacity under which Realistic flakes are skipped, for a Faint
+/// distant snow setting `v` (0..1), on a log scale: the default 25 % gives
+/// about 0.025, where an Intel N150 with two 1920 x 1200 screens spent half
+/// the GPU power of 100 % (1.00 -> 0.52 W) and the densest preset kept 30 fps.
+pub fn faint_cut(v: f64) -> f32 {
+    let v = if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.25
+    };
+    (FAINT_ALL * (FAINT_NONE / FAINT_ALL).powf(1.0 - v)) as f32
+}
+
 /// The density whose flake budget sets the smallest flake drawn (S_MIN):
 /// the default amount, where the look was tuned.
 const REFERENCE_DENSITY: f64 = 0.25;
@@ -357,7 +377,8 @@ pub struct ParticleUniforms {
     /// Spawn history ring (see HISTORY), flakes per million px, 4 per float4.
     pub hist: [[f32; 4]; HISTORY / 4],
     /// Classic sway clock (s, wrapped at SWAY_PERIOD), Snow opacity (0..1),
-    /// flakes drawn (set by the GPU upload), unused.
+    /// flakes drawn (set by the GPU upload), Realistic's faint-flake cut
+    /// (faint_cut).
     pub motion: [f32; 4],
 }
 
@@ -421,6 +442,8 @@ pub struct Particles {
     sway: f64,
     /// Snow opacity setting, 0..1.
     opacity: f64,
+    /// Faint distant snow setting, 0..1.
+    faint: f64,
     off_x: [f64; BINS],
     off_y: [f64; BINS],
     /// Sideways speed per bin (px/s): Classic's lags the wind.
@@ -454,6 +477,7 @@ impl Particles {
             size: 1.0,
             sway: 0.0,
             opacity: 1.0,
+            faint: 0.25,
             off_x: [0.0; BINS],
             off_y: [0.0; BINS],
             drift: [0.0; BINS],
@@ -499,6 +523,7 @@ impl Particles {
         self.size = p.size;
         self.sway = p.sway;
         self.opacity = p.opacity;
+        self.faint = p.faint;
         self.fill();
     }
 
@@ -656,7 +681,12 @@ impl Particles {
         u.cam[2] = if classic { 1.0 } else { 0.0 };
         u.cam[3] = self.size as f32;
         u.area = self.area.map(|v| v as f32);
-        u.motion = [self.sway_time as f32, self.opacity as f32, 0.0, 0.0];
+        u.motion = [
+            self.sway_time as f32,
+            self.opacity as f32,
+            0.0,
+            faint_cut(self.faint),
+        ];
         u.count = [
             self.head as f32,
             self.slot_age as f32,
@@ -861,5 +891,13 @@ mod tests {
         assert!(late > 95.0, "{late}");
         // The sway clock wraps where every sway rate makes whole turns.
         assert!((0.0..SWAY_PERIOD as f32).contains(&p.uniforms().motion[0]));
+    }
+
+    #[test]
+    fn faint_cut_ends_and_default() {
+        assert!((faint_cut(1.0) - FAINT_ALL as f32).abs() < 1e-6);
+        assert!((faint_cut(0.0) - FAINT_NONE as f32).abs() < 1e-6);
+        assert!((faint_cut(0.25) - 0.025).abs() < 0.001);
+        assert_eq!(faint_cut(f64::NAN), faint_cut(0.25));
     }
 }

@@ -21,8 +21,10 @@
 #
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Exe C:\path\to\snowdrift.exe
 #
+# Try settings against the current build (here: fainter flakes skipped):
+#   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug at home','Blizzard hygge' -NoIdle -Variants 'cut 0.02=--faint-cut 0.02'
 # Only some scenes:
-#   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug, gusty' -NoIdle
+#   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug gusty' -NoIdle
 # Quick check that everything works (about 5 minutes):
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Exe ... -Seconds 15 -Repeats 1
 param(
@@ -31,10 +33,13 @@ param(
     [int]$Settle = 15,
     [int]$Repeats = 3,
     [int]$Seed = 1234,
-    # Only these scenes (names as below, e.g. -Scenes 'Snug, gusty'); default all.
+    # Only these scenes (names as below, e.g. -Scenes 'Snug gusty'); default all.
     [string[]]$Scenes = @(),
     # Skip the idle run (no Snowdrift).
     [switch]$NoIdle,
+    # Compare "new" with these instead of 0.14.0: 'name=flags', e.g.
+    # -Variants 'cut 0.02=--faint-cut 0.02', 'cut 0.05=--faint-cut 0.05'
+    [string[]]$Variants = @(),
     [string]$Out = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'snowdrift-bench')
 )
 $ErrorActionPreference = 'Stop'
@@ -48,20 +53,30 @@ $Out = Join-Path $Out "$env:COMPUTERNAME-$stamp"
 New-Item -ItemType Directory -Force $Out | Out-Null
 
 # Scenes. Flags apply in order: the preset first, then what changes it.
-$scenes = [ordered]@{
+$sceneFlags = [ordered]@{
     'Silent Night'      = @('--preset', 'silent-night')
     'Snug at home'      = @('--preset', 'snug-at-home')
-    'Snug, strong wind' = @('--preset', 'snug-at-home', '--wind', '200', '--gusts', '0', '--wind-randomness', '0')
-    'Snug, gusty'       = @('--preset', 'snug-at-home', '--wind', '80', '--gusts', '8')
+    'Snug strong wind'  = @('--preset', 'snug-at-home', '--wind', '200', '--gusts', '0', '--wind-randomness', '0')
+    'Snug gusty'        = @('--preset', 'snug-at-home', '--wind', '80', '--gusts', '8')
     'Blizzard hygge'    = @('--preset', 'blizzard-hygge')
 }
+# "powershell -File" passes 'a','b' as one string "a,b": split it here.
+$Scenes = @($Scenes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$Variants = @($Variants | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($Scenes.Count) {
-    foreach ($k in @($scenes.Keys)) { if ($Scenes -notcontains $k) { $scenes.Remove($k) } }
-    if ($scenes.Count -eq 0) { throw "No scene matches -Scenes $($Scenes -join ', ')" }
+    foreach ($k in @($sceneFlags.Keys)) { if ($Scenes -notcontains $k) { $sceneFlags.Remove($k) } }
+    if ($sceneFlags.Count -eq 0) { throw "No scene matches -Scenes $($Scenes -join ' / '). Scenes: Silent Night, Snug at home, Snug strong wind, Snug gusty, Blizzard hygge" }
 }
 $renderers = [ordered]@{
     'new'   = @()
     '0.14.0' = @('--legacy-render')
+}
+if ($Variants.Count) {
+    $renderers = [ordered]@{ 'new' = @() }
+    foreach ($v in $Variants) {
+        $name, $flags = $v -split '=', 2
+        $renderers[$name.Trim()] = @($flags.Trim() -split '\s+')
+    }
 }
 
 # --- Performance counters by their English names, on any Windows language ---
@@ -203,6 +218,7 @@ foreach ($g in Get-CimInstance Win32_VideoController) {
     $info += "GPU: $($g.Name), driver $($g.DriverVersion), $($g.CurrentHorizontalResolution)x$($g.CurrentVerticalResolution) @ $($g.CurrentRefreshRate) Hz"
 }
 Add-Type -AssemblyName System.Windows.Forms
+$screenCount = @([System.Windows.Forms.Screen]::AllScreens).Count
 foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
     $info += "Screen: $($s.DeviceName) $($s.Bounds.Width)x$($s.Bounds.Height) primary=$($s.Primary)"
 }
@@ -232,7 +248,7 @@ Start-Sleep -Seconds 2
 
 $idleRuns = 1
 if ($NoIdle) { $idleRuns = 0 }
-$total = ($scenes.Count * $renderers.Count + $idleRuns) * $Repeats
+$total = ($sceneFlags.Count * $renderers.Count + $idleRuns) * $Repeats
 $n = 0
 $results = @()
 $allSamples = @()
@@ -256,17 +272,18 @@ try {
             }
         }
         $row['Snowdrift CPU %'] = $null; $row['Fps'] = $null; $row['Dropped'] = $null
+        $row['Screens'] = @([System.Windows.Forms.Screen]::AllScreens).Count
         $results += [pscustomobject]$row
         }
 
         $order = @($renderers.Keys)
         if ($rep % 2 -eq 0) { [array]::Reverse($order) }
-        foreach ($scene in $scenes.Keys) {
+        foreach ($scene in $sceneFlags.Keys) {
             foreach ($rname in $order) {
                 $n++
                 Write-Host "[$n/$total] repeat $rep, $scene, renderer $rname"
-                $log = Join-Path $Out ("r$rep-" + ($scene -replace '[^A-Za-z0-9]+', '-') + "-$rname.txt")
-                $argv = @('--stats', '--wind-log', '--seed', "$Seed") + $scenes[$scene] + $renderers[$rname]
+                $log = Join-Path $Out ("r$rep-" + ($scene -replace '[^A-Za-z0-9]+', '-') + "-" + ($rname -replace "[^A-Za-z0-9.]+", "-") + ".txt")
+                $argv = @('--stats', '--wind-log', '--seed', "$Seed") + $sceneFlags[$scene] + $renderers[$rname]
                 $launched = Get-Date
                 $proc = Start-Process -FilePath $Exe -ArgumentList $argv -RedirectStandardError $log -PassThru -WindowStyle Hidden
                 Start-Sleep -Seconds $Settle
@@ -302,6 +319,12 @@ try {
                 $row['Snowdrift CPU %'] = [math]::Round($cpu / [Environment]::ProcessorCount, 2)
                 $row['Fps'] = $st.Fps
                 $row['Dropped'] = $st.Dropped
+                # A screen that went to standby or was unplugged spoils the run.
+                $screensNow = @([System.Windows.Forms.Screen]::AllScreens).Count
+                $row['Screens'] = $screensNow
+                if ($screensNow -ne $screenCount) {
+                    Write-Warning "Only $screensNow of $screenCount screens now: this run does not count. Is a screen asleep or off?"
+                }
                 $results += [pscustomobject]$row
                 Write-Host ("    Snowdrift {0} % (peak {1}), DWM {2} % (peak {3}), all {4} %, fps {5}" -f $row['Snowdrift GPU %'], $row['Snowdrift GPU % max'], $row['DWM GPU %'], $row['DWM GPU % max'], $row['All GPU %'], $row['Fps'])
             }
