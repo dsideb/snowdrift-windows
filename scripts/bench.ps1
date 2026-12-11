@@ -53,7 +53,7 @@ $Out = Join-Path $Out "$env:COMPUTERNAME-$stamp"
 New-Item -ItemType Directory -Force $Out | Out-Null
 
 # Scenes. Flags apply in order: the preset first, then what changes it.
-$scenes = [ordered]@{
+$sceneFlags = [ordered]@{
     'Silent Night'      = @('--preset', 'silent-night')
     'Snug at home'      = @('--preset', 'snug-at-home')
     'Snug, strong wind' = @('--preset', 'snug-at-home', '--wind', '200', '--gusts', '0', '--wind-randomness', '0')
@@ -61,8 +61,8 @@ $scenes = [ordered]@{
     'Blizzard hygge'    = @('--preset', 'blizzard-hygge')
 }
 if ($Scenes.Count) {
-    foreach ($k in @($scenes.Keys)) { if ($Scenes -notcontains $k) { $scenes.Remove($k) } }
-    if ($scenes.Count -eq 0) { throw "No scene matches -Scenes $($Scenes -join ', ')" }
+    foreach ($k in @($sceneFlags.Keys)) { if ($Scenes -notcontains $k) { $sceneFlags.Remove($k) } }
+    if ($sceneFlags.Count -eq 0) { throw "No scene matches -Scenes $($Scenes -join ', ')" }
 }
 $renderers = [ordered]@{
     'new'   = @()
@@ -245,7 +245,7 @@ Start-Sleep -Seconds 2
 
 $idleRuns = 1
 if ($NoIdle) { $idleRuns = 0 }
-$total = ($scenes.Count * $renderers.Count + $idleRuns) * $Repeats
+$total = ($sceneFlags.Count * $renderers.Count + $idleRuns) * $Repeats
 $n = 0
 $results = @()
 $allSamples = @()
@@ -275,12 +275,12 @@ try {
 
         $order = @($renderers.Keys)
         if ($rep % 2 -eq 0) { [array]::Reverse($order) }
-        foreach ($scene in $scenes.Keys) {
+        foreach ($scene in $sceneFlags.Keys) {
             foreach ($rname in $order) {
                 $n++
                 Write-Host "[$n/$total] repeat $rep, $scene, renderer $rname"
                 $log = Join-Path $Out ("r$rep-" + ($scene -replace '[^A-Za-z0-9]+', '-') + "-" + ($rname -replace "[^A-Za-z0-9.]+", "-") + ".txt")
-                $argv = @('--stats', '--wind-log', '--seed', "$Seed") + $scenes[$scene] + $renderers[$rname]
+                $argv = @('--stats', '--wind-log', '--seed', "$Seed") + $sceneFlags[$scene] + $renderers[$rname]
                 $launched = Get-Date
                 $proc = Start-Process -FilePath $Exe -ArgumentList $argv -RedirectStandardError $log -PassThru -WindowStyle Hidden
                 Start-Sleep -Seconds $Settle
