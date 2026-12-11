@@ -351,6 +351,10 @@ off within 3 s.
   a sharp flake's streak, with a slightly softer mip when they are spaced
   more than 2 px apart. "Render scale" (`--render-scale`) only scales the
   overlay; the desktop layer always draws at full size.
+- Realistic skips flakes whose peak opacity is under 2.5 % (`gpu::FAINT_CUT`,
+  `--faint-cut`; it was 0.3 %). On the N150 that halved Realistic's GPU power
+  (Snug at home 1.00 to 0.52 W) and Blizzard hygge went from 25 to 30 fps
+  (2.55 to 1.43 W). From 3 % the far snow looked thinner.
 
 ## Settings
 

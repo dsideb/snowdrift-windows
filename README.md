@@ -114,7 +114,7 @@ snowdrift.exe --wind 200 --gusts 0 --wind-randomness 0   # a steady strong wind
 snowdrift.exe --no-santa             # no Santa
 snowdrift.exe --wind-log             # a line a second: wind speed, gust, spindrift
 snowdrift.exe --legacy-render        # draw as 0.14.0 did, to compare
-snowdrift.exe --faint-cut 0.02       # skip Realistic flakes fainter than 2 % (default 0.3 %)
+snowdrift.exe --faint-cut 0.003      # skip Realistic flakes fainter than 0.3 % (default 2.5 %)
 ```
 
 `scripts\bench.ps1` is the benchmark: the built-in presets and a strong wind,

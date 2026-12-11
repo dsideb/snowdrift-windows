@@ -700,8 +700,11 @@ fn main_regions(c: &SnowConstants, width: u32, height: u32, falling: bool) -> Ve
     out
 }
 
-/// Realistic flakes fainter than this peak opacity are not drawn.
-pub const FAINT_CUT: f32 = 0.003;
+/// Realistic flakes fainter than this peak opacity are not drawn. Most of
+/// Realistic's flakes are faint and far; skipping those under 2.5 % halved
+/// its GPU power on an Intel N150 (two 1920 x 1200 screens, 1.00 -> 0.52 W)
+/// and kept the densest preset at 30 fps. From 3 % the snow looked thinner.
+pub const FAINT_CUT: f32 = 0.025;
 
 /// Bytes of one placed flake (`struct XsFlake` in snow.hlsl: five float4).
 const FLAKE_BYTES: u32 = 5 * 16;

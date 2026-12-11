@@ -88,7 +88,7 @@ pub struct Options {
     /// every monitor, full-screen pass, 24 streak taps), to compare.
     pub legacy_render: bool,
     /// `--faint-cut X`: Realistic flakes fainter than this peak opacity are
-    /// not drawn (default 0.003), to try what skipping faint flakes saves.
+    /// not drawn (default gpu::FAINT_CUT, 0.025), to compare values.
     pub faint_cut: f32,
     /// `--wind-log`: a line a second with the wind and spindrift, so a
     /// benchmark can line GPU samples up with the gusts.
