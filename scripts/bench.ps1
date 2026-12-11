@@ -269,6 +269,7 @@ try {
             }
         }
         $row['Snowdrift CPU %'] = $null; $row['Fps'] = $null; $row['Dropped'] = $null
+        $row['Screens'] = @([System.Windows.Forms.Screen]::AllScreens).Count
         $results += [pscustomobject]$row
         }
 
