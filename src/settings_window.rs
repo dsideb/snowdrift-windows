@@ -3294,7 +3294,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_NOTIFY => {
                 let hdr = &*(lparam.0 as *const NMHDR);
-                if hdr.code == NM_CUSTOMDRAW {
+                // The tooltip draws itself: its custom draw must not reach
+                // ours, which would paint it as one of our controls.
+                if hdr.code == NM_CUSTOMDRAW && hdr.hwndFrom.0 as isize != TOOLTIP.get() {
                     custom_draw(&*(lparam.0 as *const NMCUSTOMDRAW))
                 } else {
                     LRESULT(0)
