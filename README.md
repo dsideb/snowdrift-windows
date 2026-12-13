@@ -35,9 +35,9 @@ behaviour and settings names.
   minimised or closed (or, if you prefer, rides along with it).
 - **Santa** crosses the screens every few minutes, behind windows and among
   the falling snow, pushed along by the wind.
-- **Presets**: three built-in moods (Silent Night, Snug at home, Blizzard
-  hygge) and your own saved presets, which can be loaded, saved, renamed and
-  deleted.
+- **Presets**: four built-in moods (Silent Night, Snug at home, Snowed in,
+  Blizzard hygge) and your own saved presets, which can be loaded, saved,
+  renamed, deleted and dragged into any order.
 - **Settings window** in the Windows 10 style, light or dark, with seven tabs;
   every change applies at once. Works with the keyboard and Narrator.
 - **Multi-monitor** with per-monitor DPI: the snow, the wind and Santa cross

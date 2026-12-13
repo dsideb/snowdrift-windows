@@ -744,6 +744,18 @@ impl Preset {
     }
 }
 
+/// Moves item `from` into the gap before item `gap` (`len` = the end), as a
+/// drop between two rows does. Returns where it lands, or None when it stays.
+pub fn move_to_gap<T>(items: &mut Vec<T>, from: usize, gap: usize) -> Option<usize> {
+    if from >= items.len() || gap > items.len() || gap == from || gap == from + 1 {
+        return None;
+    }
+    let to = if gap > from { gap - 1 } else { gap };
+    let item = items.remove(from);
+    items.insert(to, item);
+    Some(to)
+}
+
 /// One line, no control characters, trimmed, at most PRESET_NAME_MAX characters.
 pub fn clean_name(name: &str) -> String {
     let one_line: String = name
@@ -764,13 +776,15 @@ pub fn clean_name(name: &str) -> String {
 pub enum BuiltIn {
     SilentNight,
     SnugAtHome,
+    SnowedIn,
     BlizzardHygge,
 }
 
 impl BuiltIn {
-    pub const ALL: [BuiltIn; 3] = [
+    pub const ALL: [BuiltIn; 4] = [
         BuiltIn::SilentNight,
         BuiltIn::SnugAtHome,
+        BuiltIn::SnowedIn,
         BuiltIn::BlizzardHygge,
     ];
 
@@ -778,36 +792,47 @@ impl BuiltIn {
         match self {
             BuiltIn::SilentNight => "Silent Night",
             BuiltIn::SnugAtHome => "Snug at home",
+            BuiltIn::SnowedIn => "Snowed in",
             BuiltIn::BlizzardHygge => "Blizzard hygge",
         }
     }
 
-    pub fn settings(self) -> Settings {
+    /// One line on what the preset is like, at the bottom of its tile.
+    pub fn blurb(self) -> &'static str {
         match self {
-            BuiltIn::SilentNight => Settings::from_text(SILENT_NIGHT),
-            // The defaults, in the Realistic style, with Santa 75-110 %.
-            BuiltIn::SnugAtHome => {
-                let mut s = Settings::default();
-                s.switch_style(Style::Realistic);
-                s.santa.params.size_min = 0.75;
-                s.santa.params.size_max = 1.1;
-                s.sanitized()
-            }
-            BuiltIn::BlizzardHygge => Settings::from_text(BLIZZARD_HYGGE),
+            BuiltIn::SilentNight => "Classic and calming",
+            BuiltIn::SnugAtHome => "Gentle realistic snowfall",
+            BuiltIn::SnowedIn => "Soothing big lazy flakes",
+            BuiltIn::BlizzardHygge => "Not for low-end PCs",
         }
+    }
+
+    /// The preset's text, in the preset file format.
+    fn text(self) -> &'static str {
+        match self {
+            BuiltIn::SilentNight => SILENT_NIGHT,
+            BuiltIn::SnugAtHome => SNUG_AT_HOME,
+            BuiltIn::SnowedIn => SNOWED_IN,
+            BuiltIn::BlizzardHygge => BLIZZARD_HYGGE,
+        }
+    }
+
+    pub fn settings(self) -> Settings {
+        Settings::from_text(self.text())
     }
 }
 
-/// "Silent Night": calm, slow Classic snow, in the preset file format.
+/// "Silent Night": sparse Classic snow swaying in a steady breeze, Santa on.
 const SILENT_NIGHT: &str = "\
 style = classic\n\
-classic-density = 0.18\n\
+classic-density = 0.13\n\
 classic-snow-size = 1\n\
-classic-fall-speed = 0.65\n\
-classic-sway = 1\n\
+classic-fall-speed = 1.1\n\
+classic-sway = 1.15\n\
 classic-snow-placement = desktop\n\
 classic-coverage = 0.25\n\
 classic-opacity = 0.88\n\
+classic-faint-snow = 0.25\n\
 realistic-density = 0.2\n\
 realistic-snow-size = 0.9\n\
 realistic-fall-speed = 0.3\n\
@@ -815,9 +840,64 @@ realistic-sway = 1\n\
 realistic-snow-placement = desktop\n\
 realistic-coverage = 0.25\n\
 realistic-opacity = 1\n\
+realistic-faint-snow = 0.25\n\
 wind = true\n\
-wind-strength = 25\n\
-gusts-per-minute = 2\n\
+wind-strength = 80\n\
+gusts-per-minute = 4\n\
+gust-seconds = 6.5\n\
+wind-randomness = 1\n\
+pile-bottom = true\n\
+pile-max-depth = 86\n\
+pile-min-depth = 14\n\
+spindrift = 1\n\
+spindrift-streams-opacity = 0.8\n\
+spindrift-streams-height-min = 4\n\
+spindrift-streams-height-max = 18\n\
+spindrift-streams-noise-height = 15\n\
+spindrift-haze-opacity = 0.1\n\
+spindrift-haze-height-min = 40\n\
+spindrift-haze-height-max = 85\n\
+spindrift-haze-noise-height = 18\n\
+pile-windows = true\n\
+pile-window-max-depth = 26\n\
+pile-window-erosion = 2\n\
+pile-window-crumble = true\n\
+pile-melt-rate = 2\n\
+pile-growth = 4\n\
+pile-erosion = 2\n\
+santa-enabled = true\n\
+santa-interval = 5\n\
+santa-speed = 180\n\
+santa-wind = 0.25\n\
+santa-size-min = 0.75\n\
+santa-size-max = 1.1\n\
+santa-snow-in-front = 0.25\n\
+santa-monitors = all\n\
+enabled-on-monitors = all\n\
+";
+
+/// "Snug at home": close to the defaults, in the Realistic style, Santa 75-110 %.
+const SNUG_AT_HOME: &str = "\
+style = realistic\n\
+classic-density = 0.26\n\
+classic-snow-size = 1\n\
+classic-fall-speed = 0.95\n\
+classic-sway = 1\n\
+classic-snow-placement = desktop\n\
+classic-coverage = 0.25\n\
+classic-opacity = 1\n\
+classic-faint-snow = 0.25\n\
+realistic-density = 0.26\n\
+realistic-snow-size = 0.9\n\
+realistic-fall-speed = 0.8\n\
+realistic-sway = 1\n\
+realistic-snow-placement = desktop\n\
+realistic-coverage = 0.25\n\
+realistic-opacity = 1\n\
+realistic-faint-snow = 0.35\n\
+wind = true\n\
+wind-strength = 60\n\
+gusts-per-minute = 3\n\
 gust-seconds = 4\n\
 wind-randomness = 1\n\
 pile-bottom = true\n\
@@ -850,7 +930,61 @@ santa-monitors = all\n\
 enabled-on-monitors = all\n\
 ";
 
-/// "Blizzard hygge": dense Realistic snow in strong, gusty wind, no Santa.
+/// "Snowed in": few, big, slow Realistic flakes in a light wind, no Santa.
+const SNOWED_IN: &str = "\
+style = realistic\n\
+classic-density = 0.45\n\
+classic-snow-size = 1.4\n\
+classic-fall-speed = 0.95\n\
+classic-sway = 1\n\
+classic-snow-placement = desktop\n\
+classic-coverage = 0.25\n\
+classic-opacity = 1\n\
+classic-faint-snow = 0.25\n\
+realistic-density = 0.15\n\
+realistic-snow-size = 1.45\n\
+realistic-fall-speed = 0.4\n\
+realistic-sway = 1\n\
+realistic-snow-placement = desktop\n\
+realistic-coverage = 0.25\n\
+realistic-opacity = 1\n\
+realistic-faint-snow = 0.25\n\
+wind = true\n\
+wind-strength = 48\n\
+gusts-per-minute = 3\n\
+gust-seconds = 5\n\
+wind-randomness = 0.4\n\
+pile-bottom = true\n\
+pile-max-depth = 86\n\
+pile-min-depth = 14\n\
+spindrift = 1\n\
+spindrift-streams-opacity = 0.8\n\
+spindrift-streams-height-min = 4\n\
+spindrift-streams-height-max = 18\n\
+spindrift-streams-noise-height = 15\n\
+spindrift-haze-opacity = 0.1\n\
+spindrift-haze-height-min = 40\n\
+spindrift-haze-height-max = 85\n\
+spindrift-haze-noise-height = 18\n\
+pile-windows = true\n\
+pile-window-max-depth = 26\n\
+pile-window-erosion = 2\n\
+pile-window-crumble = true\n\
+pile-melt-rate = 2\n\
+pile-growth = 4\n\
+pile-erosion = 2\n\
+santa-enabled = false\n\
+santa-interval = 5\n\
+santa-speed = 180\n\
+santa-wind = 0.25\n\
+santa-size-min = 0.6\n\
+santa-size-max = 1.1\n\
+santa-snow-in-front = 0.25\n\
+santa-monitors = all\n\
+enabled-on-monitors = all\n\
+";
+
+/// "Blizzard hygge": dense, big Realistic snow in strong, gusty wind, no Santa.
 const BLIZZARD_HYGGE: &str = "\
 style = realistic\n\
 classic-density = 0.45\n\
@@ -860,13 +994,15 @@ classic-sway = 1\n\
 classic-snow-placement = desktop\n\
 classic-coverage = 0.25\n\
 classic-opacity = 1\n\
-realistic-density = 0.7\n\
-realistic-snow-size = 1.12\n\
-realistic-fall-speed = 0.8\n\
+classic-faint-snow = 0.25\n\
+realistic-density = 0.88\n\
+realistic-snow-size = 1.5\n\
+realistic-fall-speed = 0.93\n\
 realistic-sway = 1\n\
 realistic-snow-placement = desktop\n\
 realistic-coverage = 0.25\n\
 realistic-opacity = 1\n\
+realistic-faint-snow = 0.1\n\
 wind = true\n\
 wind-strength = 90\n\
 gusts-per-minute = 5\n\
@@ -1297,34 +1433,86 @@ mod tests {
     }
 
     #[test]
+    fn presets_move_between_rows_and_keep_their_order() {
+        let mut v = vec!['a', 'b', 'c', 'd'];
+        assert_eq!(move_to_gap(&mut v, 1, 1), None);
+        assert_eq!(move_to_gap(&mut v, 1, 2), None);
+        assert_eq!(move_to_gap(&mut v, 4, 0), None);
+        assert_eq!(move_to_gap(&mut v, 0, 5), None);
+        assert_eq!(move_to_gap(&mut v, 0, 4), Some(3));
+        assert_eq!(v, ['b', 'c', 'd', 'a']);
+        assert_eq!(move_to_gap(&mut v, 3, 0), Some(0));
+        assert_eq!(v, ['a', 'b', 'c', 'd']);
+        assert_eq!(move_to_gap(&mut v, 2, 1), Some(1));
+        assert_eq!(v, ['a', 'c', 'b', 'd']);
+        // The file keeps the list's order.
+        let mut presets: Vec<Preset> = BuiltIn::ALL
+            .iter()
+            .map(|b| Preset::new(b.name(), &b.settings()))
+            .collect();
+        move_to_gap(&mut presets, 3, 0);
+        let (_, back) = file_from_text(&file_to_text(&Settings::default(), &presets));
+        assert_eq!(back, presets);
+        assert_eq!(back[0].name, "Blizzard hygge");
+    }
+
+    #[test]
     fn built_ins_match_their_description() {
         let d = Settings::default();
+        let realistic = style_index(Style::Realistic);
+        let classic = style_index(Style::Classic);
+        for b in BuiltIn::ALL {
+            let p = b.settings();
+            assert_eq!(p, p.sanitized(), "{}", b.name());
+            // Every key of the preset text is still read.
+            assert!(!Settings::has_unknown_keys(b.text()), "{}", b.name());
+            // A preset covers nothing of the Application tab.
+            assert_eq!(Preset::new(b.name(), &p).settings, p, "{}", b.name());
+        }
+        assert_eq!(
+            BuiltIn::ALL.map(BuiltIn::name),
+            [
+                "Silent Night",
+                "Snug at home",
+                "Snowed in",
+                "Blizzard hygge"
+            ]
+        );
+
+        let calm = BuiltIn::SilentNight.settings();
+        assert_eq!(calm.snow.style, Style::Classic);
+        assert!(calm.santa.enabled);
+        assert_eq!(calm.snow.density, 0.13);
+        assert_eq!(calm.snow.opacity, 0.88);
+        assert_eq!(calm.styles[classic].sway, 1.15);
+        assert_eq!(calm.wind.gust_seconds, 6.5);
+
         let snug = BuiltIn::SnugAtHome.settings();
         assert_eq!(snug.snow.style, Style::Realistic);
         assert_eq!(snug.wind, d.wind);
         assert_eq!(snug.pile, d.pile);
-        let calm = BuiltIn::SilentNight.settings();
-        assert_eq!(calm.snow.style, Style::Classic);
-        assert!(calm.wind.strength < d.wind.strength);
-        assert!(calm.snow.fall_speed < d.snow.fall_speed && calm.snow.density < d.snow.density);
+        assert_eq!(snug.snow.density, 0.26);
+        assert_eq!(snug.snow.faint, 0.35);
+
+        let snowed = BuiltIn::SnowedIn.settings();
+        assert_eq!(snowed.snow.style, Style::Realistic);
+        assert!(!snowed.santa.enabled);
+        assert!(snowed.snow.size > d.styles[realistic].size);
+        assert!(snowed.snow.fall_speed < d.styles[realistic].fall_speed);
+        assert!(snowed.wind.strength < d.wind.strength);
+        assert_eq!(snowed.wind.randomness, 0.4);
+
         let storm = BuiltIn::BlizzardHygge.settings();
+        assert_eq!(storm.snow.style, Style::Realistic);
+        assert!(!storm.santa.enabled);
         assert!(storm.wind.gusts_per_minute > d.wind.gusts_per_minute);
         assert!(storm.wind.gust_seconds > d.wind.gust_seconds);
         assert!(storm.wind.strength > d.wind.strength);
-        assert!(storm.snow.density > d.snow.density && storm.snow.size > d.snow.size);
-        for b in BuiltIn::ALL {
-            assert_eq!(b.settings(), b.settings().sanitized(), "{}", b.name());
-        }
-        // Every key of the saved presets is still read.
-        for text in [SILENT_NIGHT, BLIZZARD_HYGGE] {
-            assert!(!Settings::has_unknown_keys(text));
-        }
-        assert_eq!(storm.snow.style, Style::Realistic);
-        assert_eq!(storm.snow.density, 0.7);
+        assert!(storm.snow.density > snug.snow.density && storm.snow.size > snug.snow.size);
+        assert_eq!(storm.snow.density, 0.88);
+        assert_eq!(storm.snow.faint, 0.1);
         assert_eq!(storm.wind.randomness, 0.86);
-        assert!(!storm.santa.enabled);
-        assert_eq!(calm.snow.opacity, 0.88);
-        assert_eq!(calm.styles[style_index(Style::Realistic)].fall_speed, 0.3);
+
         for p in [&calm, &snug] {
             let sp = &p.santa.params;
             assert_eq!((sp.size_min, sp.size_max), (0.75, 1.1));

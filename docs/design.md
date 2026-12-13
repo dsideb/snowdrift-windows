@@ -376,9 +376,13 @@ off within 3 s.
 - **Presets**: each saved preset is a `[preset]` section after the
   settings, with a `name` and the usual keys for everything except the
   Application tab (frame rate, pauses, theme, logging) and the tray pause.
-  Applying a preset keeps those. The three built-ins are in code
-  (`BuiltIn::settings`): Silent Night and Blizzard hygge as preset text in
-  the file format, Snug at home as the defaults in the Realistic style.
+  Applying a preset keeps those. The sections are written in the list's
+  order, so reordering the list reorders the file. The four built-ins are
+  in code (`BuiltIn::settings`), each as preset text in the file format:
+  Silent Night (sparse Classic snow in a steady breeze), Snug at home (close
+  to the defaults, Realistic), Snowed in (few big, slow Realistic flakes,
+  light wind) and Blizzard hygge (dense, big Realistic snow in strong gusts,
+  10 % faint distant snow).
 - **Live**: the UI thread calls `store::update`, which flags a change; the
   snow thread applies only what changed (`App::apply`), and recreates the
   overlays only when the monitors or the stats setting change.
@@ -411,11 +415,23 @@ scale or the theme, accent or monitors change.
   control type, name where the window text isn't it, its value or state, and
   raise its own change events. The open list announces items with UIA
   notifications.
-- **Presets tab**: three large buttons for the built-ins (icons drawn in
-  `ui_draw.rs`), then the custom list with Load (also double-click), Save as
-  new, Save, Rename (also F2, edited in place) and Delete (also the Delete
-  key, after a confirmation). Loading shows a one-line confirmation; there
-  is no "active preset" state.
+- **Presets tab**: four large buttons for the built-ins (icons drawn in
+  `ui_draw.rs`: window pane, warm drink, snowed-in house, logs and fire),
+  square, each with a one-line blurb in a tooltip (`BuiltIn::blurb`,
+  also the tile's Narrator description), then the custom list with Load (also double-click), Save as new, Save,
+  Rename (also F2, edited in place) and Delete (also the Delete key, after a
+  confirmation). Loading shows a one-line confirmation; there is no "active
+  preset" state.
+- **Reordering custom presets**: press on a row and move past the system
+  drag distance; an accent line shows the gap it will drop into, and the
+  list scrolls at its top and bottom edges. Letting go inside the list moves
+  it (saved at once, `move_to_gap`); outside the list, Esc or losing the
+  mouse capture leaves it. While dragging, the list's own selection tracking
+  is skipped. Alt+Up and Alt+Down move the selected preset from the
+  keyboard. Each move says 'Preset "X" has been moved.' on the status line,
+  which Narrator reads.
+- **Version**: the Application tab shows "Snowdrift <version>" in gray at
+  its bottom right, from `CARGO_PKG_VERSION`.
 - Gotchas found the hard way: GDI+ anti-aliased shapes bleed half a pixel
   past whole-pixel edges, so custom thumbs stay inside the rect the trackbar
   repaints; invalidate trackbars without erasing (it flashes); don't send

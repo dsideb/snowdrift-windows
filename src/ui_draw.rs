@@ -374,7 +374,8 @@ impl Canvas {
 /// The built-in presets' icons, drawn in `size` px
 /// at (x, y): line art in `ink`, one touch of `accent`. `which`: 0 Silent
 /// Night (a window pane, small flakes falling straight), 1 Snug at home (a
-/// warm drink), 2 Blizzard hygge (logs, a fire above).
+/// warm drink), 2 Snowed in (a house under a thick cap of snow, big flakes),
+/// 3 Blizzard hygge (logs, a fire above).
 #[allow(clippy::too_many_arguments)]
 pub fn preset_icon(
     c: &Canvas,
@@ -445,6 +446,53 @@ pub fn preset_icon(
                     None,
                     Some((w, accent)),
                 );
+            }
+        }
+        2 => {
+            // A straight edge as a Bézier segment, for paths with curves.
+            let straight = |a: (f32, f32), b: (f32, f32)| {
+                [
+                    p(a.0 + (b.0 - a.0) / 3.0, a.1 + (b.1 - a.1) / 3.0),
+                    p(a.0 + (b.0 - a.0) * 2.0 / 3.0, a.1 + (b.1 - a.1) * 2.0 / 3.0),
+                    p(b.0, b.1),
+                ]
+            };
+            // Walls and a window.
+            for wx in [12.0, 36.0] {
+                let (a, b) = (p(wx, 27.0), p(wx, 41.0));
+                c.line(a.0, a.1, b.0, b.1, w, ink);
+            }
+            c.stroke_round(x + 19.0 * u, y + 30.0 * u, 10.0 * u, 8.0 * u, u, w, ink);
+            // A drift over the foot of the walls.
+            let drift = [p(3.0, 45.0), p(12.0, 36.0), p(30.0, 39.0), p(45.0, 45.0)];
+            let mut ground = drift.to_vec();
+            ground.extend(straight((45.0, 45.0), (45.0, 48.0)));
+            ground.extend(straight((45.0, 48.0), (3.0, 48.0)));
+            ground.extend(straight((3.0, 48.0), (3.0, 45.0)));
+            c.bezier(&ground, true, Some(bg), None);
+            c.bezier(&drift, false, None, Some((w, ink)));
+            // The roof under a thick cap of snow, rounded over the eaves.
+            let mut cap = vec![p(5.0, 30.0), p(2.0, 26.0), p(5.0, 22.0), p(9.0, 20.0)];
+            cap.extend(straight((9.0, 20.0), (20.0, 9.0)));
+            cap.extend([p(23.0, 5.5), p(25.0, 5.5), p(28.0, 9.0)]);
+            cap.extend(straight((28.0, 9.0), (39.0, 20.0)));
+            cap.extend([p(43.0, 22.0), p(46.0, 26.0), p(43.0, 30.0)]);
+            cap.extend(straight((43.0, 30.0), (40.0, 28.0)));
+            cap.extend(straight((40.0, 28.0), (24.0, 15.0)));
+            cap.extend(straight((24.0, 15.0), (8.0, 28.0)));
+            cap.extend(straight((8.0, 28.0), (5.0, 30.0)));
+            c.bezier(&cap, true, Some(bg), Some((w, ink)));
+            // Heavy flakes.
+            for (fx, fy) in [
+                (9.0, 10.0),
+                (40.0, 11.0),
+                (34.0, 2.0),
+                (14.0, 2.0),
+                (3.0, 40.0),
+                (45.0, 38.0),
+            ] {
+                let (cx, cy) = p(fx, fy);
+                c.fill_circle(cx, cy, 2.7 * u, accent);
             }
         }
         _ => {

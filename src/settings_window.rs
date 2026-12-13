@@ -53,13 +53,17 @@ use windows::Win32::UI::Controls::{
     TBS_FIXEDLENGTH, TBS_NOTICKS, TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW,
     TRACKBAR_CLASSW, TaskDialogIndirect,
 };
+use windows::Win32::UI::Controls::{
+    TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTS_ALWAYSTIP, TTS_NOPREFIX,
+    TTTOOLINFOW,
+};
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetCapture, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, TME_LEAVE,
-    TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F4,
-    VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_TAB, VK_UP,
+    EnableWindow, GetCapture, GetFocus, GetKeyState, IsWindowEnabled, SetCapture, SetFocus,
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2,
+    VK_F4, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -87,6 +91,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LB_SETCURSEL, LBN_DBLCLK, LBN_SELCHANGE, LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
     LBS_OWNERDRAWFIXED, SWP_NOSIZE, SWP_SHOWWINDOW, WS_CLIPSIBLINGS,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    KillTimer, LB_GETITEMHEIGHT, LB_GETTOPINDEX, LB_ITEMFROMPOINT, LB_SETTOPINDEX, SM_CXDRAG,
+    SM_CYDRAG, SetTimer, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_TIMER,
+};
+use windows::Win32::UI::WindowsAndMessaging::{WS_EX_TOPMOST, WS_POPUP};
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use windows::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYUP, WM_RBUTTONDOWN};
@@ -97,7 +106,7 @@ use crate::ui_draw::{Canvas, Palette, Rgb, set_dark_title_bar, start_gdiplus};
 static HWND_OPEN: AtomicIsize = AtomicIsize::new(0);
 
 /// Client area width, 96-DPI px.
-const WIDTH: i32 = 580;
+const WIDTH: i32 = 640;
 const MARGIN: i32 = 20;
 /// Top of the tab strip, and its height.
 const TABS_Y: i32 = 6;
@@ -134,7 +143,6 @@ const ID_DELETE: i32 = 615;
 const ID_PRESET_STATUS: i32 = 616;
 const ID_RENAME: i32 = 617;
 /// Presets tab sizes, 96-DPI px.
-const TILE_H: i32 = 116;
 const TILE_GAP: i32 = 12;
 const PRESET_ROW_H: i32 = 28;
 const PRESET_LIST_H: i32 = 7 * PRESET_ROW_H;
@@ -144,7 +152,10 @@ const ID_CLOSE: i32 = 401;
 /// Posted to rebuild the window after the current message (theme change).
 const WM_REBUILD: u32 = WM_APP + 1;
 /// SS_RIGHT: right-aligned static text; SS_LEFT is 0.
+const SS_RIGHT: u32 = 0x2;
 const SS_NOPREFIX: u32 = 0x80;
+/// The app's version, gray, at the bottom right of the Application tab.
+const ID_VERSION: i32 = NOTE + 99;
 /// TBM_GETPOS (WM_USER): the slider's position.
 const TBM_GETPOS: u32 = 0x400;
 
@@ -991,7 +1002,29 @@ thread_local! {
     static STATUS: RefCell<String> = const { RefCell::new(String::new()) };
     /// The name box over a row being named, and that row.
     static RENAMING: Cell<Option<(isize, usize)>> = const { Cell::new(None) };
+    /// The tooltip window of the preset tiles (0: none yet).
+    static TOOLTIP: Cell<isize> = const { Cell::new(0) };
+    /// A custom preset pressed on, or being dragged to a new place.
+    static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
 }
+
+/// A press on a custom preset; past the drag distance it becomes a drag.
+#[derive(Clone, Copy)]
+struct Drag {
+    /// The row pressed on.
+    from: usize,
+    /// Where the press was, list client px.
+    start: POINT,
+    /// Moved past the system's drag distance.
+    active: bool,
+    /// The gap it would drop into: 0 above the first row, count below the last.
+    gap: usize,
+}
+
+/// The presets list's timer that scrolls it while a drag is at its edge.
+const DRAG_SCROLL_TIMER: usize = 7;
+/// MK_LBUTTON, in a mouse message's wParam.
+const MK_LBUTTON: usize = 0x1;
 
 fn with_state<R>(f: impl FnOnce(&State) -> R) -> Option<R> {
     STATE.with(|st| st.borrow().as_ref().map(f))
@@ -1091,6 +1124,28 @@ pub fn dialog_message(msg: &MSG) -> bool {
             if k == VK_RETURN.0 || k == VK_ESCAPE.0 {
                 finish_rename(hwnd, k == VK_RETURN.0);
                 let _ = SetFocus(Some(item(hwnd, ID_PRESET_LIST)));
+                return true;
+            }
+        }
+        // Esc while dragging a preset puts it back.
+        if msg.message == WM_KEYDOWN
+            && msg.wParam.0 as u16 == VK_ESCAPE.0
+            && DRAG.get().is_some_and(|d| d.active)
+        {
+            cancel_drag(item(hwnd, ID_PRESET_LIST));
+            return true;
+        }
+        // On the presets list: Alt+Up and Alt+Down move the selected preset.
+        if msg.message == WM_SYSKEYDOWN && msg.hwnd == item(hwnd, ID_PRESET_LIST) {
+            let k = msg.wParam.0 as u16;
+            if (k == VK_UP.0 || k == VK_DOWN.0) && DRAG.get().is_none() {
+                if let Some(i) = list_selection(hwnd) {
+                    if k == VK_UP.0 && i > 0 {
+                        move_preset(hwnd, i, i - 1);
+                    } else if k == VK_DOWN.0 {
+                        move_preset(hwnd, i, i + 2);
+                    }
+                }
                 return true;
             }
         }
@@ -1259,6 +1314,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
         // The tabs' rows, all at the same place; only one tab shows.
         let top = TABS_Y + TAB_H + 14;
         let mut bottom = top;
+        let mut app_end = top;
         for (i, t) in TABS.iter().enumerate() {
             b.y = top;
             b.tab = Some(i);
@@ -1304,7 +1360,19 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 }
             }
             bottom = bottom.max(b.y);
+            app_end = b.y;
         }
+        b.tab = Some(TABS.len() - 1);
+        // The Application tab is the last; its version line sits on the
+        // tabs' common bottom line, just above the buttons.
+        bottom = bottom.max(app_end + 28);
+        b.child(
+            w!("STATIC"),
+            &format!("Snowdrift {}", env!("CARGO_PKG_VERSION")),
+            SS_NOPREFIX | SS_RIGHT,
+            ID_VERSION,
+            (MARGIN, bottom - 20, WIDTH - 2 * MARGIN, 20),
+        );
 
         b.tab = None;
         let by = bottom + 16;
@@ -1369,6 +1437,12 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
 /// Destroys the controls and GDI objects of the current layout.
 unsafe fn teardown() {
     crate::dropdown::close(false);
+    let tip = TOOLTIP.replace(0);
+    if tip != 0 {
+        unsafe {
+            let _ = DestroyWindow(HWND(tip as *mut _));
+        }
+    }
     if let Some((edit, _)) = RENAMING.take() {
         unsafe {
             let _ = DestroyWindow(HWND(edit as *mut _));
@@ -1822,7 +1896,8 @@ impl Builder {
 /// list with its buttons, and the line saying what was done.
 fn build_presets(b: &mut Builder, heading_font: HFONT) {
     let top = b.y;
-    let tile_w = (WIDTH - 2 * MARGIN - 2 * TILE_GAP) / 3;
+    let n = BuiltIn::ALL.len() as i32;
+    let tile_w = (WIDTH - 2 * MARGIN - (n - 1) * TILE_GAP) / n;
     for (i, preset) in BuiltIn::ALL.iter().enumerate() {
         let x = MARGIN + i as i32 * (tile_w + TILE_GAP);
         let t = b.child(
@@ -1830,12 +1905,12 @@ fn build_presets(b: &mut Builder, heading_font: HFONT) {
             preset.name(),
             BS_PUSHBUTTON as u32 | WS_TABSTOP.0 | WS_GROUP.0,
             ID_TILE0 + i as i32,
-            (x, top, tile_w, TILE_H),
+            (x, top, tile_w, tile_w),
         );
-        b.names
-            .describe(t, &format!("Loads the {} preset", preset.name()));
+        b.names.describe(t, preset.blurb());
+        add_tooltip(b.hwnd, t, preset.blurb());
     }
-    let hy = top + TILE_H + 18;
+    let hy = top + tile_w + 18;
     let h = b.child(
         w!("STATIC"),
         "Custom presets",
@@ -1909,6 +1984,51 @@ fn build_presets(b: &mut Builder, heading_font: HFONT) {
         (MARGIN, sy, WIDTH - 2 * MARGIN, 20),
     );
     b.y = sy + 20;
+}
+
+/// Shows `text` in a tooltip while the mouse rests on `ctrl`; one tooltip
+/// window serves the whole settings window.
+fn add_tooltip(owner: HWND, ctrl: HWND, text: &str) {
+    unsafe {
+        let mut tip = HWND(TOOLTIP.get() as *mut _);
+        if tip.is_invalid() {
+            tip = CreateWindowExW(
+                WS_EX_TOPMOST,
+                TOOLTIPS_CLASSW,
+                PCWSTR::null(),
+                WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX) | WS_POPUP,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                Some(owner),
+                None,
+                None,
+                None,
+            )
+            .unwrap_or_default();
+            if tip.is_invalid() {
+                return;
+            }
+            TOOLTIP.set(tip.0 as isize);
+        }
+        let wide = HSTRING::from(text);
+        let info = TTTOOLINFOW {
+            cbSize: size_of::<TTTOOLINFOW>() as u32,
+            uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+            hwnd: owner,
+            uId: ctrl.0 as usize,
+            // The tooltip copies the text.
+            lpszText: windows::core::PWSTR(wide.as_ptr() as *mut _),
+            ..Default::default()
+        };
+        SendMessageW(
+            tip,
+            TTM_ADDTOOLW,
+            None,
+            Some(LPARAM(&info as *const TTTOOLINFOW as isize)),
+        );
+    }
 }
 
 /// The list's names, from the saved presets, and its selection.
@@ -2205,6 +2325,77 @@ fn finish_rename(hwnd: HWND, keep: bool) {
     let _ = unsafe { InvalidateRect(Some(item(hwnd, ID_PRESET_LIST)), None, true) };
 }
 
+/// Moves custom preset `from` into the gap before row `gap` (the row count:
+/// the end), keeps it selected and says so.
+fn move_preset(hwnd: HWND, from: usize, gap: usize) {
+    finish_rename(hwnd, true);
+    let mut presets = store::presets();
+    let Some(to) = snowdrift::core::settings::move_to_gap(&mut presets, from, gap) else {
+        return;
+    };
+    let name = presets[to].name.clone();
+    store::set_presets(presets);
+    PRESET_SEL.set(Some(to));
+    fill_presets(hwnd);
+    set_status(
+        hwnd,
+        format!("Preset \u{201c}{name}\u{201d} has been moved."),
+    );
+}
+
+/// The list's row height and first shown row.
+fn list_rows(list: HWND) -> (i32, usize) {
+    unsafe {
+        let h = SendMessageW(list, LB_GETITEMHEIGHT, Some(WPARAM(0)), None).0 as i32;
+        let top = SendMessageW(list, LB_GETTOPINDEX, None, None).0.max(0) as usize;
+        (h.max(1), top)
+    }
+}
+
+/// The gap between rows nearest to `y` (list client px).
+fn drop_gap(list: HWND, y: i32) -> usize {
+    let (h, top) = list_rows(list);
+    let count = unsafe { SendMessageW(list, LB_GETCOUNT, None, None).0.max(0) };
+    (top as isize + (y + h / 2).div_euclid(h) as isize).clamp(0, count) as usize
+}
+
+/// Ends a drag and its scrolling; the list redraws without the drop line.
+fn end_drag(list: HWND) -> Option<Drag> {
+    let d = DRAG.take();
+    unsafe {
+        let _ = KillTimer(Some(list), DRAG_SCROLL_TIMER);
+        if d.is_some_and(|d| d.active) {
+            let _ = InvalidateRect(Some(list), None, false);
+        }
+    }
+    d
+}
+
+/// Esc, or the mouse taken elsewhere: the preset stays where it was.
+fn cancel_drag(list: HWND) {
+    end_drag(list);
+}
+
+/// Follows the drag to the gap under `y`, redrawing the drop line if it moved.
+fn drag_to(list: HWND, y: i32) {
+    if let Some(mut d) = DRAG.get().filter(|d| d.active) {
+        let gap = drop_gap(list, y);
+        if gap != d.gap {
+            d.gap = gap;
+            DRAG.set(Some(d));
+            let _ = unsafe { InvalidateRect(Some(list), None, false) };
+        }
+    }
+}
+
+/// The mouse position in a mouse message, client px.
+fn mouse_point(lparam: LPARAM) -> POINT {
+    POINT {
+        x: (lparam.0 & 0xFFFF) as u16 as i16 as i32,
+        y: ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32,
+    }
+}
+
 /// A custom preset's row: its name, the selected one on a soft accent.
 unsafe fn draw_preset_item(d: &DRAWITEMSTRUCT) {
     let Some((p, dpi, font)) = with_state(|st| (st.palette, st.dpi, st.font)) else {
@@ -2292,6 +2483,115 @@ unsafe extern "system" fn preset_list_proc(
                 }
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
+            }
+            WM_PAINT => {
+                let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                // While dragging, a line in the accent colour where it will drop.
+                if let Some(d) = DRAG.get().filter(|d| d.active)
+                    && let Some((p, dpi)) = with_state(|st| (st.palette, st.dpi))
+                {
+                    let (h, top) = list_rows(hwnd);
+                    let mut rc = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut rc);
+                    let thick = scale(2, dpi).max(2);
+                    let y = ((d.gap as i32 - top as i32) * h - thick / 2)
+                        .clamp(rc.top, rc.bottom - thick);
+                    let line = RECT {
+                        top: y,
+                        bottom: y + thick,
+                        ..rc
+                    };
+                    let dc = GetDC(Some(hwnd));
+                    fill(dc, &line, p.accent);
+                    ReleaseDC(Some(hwnd), dc);
+                }
+                r
+            }
+            WM_LBUTTONDOWN => {
+                let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let at = SendMessageW(hwnd, LB_ITEMFROMPOINT, None, Some(lparam)).0;
+                // The high word is 1 below the last row.
+                DRAG.set((at >> 16 & 0xFFFF == 0).then(|| {
+                    let from = (at & 0xFFFF) as usize;
+                    Drag {
+                        from,
+                        start: mouse_point(lparam),
+                        active: false,
+                        gap: from,
+                    }
+                }));
+                r
+            }
+            WM_MOUSEMOVE if DRAG.get().is_some() && wparam.0 & MK_LBUTTON != 0 => {
+                let pt = mouse_point(lparam);
+                let Some(mut d) = DRAG.get() else {
+                    return LRESULT(0);
+                };
+                if !d.active {
+                    let dpi = with_state(|st| st.dpi).unwrap_or(96);
+                    let far = (pt.x - d.start.x).abs() > GetSystemMetricsForDpi(SM_CXDRAG, dpi) / 2
+                        || (pt.y - d.start.y).abs() > GetSystemMetricsForDpi(SM_CYDRAG, dpi) / 2;
+                    if !far {
+                        return DefSubclassProc(hwnd, msg, wparam, lparam);
+                    }
+                    let parent = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd)
+                        .unwrap_or_default();
+                    finish_rename(parent, true);
+                    d.active = true;
+                    d.gap = d.from;
+                    DRAG.set(Some(d));
+                    SetCapture(hwnd);
+                    SetTimer(Some(hwnd), DRAG_SCROLL_TIMER, 50, None);
+                }
+                // The list's own tracking would move the selection: not while dragging.
+                drag_to(hwnd, pt.y);
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == DRAG_SCROLL_TIMER => {
+                // At the top or bottom edge, scroll a row at a time.
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let (h, top) = list_rows(hwnd);
+                let next = if pt.y < rc.top + h / 2 && top > 0 {
+                    Some(top - 1)
+                } else if pt.y > rc.bottom - h / 2 {
+                    Some(top + 1)
+                } else {
+                    None
+                };
+                if let Some(t) = next {
+                    SendMessageW(hwnd, LB_SETTOPINDEX, Some(WPARAM(t)), None);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                drag_to(hwnd, pt.y);
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let d = end_drag(hwnd);
+                let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                if let Some(d) = d.filter(|d| d.active) {
+                    let pt = mouse_point(lparam);
+                    let mut rc = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut rc);
+                    // Let go outside the list: nothing moves.
+                    if pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom {
+                        let parent = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd)
+                            .unwrap_or_default();
+                        move_preset(parent, d.from, drop_gap(hwnd, pt.y));
+                    }
+                }
+                r
+            }
+            WM_CAPTURECHANGED if lparam.0 != hwnd.0 as isize => {
+                if DRAG.get().is_some_and(|d| d.active) {
+                    cancel_drag(hwnd);
+                } else {
+                    DRAG.set(None);
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
             }
             WM_SETFOCUS | WM_KILLFOCUS => {
                 // The frame around the list shows the focus.
@@ -2627,7 +2927,7 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                 let _ = DrawFocusRect(hdc, &fr);
             }
         } else if (ID_TILE0..ID_TILE0 + BuiltIn::ALL.len() as i32).contains(&id) {
-            // A built-in preset: a flat tile, its icon above its name.
+            // A built-in preset: a square flat tile, its icon above its name.
             let face = if pressed {
                 p.bg.mix(p.text, 0.16)
             } else if hot {
@@ -2636,6 +2936,10 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                 p.bg.mix(p.text, 0.04)
             };
             fill(hdc, &rc, face);
+            // The icon and the name, centred on the tile.
+            let (icon, gap, name_h) = (scale(48, dpi), scale(10, dpi), scale(22, dpi));
+            let group = icon + gap + name_h;
+            let gy = rc.top + (rc.bottom - rc.top - group).max(0) / 2;
             if let Some(c) = Canvas::new(hdc) {
                 let (x, y) = (rc.left as f32, rc.top as f32);
                 let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
@@ -2644,12 +2948,12 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                 } else if hot {
                     c.stroke_round(x, y, w, h, 0.0, k.round().max(1.0), p.secondary);
                 }
-                let size = 48.0 * k;
+                let size = icon as f32;
                 crate::ui_draw::preset_icon(
                     &c,
                     (id - ID_TILE0) as usize,
                     x + (w - size) / 2.0,
-                    y + 18.0 * k,
+                    gy as f32,
                     size,
                     p.text,
                     p.accent,
@@ -2658,8 +2962,8 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
             }
             let old = SelectObject(hdc, HGDIOBJ(heading_font.0));
             let tr = RECT {
-                top: rc.top + scale(74, dpi),
-                bottom: rc.bottom - scale(10, dpi),
+                top: gy + icon + gap,
+                bottom: gy + group,
                 ..rc
             };
             draw_text(hdc, &text, &tr, p.text, true);
@@ -2821,6 +3125,7 @@ unsafe fn control_colour(msg: u32, hdc: HDC, ctrl: HWND) -> LRESULT {
             };
             (c, p.bg, bg)
         }
+        // Notes and the version line.
         _ if (NOTE..NOTE + 100).contains(&id) => (p.secondary, p.bg, bg),
         _ => (p.text, p.bg, bg),
     };
@@ -2989,7 +3294,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_NOTIFY => {
                 let hdr = &*(lparam.0 as *const NMHDR);
-                if hdr.code == NM_CUSTOMDRAW {
+                // The tooltip draws itself: its custom draw must not reach
+                // ours, which would paint it as one of our controls.
+                if hdr.code == NM_CUSTOMDRAW && hdr.hwndFrom.0 as isize != TOOLTIP.get() {
                     custom_draw(&*(lparam.0 as *const NMCUSTOMDRAW))
                 } else {
                     LRESULT(0)

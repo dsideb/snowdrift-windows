@@ -58,6 +58,7 @@ $sceneFlags = [ordered]@{
     'Snug at home'      = @('--preset', 'snug-at-home')
     'Snug strong wind'  = @('--preset', 'snug-at-home', '--wind', '200', '--gusts', '0', '--wind-randomness', '0')
     'Snug gusty'        = @('--preset', 'snug-at-home', '--wind', '80', '--gusts', '8')
+    'Snowed in'         = @('--preset', 'snowed-in')
     'Blizzard hygge'    = @('--preset', 'blizzard-hygge')
 }
 # "powershell -File" passes 'a','b' as one string "a,b": split it here.
@@ -65,7 +66,7 @@ $Scenes = @($Scenes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Tri
 $Variants = @($Variants | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($Scenes.Count) {
     foreach ($k in @($sceneFlags.Keys)) { if ($Scenes -notcontains $k) { $sceneFlags.Remove($k) } }
-    if ($sceneFlags.Count -eq 0) { throw "No scene matches -Scenes $($Scenes -join ' / '). Scenes: Silent Night, Snug at home, Snug strong wind, Snug gusty, Blizzard hygge" }
+    if ($sceneFlags.Count -eq 0) { throw "No scene matches -Scenes $($Scenes -join ' / '). Scenes: Silent Night, Snug at home, Snug strong wind, Snug gusty, Snowed in, Blizzard hygge" }
 }
 $renderers = [ordered]@{
     'new'   = @()
