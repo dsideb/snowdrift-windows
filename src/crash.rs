@@ -47,6 +47,30 @@ pub fn install() {
     }
 }
 
+/// `--crash-test panic` or `--crash-test fault`: crash on purpose 5 s after
+/// start, on a thread of its own, to try the crash report.
+pub fn test_from_args() {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(kind) = args
+        .iter()
+        .position(|a| a == "--crash-test")
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+    else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("crash-test".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            if kind == "fault" {
+                // An access violation, as a driver or a bad pointer would cause.
+                unsafe { std::ptr::null_mut::<u32>().write_volatile(1) };
+            }
+            panic!("crash test ({kind})");
+        });
+}
+
 unsafe extern "system" fn on_fault(info: *const EXCEPTION_POINTERS) -> i32 {
     let detail = unsafe {
         match info.as_ref().and_then(|p| p.ExceptionRecord.as_ref()) {

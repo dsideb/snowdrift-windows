@@ -149,6 +149,7 @@ fn run() -> windows::core::Result<()> {
         let tray = tray::Tray::create()?;
         log(&format!("starting with {options:?}"));
         update::start(tray.hwnd, tray::WM_UPDATE_FOUND);
+        crash::test_from_args();
         if options.open_settings {
             settings_window::open()?;
         }

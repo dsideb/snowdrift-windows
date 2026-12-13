@@ -98,12 +98,16 @@ fn run(tray: HWND, msg: u32) {
     };
     // What the last check found, without asking again.
     announce(&load());
-    // Let sign-in settle before the first request.
-    std::thread::sleep(Duration::from_secs(60));
+    // `--check-updates-now`: ask at once, whenever the last check was.
+    let mut force = std::env::args().any(|a| a == "--check-updates-now");
+    if !force {
+        // Let sign-in settle before the first request.
+        std::thread::sleep(Duration::from_secs(60));
+    }
     loop {
-        if crate::store::current().check_updates {
+        if crate::store::current().check_updates || force {
             let mut state = load();
-            if update::due(&state, now()) {
+            if std::mem::take(&mut force) || update::due(&state, now()) {
                 match latest_tag() {
                     Ok(tag) => {
                         crate::log(&format!("update check: latest release {tag:?}"));

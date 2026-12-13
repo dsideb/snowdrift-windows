@@ -124,6 +124,8 @@ snowdrift.exe --no-santa             # no Santa
 snowdrift.exe --wind-log             # a line a second: wind speed, gust, spindrift
 snowdrift.exe --legacy-render        # draw as 0.14.0 did, to compare
 snowdrift.exe --faint-cut 0.003      # skip Realistic flakes fainter than 0.3 %, in place of Faint distant snow
+snowdrift.exe --check-updates-now   # ask GitHub for a newer release at once
+snowdrift.exe --crash-test panic     # crash after 5 s (or: fault), to try the crash report
 ```
 
 `scripts\bench.ps1` is the benchmark: the built-in presets and a strong wind,
