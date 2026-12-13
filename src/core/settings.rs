@@ -797,6 +797,16 @@ impl BuiltIn {
         }
     }
 
+    /// One line on what the preset is like, under its tile.
+    pub fn blurb(self) -> &'static str {
+        match self {
+            BuiltIn::SilentNight => "Inspired by Xsnow. Calm and light on resources.",
+            BuiltIn::SnugAtHome => "Realistic snow with a touch of drama.",
+            BuiltIn::SnowedIn => "Big, lazy flakes. Get your shovel ready!",
+            BuiltIn::BlizzardHygge => "In the eye of the storm. Not for low-end PCs.",
+        }
+    }
+
     /// The preset's text, in the preset file format.
     fn text(self) -> &'static str {
         match self {

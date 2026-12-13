@@ -417,7 +417,8 @@ scale or the theme, accent or monitors change.
   notifications.
 - **Presets tab**: four large buttons for the built-ins (icons drawn in
   `ui_draw.rs`: window pane, warm drink, snowed-in house, logs and fire),
-  then the custom list with Load (also double-click), Save as new, Save,
+  each with a one-line blurb under it in small gray text (`BuiltIn::blurb`,
+  also the tile's Narrator description), then the custom list with Load (also double-click), Save as new, Save,
   Rename (also F2, edited in place) and Delete (also the Delete key, after a
   confirmation). Loading shows a one-line confirmation; there is no "active
   preset" state.

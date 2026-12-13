@@ -140,6 +140,10 @@ const ID_RENAME: i32 = 617;
 /// Presets tab sizes, 96-DPI px.
 const TILE_H: i32 = 116;
 const TILE_GAP: i32 = 12;
+/// The gray line under each tile: up to three lines of small text.
+const TILE_NOTE_H: i32 = 44;
+/// The lines under the tiles: gray, like the notes (the Presets tab has none).
+const ID_TILE_NOTE0: i32 = NOTE;
 const PRESET_ROW_H: i32 = 28;
 const PRESET_LIST_H: i32 = 7 * PRESET_ROW_H;
 const PRESET_BUTTON_W: i32 = 130;
@@ -149,6 +153,7 @@ const ID_CLOSE: i32 = 401;
 const WM_REBUILD: u32 = WM_APP + 1;
 /// SS_RIGHT: right-aligned static text; SS_LEFT is 0.
 const SS_RIGHT: u32 = 0x2;
+const SS_CENTER: u32 = 0x1;
 const SS_NOPREFIX: u32 = 0x80;
 /// The app's version, gray, at the bottom right of the Application tab.
 const ID_VERSION: i32 = NOTE + 99;
@@ -964,6 +969,8 @@ struct State {
     font: HFONT,
     tab_font: HFONT,
     heading_font: HFONT,
+    /// 11 px at 96 DPI: the line under each built-in preset tile.
+    small_font: HFONT,
     bg_brush: HBRUSH,
     field_brush: HBRUSH,
     list_brush: HBRUSH,
@@ -1237,6 +1244,9 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
         lf.lfHeight = body.lfHeight * 14 / 12;
         lf.lfWeight = 600;
         let heading_font = CreateFontIndirectW(&lf);
+        let mut small = body;
+        small.lfHeight = body.lfHeight * 11 / 12;
+        let small_font = CreateFontIndirectW(&small);
         let mut glyph = body;
         glyph.lfWeight = 400;
         glyph.lfHeight = body.lfHeight * 10 / 12;
@@ -1339,7 +1349,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                         headings += 1;
                         b.y += HEADING_H;
                     }
-                    Row::Presets => build_presets(&mut b, heading_font),
+                    Row::Presets => build_presets(&mut b, heading_font, small_font),
                     Row::Note(text) => {
                         b.child(
                             w!("STATIC"),
@@ -1385,6 +1395,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 font,
                 tab_font,
                 heading_font,
+                small_font,
                 bg_brush: CreateSolidBrush(palette.bg.colorref()),
                 field_brush: CreateSolidBrush(palette.field.colorref()),
                 list_brush: CreateSolidBrush(palette.list.colorref()),
@@ -1441,7 +1452,13 @@ unsafe fn teardown() {
             for (c, _) in st.children {
                 let _ = DestroyWindow(c);
             }
-            for f in [st.font, st.tab_font, st.heading_font, st.glyph_font] {
+            for f in [
+                st.font,
+                st.tab_font,
+                st.heading_font,
+                st.small_font,
+                st.glyph_font,
+            ] {
                 let _ = DeleteObject(HGDIOBJ(f.0));
             }
             for b in [st.bg_brush, st.field_brush, st.list_brush] {
@@ -1882,7 +1899,7 @@ impl Builder {
 
 /// The Presets tab: the built-in tiles, the "Custom presets" heading, the
 /// list with its buttons, and the line saying what was done.
-fn build_presets(b: &mut Builder, heading_font: HFONT) {
+fn build_presets(b: &mut Builder, heading_font: HFONT, small_font: HFONT) {
     let top = b.y;
     let n = BuiltIn::ALL.len() as i32;
     let tile_w = (WIDTH - 2 * MARGIN - (n - 1) * TILE_GAP) / n;
@@ -1895,10 +1912,25 @@ fn build_presets(b: &mut Builder, heading_font: HFONT) {
             ID_TILE0 + i as i32,
             (x, top, tile_w, TILE_H),
         );
-        b.names
-            .describe(t, &format!("Loads the {} preset", preset.name()));
+        b.names.describe(t, preset.blurb());
+        // What the preset is like, small and gray under its tile.
+        let note = b.child(
+            w!("STATIC"),
+            preset.blurb(),
+            SS_NOPREFIX | SS_CENTER,
+            ID_TILE_NOTE0 + i as i32,
+            (x, top + TILE_H + 6, tile_w, TILE_NOTE_H),
+        );
+        unsafe {
+            SendMessageW(
+                note,
+                WM_SETFONT,
+                Some(WPARAM(small_font.0 as usize)),
+                Some(LPARAM(1)),
+            );
+        }
     }
-    let hy = top + TILE_H + 18;
+    let hy = top + TILE_H + 6 + TILE_NOTE_H + 12;
     let h = b.child(
         w!("STATIC"),
         "Custom presets",
