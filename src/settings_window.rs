@@ -169,6 +169,7 @@ const ID_CRUMBLE: i32 = 205;
 const ID_SANTA: i32 = 206;
 const ID_ANIMATIONS: i32 = 208;
 const ID_STATS: i32 = 209;
+const ID_UPDATES: i32 = 210;
 // Drop-down lists.
 const ID_RATE: i32 = 300;
 const ID_PLACEMENT: i32 = 302;
@@ -625,6 +626,7 @@ const APPLICATION_ROWS: &[Row] = &[
     ),
     Row::Toggle(ID_AUTOSTART, "Start with Windows"),
     Row::Combo(ID_THEME, "Settings theme"),
+    Row::Toggle(ID_UPDATES, "Check GitHub for a new version once a day"),
     Row::Toggle(ID_STATS, "Log frame statistics every 10 seconds"),
     Row::Note("To %LOCALAPPDATA%\\Snowdrift\\snowdrift.log, for troubleshooting."),
 ];
@@ -685,6 +687,7 @@ static TABS: [Tab; 7] = [
             s.pause_without_animations = d.pause_without_animations;
             s.ui_theme = d.ui_theme;
             s.debug_stats = d.debug_stats;
+            s.check_updates = d.check_updates;
         },
     },
 ];
@@ -711,6 +714,7 @@ fn toggle_get(id: i32, s: &Settings) -> bool {
         ID_SANTA => s.santa.enabled,
         ID_ANIMATIONS => s.pause_without_animations,
         ID_STATS => s.debug_stats,
+        ID_UPDATES => s.check_updates,
         _ => false,
     }
 }
@@ -729,6 +733,7 @@ fn toggle_set(id: i32, on: bool) {
         ID_SANTA => s.santa.enabled = on,
         ID_ANIMATIONS => s.pause_without_animations = on,
         ID_STATS => s.debug_stats = on,
+        ID_UPDATES => s.check_updates = on,
         _ => {}
     });
 }
@@ -1368,7 +1373,13 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
         bottom = bottom.max(app_end + 28);
         b.child(
             w!("STATIC"),
-            &format!("Snowdrift {}", env!("CARGO_PKG_VERSION")),
+            &match crate::update::available() {
+                Some(v) => format!(
+                    "Snowdrift {}. Version {v} is available from the tray menu.",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                None => format!("Snowdrift {}", env!("CARGO_PKG_VERSION")),
+            },
             SS_NOPREFIX | SS_RIGHT,
             ID_VERSION,
             (MARGIN, bottom - 20, WIDTH - 2 * MARGIN, 20),

@@ -51,6 +51,8 @@ These came out of the work so far and hold everywhere:
 | `src/shaders/snow.hlsl` | Falling flakes, bottom pile, spindrift, Santa, snow crumbling off windows |
 | `src/shaders/ledge.hlsl` | The snow lying on one window |
 | `src/tray.rs` | Notification-area icon and menu |
+| `src/crash.rs` | Crash reports: panic hook, fault handler, minidumps |
+| `src/update.rs` | The daily check for a newer GitHub release (WinHTTP) |
 | `src/store.rs` | The live settings shared between threads, `settings.ini`, the Run registry value |
 | `src/piles_file.rs` | `piles.txt`: the piles kept between runs, and which saved window snow still applies |
 | `src/settings_window.rs` | The settings window: tabs, rows, presets, custom draw, keyboard |
@@ -63,6 +65,7 @@ These came out of the work so far and hold everywhere:
 | `src/core/flake_shapes.rs` | Procedural outlines of big, sharp Realistic flakes |
 | `src/core/layers.rs` | Which depths each window draws: in front of windows, behind them, over or under Santa |
 | `src/core/wind.rs` | Wind: random process plus gusts |
+| `src/core/update.rs` | Release versions, GitHub's answer, the update check's state |
 | `src/core/heightmap.rs` | 1D snow pile physics: deposit, wind transport, erosion, slope limit, melt, seams |
 | `src/core/bottom_pile.rs` | A monitor's pile as the GPU sees it, eased between steps |
 | `src/core/spindrift.rs` | Wind to the four floats the spindrift shader needs |
@@ -442,8 +445,9 @@ scale or the theme, accent or monitors change.
 
 - **Tray** (`tray.rs`): a hidden top-level window (not message-only, so it
   gets `TaskbarCreated` and re-adds the icon after Explorer restarts). Click:
-  settings; right-click: Settings, Pause snow, Quit. It also relays
-  `WM_DISPLAYCHANGE` to the snow thread.
+  settings; right-click: Settings, Pause snow, Quit (and "Download Snowdrift
+  x.y.z…" once a newer release is known). It also relays `WM_DISPLAYCHANGE`
+  to the snow thread.
 - **Single instance**: a named mutex; a second start asks the running one to
   open its settings and exits. The process sets the AppUserModelID
   `dsideb.Snowdrift`, the same as the Start menu shortcut.
@@ -460,6 +464,28 @@ scale or the theme, accent or monitors change.
   `%LOCALAPPDATA%\Snowdrift\snowdrift.log` while "Log frame statistics" is
   on. Stats every 10 s: fps, dropped frames, CPU per frame, process CPU, pile
   steps and uploads.
+- **Crash reports** (`crash.rs`): a panic hook (the release build aborts on
+  a panic) and an unhandled-exception filter write `crash-<time>.txt`
+  (version, Windows build, thread, message, backtrace) and a small minidump
+  to `%LOCALAPPDATA%\Snowdrift\crashes`, keep the five newest, and offer to
+  open the folder. The release profile keeps line tables in `snowdrift.pdb`,
+  which the installer ships next to the exe, so the backtrace names
+  functions and lines on the user's PC.
+- **Update check** (`update.rs`, `core::update`): a thread asks
+  `api.github.com/repos/dsideb/snowdrift-windows/releases/latest` with
+  WinHTTP at most once a day (first a minute after start, then hourly
+  rechecks of whether a day has passed), only while "Check GitHub for a new
+  version once a day" is on. Drafts and pre-releases are not "latest". The
+  answer is kept in `%LOCALAPPDATA%\Snowdrift\update.txt`. A newer version
+  shows in the tray tooltip and menu and on the Application tab's version
+  line, with one notification per version. Nothing is downloaded or
+  installed: the menu opens the release page. The request is anonymous, so
+  it only sees releases while the repository is public; for a private
+  repository GitHub answers 404, read as "no release yet".
+- **Releases**: the `build` workflow, run by hand with "Make a draft
+  release", builds the installer and attaches it to a draft release
+  `v<version>` on the commit built. Publishing the draft is what makes
+  installed copies offer it, so bump the version in `Cargo.toml` first.
 - **Shaders** are compiled at startup with the system's `d3dcompiler_47.dll`
   (shader model 4.0, feature level 10_0 and up). The app prepends `#define`s
   generated from the Rust constants, so the two never disagree.
