@@ -29,9 +29,9 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
-    CreateSolidBrush, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect,
-    GetDC, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MapWindowPoints,
+    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DT_WORDBREAK, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect, GetDC,
+    GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MapWindowPoints,
     PAINTSTRUCT, RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY,
     ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
@@ -52,6 +52,10 @@ use windows::Win32::UI::Controls::{
     TBM_SETPAGESIZE, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBM_SETTHUMBLENGTH,
     TBS_FIXEDLENGTH, TBS_NOTICKS, TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW,
     TRACKBAR_CLASSW, TaskDialogIndirect,
+};
+use windows::Win32::UI::Controls::{
+    TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTS_ALWAYSTIP, TTS_NOPREFIX,
+    TTTOOLINFOW,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
@@ -91,6 +95,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LB_GETITEMHEIGHT, LB_GETTOPINDEX, LB_ITEMFROMPOINT, LB_SETTOPINDEX, SM_CXDRAG,
     SM_CYDRAG, SetTimer, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_TIMER,
 };
+use windows::Win32::UI::WindowsAndMessaging::{WS_EX_TOPMOST, WS_POPUP};
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use windows::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYUP, WM_RBUTTONDOWN};
@@ -138,7 +143,6 @@ const ID_DELETE: i32 = 615;
 const ID_PRESET_STATUS: i32 = 616;
 const ID_RENAME: i32 = 617;
 /// Presets tab sizes, 96-DPI px.
-const TILE_H: i32 = 150;
 const TILE_GAP: i32 = 12;
 const PRESET_ROW_H: i32 = 28;
 const PRESET_LIST_H: i32 = 7 * PRESET_ROW_H;
@@ -964,8 +968,6 @@ struct State {
     font: HFONT,
     tab_font: HFONT,
     heading_font: HFONT,
-    /// 11 px at 96 DPI: the line at the bottom of each built-in preset tile.
-    small_font: HFONT,
     bg_brush: HBRUSH,
     field_brush: HBRUSH,
     list_brush: HBRUSH,
@@ -1000,6 +1002,8 @@ thread_local! {
     static STATUS: RefCell<String> = const { RefCell::new(String::new()) };
     /// The name box over a row being named, and that row.
     static RENAMING: Cell<Option<(isize, usize)>> = const { Cell::new(None) };
+    /// The tooltip window of the preset tiles (0: none yet).
+    static TOOLTIP: Cell<isize> = const { Cell::new(0) };
     /// A custom preset pressed on, or being dragged to a new place.
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
 }
@@ -1239,9 +1243,6 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
         lf.lfHeight = body.lfHeight * 14 / 12;
         lf.lfWeight = 600;
         let heading_font = CreateFontIndirectW(&lf);
-        let mut small = body;
-        small.lfHeight = body.lfHeight * 11 / 12;
-        let small_font = CreateFontIndirectW(&small);
         let mut glyph = body;
         glyph.lfWeight = 400;
         glyph.lfHeight = body.lfHeight * 10 / 12;
@@ -1390,7 +1391,6 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                 font,
                 tab_font,
                 heading_font,
-                small_font,
                 bg_brush: CreateSolidBrush(palette.bg.colorref()),
                 field_brush: CreateSolidBrush(palette.field.colorref()),
                 list_brush: CreateSolidBrush(palette.list.colorref()),
@@ -1437,6 +1437,12 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
 /// Destroys the controls and GDI objects of the current layout.
 unsafe fn teardown() {
     crate::dropdown::close(false);
+    let tip = TOOLTIP.replace(0);
+    if tip != 0 {
+        unsafe {
+            let _ = DestroyWindow(HWND(tip as *mut _));
+        }
+    }
     if let Some((edit, _)) = RENAMING.take() {
         unsafe {
             let _ = DestroyWindow(HWND(edit as *mut _));
@@ -1447,13 +1453,7 @@ unsafe fn teardown() {
             for (c, _) in st.children {
                 let _ = DestroyWindow(c);
             }
-            for f in [
-                st.font,
-                st.tab_font,
-                st.heading_font,
-                st.small_font,
-                st.glyph_font,
-            ] {
+            for f in [st.font, st.tab_font, st.heading_font, st.glyph_font] {
                 let _ = DeleteObject(HGDIOBJ(f.0));
             }
             for b in [st.bg_brush, st.field_brush, st.list_brush] {
@@ -1905,11 +1905,12 @@ fn build_presets(b: &mut Builder, heading_font: HFONT) {
             preset.name(),
             BS_PUSHBUTTON as u32 | WS_TABSTOP.0 | WS_GROUP.0,
             ID_TILE0 + i as i32,
-            (x, top, tile_w, TILE_H),
+            (x, top, tile_w, tile_w),
         );
         b.names.describe(t, preset.blurb());
+        add_tooltip(b.hwnd, t, preset.blurb());
     }
-    let hy = top + TILE_H + 18;
+    let hy = top + tile_w + 18;
     let h = b.child(
         w!("STATIC"),
         "Custom presets",
@@ -1983,6 +1984,51 @@ fn build_presets(b: &mut Builder, heading_font: HFONT) {
         (MARGIN, sy, WIDTH - 2 * MARGIN, 20),
     );
     b.y = sy + 20;
+}
+
+/// Shows `text` in a tooltip while the mouse rests on `ctrl`; one tooltip
+/// window serves the whole settings window.
+fn add_tooltip(owner: HWND, ctrl: HWND, text: &str) {
+    unsafe {
+        let mut tip = HWND(TOOLTIP.get() as *mut _);
+        if tip.is_invalid() {
+            tip = CreateWindowExW(
+                WS_EX_TOPMOST,
+                TOOLTIPS_CLASSW,
+                PCWSTR::null(),
+                WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX) | WS_POPUP,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                Some(owner),
+                None,
+                None,
+                None,
+            )
+            .unwrap_or_default();
+            if tip.is_invalid() {
+                return;
+            }
+            TOOLTIP.set(tip.0 as isize);
+        }
+        let wide = HSTRING::from(text);
+        let info = TTTOOLINFOW {
+            cbSize: size_of::<TTTOOLINFOW>() as u32,
+            uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+            hwnd: owner,
+            uId: ctrl.0 as usize,
+            // The tooltip copies the text.
+            lpszText: windows::core::PWSTR(wide.as_ptr() as *mut _),
+            ..Default::default()
+        };
+        SendMessageW(
+            tip,
+            TTM_ADDTOOLW,
+            None,
+            Some(LPARAM(&info as *const TTTOOLINFOW as isize)),
+        );
+    }
 }
 
 /// The list's names, from the saved presets, and its selection.
@@ -2768,16 +2814,9 @@ pub(crate) fn draw_text(hdc: HDC, text: &str, r: &RECT, color: Rgb, centre: bool
 unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
     let id = cd.hdr.idFrom as i32;
     let ctrl = cd.hdr.hwndFrom;
-    let Some((p, dpi, font, tab_font, heading_font, small_font)) = with_state(|st| {
-        (
-            st.palette,
-            st.dpi,
-            st.font,
-            st.tab_font,
-            st.heading_font,
-            st.small_font,
-        )
-    }) else {
+    let Some((p, dpi, font, tab_font, heading_font)) =
+        with_state(|st| (st.palette, st.dpi, st.font, st.tab_font, st.heading_font))
+    else {
         return LRESULT(CDRF_DODEFAULT as isize);
     };
     let k = dpi as f32 / 96.0;
@@ -2888,8 +2927,7 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                 let _ = DrawFocusRect(hdc, &fr);
             }
         } else if (ID_TILE0..ID_TILE0 + BuiltIn::ALL.len() as i32).contains(&id) {
-            // A built-in preset: a flat tile, its icon above its name, and
-            // at the bottom a line on what it is like, small and gray.
+            // A built-in preset: a square flat tile, its icon above its name.
             let face = if pressed {
                 p.bg.mix(p.text, 0.16)
             } else if hot {
@@ -2898,30 +2936,10 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                 p.bg.mix(p.text, 0.04)
             };
             fill(hdc, &rc, face);
-            // The line at the very bottom, as tall as its wrapped text.
-            let old = SelectObject(hdc, HGDIOBJ(small_font.0));
-            let blurb = BuiltIn::ALL[(id - ID_TILE0) as usize].blurb();
-            let mut wide: Vec<u16> = blurb.encode_utf16().collect();
-            let flags = DT_CENTER | DT_WORDBREAK | DT_NOPREFIX;
-            let mut br = RECT {
-                left: rc.left + scale(8, dpi),
-                right: rc.right - scale(8, dpi),
-                top: 0,
-                bottom: 0,
-            };
-            DrawTextW(hdc, &mut wide, &mut br, flags | DT_CALCRECT);
-            let blurb_h = br.bottom - br.top;
-            br.right = rc.right - scale(8, dpi);
-            br.left = rc.left + scale(8, dpi);
-            br.bottom = rc.bottom - scale(10, dpi);
-            br.top = br.bottom - blurb_h;
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, p.secondary.colorref());
-            DrawTextW(hdc, &mut wide, &mut br, flags);
-            // The icon and the name, centred in the space above it.
-            let (icon, gap, name_h) = (scale(48, dpi), scale(8, dpi), scale(22, dpi));
+            // The icon and the name, centred on the tile.
+            let (icon, gap, name_h) = (scale(48, dpi), scale(10, dpi), scale(22, dpi));
             let group = icon + gap + name_h;
-            let gy = rc.top + (br.top - scale(6, dpi) - rc.top - group).max(0) / 2;
+            let gy = rc.top + (rc.bottom - rc.top - group).max(0) / 2;
             if let Some(c) = Canvas::new(hdc) {
                 let (x, y) = (rc.left as f32, rc.top as f32);
                 let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
@@ -2942,7 +2960,7 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                     face,
                 );
             }
-            SelectObject(hdc, HGDIOBJ(heading_font.0));
+            let old = SelectObject(hdc, HGDIOBJ(heading_font.0));
             let tr = RECT {
                 top: gy + icon + gap,
                 bottom: gy + group,
