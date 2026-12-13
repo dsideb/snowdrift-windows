@@ -140,8 +140,8 @@ const ID_RENAME: i32 = 617;
 /// Presets tab sizes, 96-DPI px.
 const TILE_H: i32 = 116;
 const TILE_GAP: i32 = 12;
-/// The gray line under each tile: up to three lines of small text.
-const TILE_NOTE_H: i32 = 44;
+/// The gray line under each tile: up to two lines of small text.
+const TILE_NOTE_H: i32 = 30;
 /// The lines under the tiles: gray, like the notes (the Presets tab has none).
 const ID_TILE_NOTE0: i32 = NOTE;
 const PRESET_ROW_H: i32 = 28;
