@@ -29,9 +29,9 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
-    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect, GetDC,
-    GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MapWindowPoints,
+    CreateSolidBrush, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect,
+    GetDC, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MapWindowPoints,
     PAINTSTRUCT, RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY,
     ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
@@ -2898,6 +2898,30 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                 p.bg.mix(p.text, 0.04)
             };
             fill(hdc, &rc, face);
+            // The line at the very bottom, as tall as its wrapped text.
+            let old = SelectObject(hdc, HGDIOBJ(small_font.0));
+            let blurb = BuiltIn::ALL[(id - ID_TILE0) as usize].blurb();
+            let mut wide: Vec<u16> = blurb.encode_utf16().collect();
+            let flags = DT_CENTER | DT_WORDBREAK | DT_NOPREFIX;
+            let mut br = RECT {
+                left: rc.left + scale(8, dpi),
+                right: rc.right - scale(8, dpi),
+                top: 0,
+                bottom: 0,
+            };
+            DrawTextW(hdc, &mut wide, &mut br, flags | DT_CALCRECT);
+            let blurb_h = br.bottom - br.top;
+            br.right = rc.right - scale(8, dpi);
+            br.left = rc.left + scale(8, dpi);
+            br.bottom = rc.bottom - scale(10, dpi);
+            br.top = br.bottom - blurb_h;
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, p.secondary.colorref());
+            DrawTextW(hdc, &mut wide, &mut br, flags);
+            // The icon and the name, centred in the space above it.
+            let (icon, gap, name_h) = (scale(48, dpi), scale(8, dpi), scale(22, dpi));
+            let group = icon + gap + name_h;
+            let gy = rc.top + (br.top - scale(6, dpi) - rc.top - group).max(0) / 2;
             if let Some(c) = Canvas::new(hdc) {
                 let (x, y) = (rc.left as f32, rc.top as f32);
                 let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
@@ -2906,41 +2930,25 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                 } else if hot {
                     c.stroke_round(x, y, w, h, 0.0, k.round().max(1.0), p.secondary);
                 }
-                let size = 48.0 * k;
+                let size = icon as f32;
                 crate::ui_draw::preset_icon(
                     &c,
                     (id - ID_TILE0) as usize,
                     x + (w - size) / 2.0,
-                    y + 16.0 * k,
+                    gy as f32,
                     size,
                     p.text,
                     p.accent,
                     face,
                 );
             }
-            let old = SelectObject(hdc, HGDIOBJ(heading_font.0));
+            SelectObject(hdc, HGDIOBJ(heading_font.0));
             let tr = RECT {
-                top: rc.top + scale(70, dpi),
-                bottom: rc.top + scale(94, dpi),
+                top: gy + icon + gap,
+                bottom: gy + group,
                 ..rc
             };
             draw_text(hdc, &text, &tr, p.text, true);
-            SelectObject(hdc, HGDIOBJ(small_font.0));
-            let blurb = BuiltIn::ALL[(id - ID_TILE0) as usize].blurb();
-            let mut wide: Vec<u16> = blurb.encode_utf16().collect();
-            let mut br = RECT {
-                left: rc.left + scale(8, dpi),
-                right: rc.right - scale(8, dpi),
-                top: rc.top + scale(98, dpi),
-                bottom: rc.bottom - scale(8, dpi),
-            };
-            SetTextColor(hdc, p.secondary.colorref());
-            DrawTextW(
-                hdc,
-                &mut wide,
-                &mut br,
-                DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
-            );
             SelectObject(hdc, old);
         } else if id == ID_RESET || id == ID_CLOSE || (ID_LOAD..=ID_DELETE).contains(&id) {
             let face = if pressed { p.button_pressed } else { p.button };
