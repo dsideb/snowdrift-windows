@@ -797,10 +797,10 @@ impl BuiltIn {
         }
     }
 
-    /// One line on what the preset is like, under its tile.
+    /// One line on what the preset is like, at the bottom of its tile.
     pub fn blurb(self) -> &'static str {
         match self {
-            BuiltIn::SilentNight => "Calm and light on resources",
+            BuiltIn::SilentNight => "Classic and calming",
             BuiltIn::SnugAtHome => "Gentle realistic snowfall",
             BuiltIn::SnowedIn => "Soothing big lazy flakes",
             BuiltIn::BlizzardHygge => "Not for low-end PCs",

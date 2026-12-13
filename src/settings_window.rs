@@ -101,7 +101,7 @@ use crate::ui_draw::{Canvas, Palette, Rgb, set_dark_title_bar, start_gdiplus};
 static HWND_OPEN: AtomicIsize = AtomicIsize::new(0);
 
 /// Client area width, 96-DPI px.
-const WIDTH: i32 = 580;
+const WIDTH: i32 = 640;
 const MARGIN: i32 = 20;
 /// Top of the tab strip, and its height.
 const TABS_Y: i32 = 6;
@@ -138,12 +138,8 @@ const ID_DELETE: i32 = 615;
 const ID_PRESET_STATUS: i32 = 616;
 const ID_RENAME: i32 = 617;
 /// Presets tab sizes, 96-DPI px.
-const TILE_H: i32 = 116;
+const TILE_H: i32 = 150;
 const TILE_GAP: i32 = 12;
-/// The gray line under each tile: up to two lines of small text.
-const TILE_NOTE_H: i32 = 30;
-/// The lines under the tiles: gray, like the notes (the Presets tab has none).
-const ID_TILE_NOTE0: i32 = NOTE;
 const PRESET_ROW_H: i32 = 28;
 const PRESET_LIST_H: i32 = 7 * PRESET_ROW_H;
 const PRESET_BUTTON_W: i32 = 130;
@@ -153,7 +149,6 @@ const ID_CLOSE: i32 = 401;
 const WM_REBUILD: u32 = WM_APP + 1;
 /// SS_RIGHT: right-aligned static text; SS_LEFT is 0.
 const SS_RIGHT: u32 = 0x2;
-const SS_CENTER: u32 = 0x1;
 const SS_NOPREFIX: u32 = 0x80;
 /// The app's version, gray, at the bottom right of the Application tab.
 const ID_VERSION: i32 = NOTE + 99;
@@ -969,7 +964,7 @@ struct State {
     font: HFONT,
     tab_font: HFONT,
     heading_font: HFONT,
-    /// 11 px at 96 DPI: the line under each built-in preset tile.
+    /// 11 px at 96 DPI: the line at the bottom of each built-in preset tile.
     small_font: HFONT,
     bg_brush: HBRUSH,
     field_brush: HBRUSH,
@@ -1349,7 +1344,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                         headings += 1;
                         b.y += HEADING_H;
                     }
-                    Row::Presets => build_presets(&mut b, heading_font, small_font),
+                    Row::Presets => build_presets(&mut b, heading_font),
                     Row::Note(text) => {
                         b.child(
                             w!("STATIC"),
@@ -1899,7 +1894,7 @@ impl Builder {
 
 /// The Presets tab: the built-in tiles, the "Custom presets" heading, the
 /// list with its buttons, and the line saying what was done.
-fn build_presets(b: &mut Builder, heading_font: HFONT, small_font: HFONT) {
+fn build_presets(b: &mut Builder, heading_font: HFONT) {
     let top = b.y;
     let n = BuiltIn::ALL.len() as i32;
     let tile_w = (WIDTH - 2 * MARGIN - (n - 1) * TILE_GAP) / n;
@@ -1913,24 +1908,8 @@ fn build_presets(b: &mut Builder, heading_font: HFONT, small_font: HFONT) {
             (x, top, tile_w, TILE_H),
         );
         b.names.describe(t, preset.blurb());
-        // What the preset is like, small and gray under its tile.
-        let note = b.child(
-            w!("STATIC"),
-            preset.blurb(),
-            SS_NOPREFIX | SS_CENTER,
-            ID_TILE_NOTE0 + i as i32,
-            (x, top + TILE_H + 6, tile_w, TILE_NOTE_H),
-        );
-        unsafe {
-            SendMessageW(
-                note,
-                WM_SETFONT,
-                Some(WPARAM(small_font.0 as usize)),
-                Some(LPARAM(1)),
-            );
-        }
     }
-    let hy = top + TILE_H + 6 + TILE_NOTE_H + 12;
+    let hy = top + TILE_H + 18;
     let h = b.child(
         w!("STATIC"),
         "Custom presets",
@@ -2789,9 +2768,16 @@ pub(crate) fn draw_text(hdc: HDC, text: &str, r: &RECT, color: Rgb, centre: bool
 unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
     let id = cd.hdr.idFrom as i32;
     let ctrl = cd.hdr.hwndFrom;
-    let Some((p, dpi, font, tab_font, heading_font)) =
-        with_state(|st| (st.palette, st.dpi, st.font, st.tab_font, st.heading_font))
-    else {
+    let Some((p, dpi, font, tab_font, heading_font, small_font)) = with_state(|st| {
+        (
+            st.palette,
+            st.dpi,
+            st.font,
+            st.tab_font,
+            st.heading_font,
+            st.small_font,
+        )
+    }) else {
         return LRESULT(CDRF_DODEFAULT as isize);
     };
     let k = dpi as f32 / 96.0;
@@ -2902,7 +2888,8 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                 let _ = DrawFocusRect(hdc, &fr);
             }
         } else if (ID_TILE0..ID_TILE0 + BuiltIn::ALL.len() as i32).contains(&id) {
-            // A built-in preset: a flat tile, its icon above its name.
+            // A built-in preset: a flat tile, its icon above its name, and
+            // at the bottom a line on what it is like, small and gray.
             let face = if pressed {
                 p.bg.mix(p.text, 0.16)
             } else if hot {
@@ -2924,7 +2911,7 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
                     &c,
                     (id - ID_TILE0) as usize,
                     x + (w - size) / 2.0,
-                    y + 18.0 * k,
+                    y + 16.0 * k,
                     size,
                     p.text,
                     p.accent,
@@ -2933,11 +2920,27 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
             }
             let old = SelectObject(hdc, HGDIOBJ(heading_font.0));
             let tr = RECT {
-                top: rc.top + scale(74, dpi),
-                bottom: rc.bottom - scale(10, dpi),
+                top: rc.top + scale(70, dpi),
+                bottom: rc.top + scale(94, dpi),
                 ..rc
             };
             draw_text(hdc, &text, &tr, p.text, true);
+            SelectObject(hdc, HGDIOBJ(small_font.0));
+            let blurb = BuiltIn::ALL[(id - ID_TILE0) as usize].blurb();
+            let mut wide: Vec<u16> = blurb.encode_utf16().collect();
+            let mut br = RECT {
+                left: rc.left + scale(8, dpi),
+                right: rc.right - scale(8, dpi),
+                top: rc.top + scale(98, dpi),
+                bottom: rc.bottom - scale(8, dpi),
+            };
+            SetTextColor(hdc, p.secondary.colorref());
+            DrawTextW(
+                hdc,
+                &mut wide,
+                &mut br,
+                DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
             SelectObject(hdc, old);
         } else if id == ID_RESET || id == ID_CLOSE || (ID_LOAD..=ID_DELETE).contains(&id) {
             let face = if pressed { p.button_pressed } else { p.button };
