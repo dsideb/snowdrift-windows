@@ -126,7 +126,9 @@ GPU. Bottom to top:
   child there shows over the wallpaper, under the icons and every window,
   and stays put on Show desktop. If Explorer restarts, the layers are
   rebuilt. If the desktop cannot be split, they fall back to top-level
-  windows kept right above the desktop (`stacking::keep_above_desktop`). The
+  windows kept right above the desktop (`stacking::keep_above_desktop`);
+  as Explorer may still be starting (just after a restart), a fallen-back
+  layer tries to get into the desktop again every 3 s for two minutes. The
   layer covers the whole monitor while it has falling snow or Santa, and
   shrinks to a strip along the bottom for the pile otherwise.
 - **The overlay** and the taskbar are both topmost; Windows reorders topmost
@@ -210,7 +212,9 @@ Classic flakes; each depth and style scales it.
   snow downwind and, above 45 px/s, erodes crests and windward slopes into the
   lee; a sand-pile slope limit keeps it under about 35°; and it melts.
   Windows-only refinements: the slope limit varies along the pile (65-100 %
-  of the maximum) so slopes bend instead of ruling straight lines; snow
+  of the maximum) so slopes bend instead of ruling straight lines; a
+  display whose scale, resolution or orientation changes keeps its pile,
+  stretched to the new width (same samples, heights in logical px); snow
   blown against a screen edge forms a drift that decays exponentially from
   the edge with a rounded top; and a step never allocates.
 - **Seams.** Where two monitors meet with the same bottom edge, snow blown
@@ -397,7 +401,9 @@ Santa, Application. Each tab is a list of `Row`s (toggle, slider with number
 box, combo, heading, note) with `get`/`set` closures over `Settings`, so a
 new setting is usually one row plus the model. "Reset to defaults" resets the
 tab shown. Layout is in 96-DPI units, rebuilt when the window changes monitor
-scale or the theme, accent or monitors change.
+scale or the theme, accent, monitors or system fonts change. Windows' text
+size (Accessibility > Text size) grows the fonts but not the DPI, so the
+layout uses the window's DPI times the message font's growth over 12 px.
 
 - Tabs are auto radio buttons, switches are check boxes, sliders are
   trackbars with a borderless edit beside them, drop-downs are owner-drawn
