@@ -53,8 +53,11 @@ behaviour and settings names.
 
 Snowdrift needs Windows 10 or 11, 64-bit, and a Direct3D 10 capable GPU.
 
-1. Get `snowdrift-setup-<version>.exe`, built from this repository with
-   `scripts\package.ps1` (see below).
+1. Get `snowdrift-setup-<version>.exe` from the
+   [Releases](https://github.com/dsideb/snowdrift-windows/releases) page, or
+   build it from this repository with `scripts\package.ps1` (see below).
+   It is not code-signed yet, so Windows SmartScreen may warn about it:
+   choose "More info", then "Run anyway".
 2. Run it. It installs for your user only, with no administrator prompt, into
    `%LOCALAPPDATA%\Programs\Snowdrift`, adds Snowdrift to the Start menu and
    can start it when you sign in.
@@ -67,6 +70,12 @@ a plain text file that is safe to edit by hand; they survive reinstalling and
 uninstalling. The piles are kept between runs in
 `%LOCALAPPDATA%\Snowdrift\piles.txt`; delete it to start bare. Uninstall from
 Settings > Apps like any other app.
+
+Once a day Snowdrift asks GitHub whether a newer release is out, and says so
+in the notification area; it never downloads or installs anything by
+itself. Turn this off on the Application tab. If Snowdrift ever stops after
+an error, it saves a report in `%LOCALAPPDATA%\Snowdrift\crashes`: please
+attach the newest `crash-….txt` and `.dmp` to an issue.
 
 ## Development environment
 
@@ -115,6 +124,8 @@ snowdrift.exe --no-santa             # no Santa
 snowdrift.exe --wind-log             # a line a second: wind speed, gust, spindrift
 snowdrift.exe --legacy-render        # draw as 0.14.0 did, to compare
 snowdrift.exe --faint-cut 0.003      # skip Realistic flakes fainter than 0.3 %, in place of Faint distant snow
+snowdrift.exe --check-updates-now   # ask GitHub for a newer release at once
+snowdrift.exe --crash-test panic     # crash after 5 s (or: fault), to try the crash report
 ```
 
 `scripts\bench.ps1` is the benchmark: the built-in presets and a strong wind,
@@ -126,7 +137,9 @@ the wind and gusts (`samples.csv`), and per run as average, 95th percentile and
 peak (`results.csv`, `summary.txt`). `scripts\perf.ps1` is the older per-flag sweep (CPU, and GPU power,
 clock and load where `nvidia-smi` is available). The `build`
 workflow on GitHub runs the same checks on a Windows runner and keeps the exe;
-it only runs when started by hand from the Actions tab.
+it only runs when started by hand from the Actions tab. Tick "Make a draft
+release" there to also attach the installer to a draft release for the
+version in `Cargo.toml`, then publish it from the Releases page.
 
 [docs/design.md](docs/design.md) is a tour of how Snowdrift works, how the
 code is laid out, and what was tried and dropped along the way. Start there

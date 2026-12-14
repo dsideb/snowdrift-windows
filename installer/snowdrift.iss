@@ -44,6 +44,8 @@ Name: "startup"; Description: "Start Snowdrift when I sign in to Windows"
 [Files]
 Source: "{#SourceDir}\snowdrift.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\snowdrift.ico"; DestDir: "{app}"; Flags: ignoreversion
+; Symbols, so that crash reports name functions and source lines.
+Source: "{#SourceDir}\snowdrift.pdb"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [Icons]

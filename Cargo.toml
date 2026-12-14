@@ -1,6 +1,6 @@
 [package]
 name = "snowdrift"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Falling snow over the Windows desktop, a successor to xsnow"
@@ -21,10 +21,15 @@ features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
@@ -47,7 +52,10 @@ windows-core = "0.101"
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = true
+# Line tables go to snowdrift.pdb (the exe only names it), which the
+# installer ships so crash reports show function names and lines.
+debug = "line-tables-only"
+strip = "none"
 
 [dependencies]
 png = "0.18.1"

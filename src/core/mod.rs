@@ -18,4 +18,5 @@ pub mod side_resize;
 pub mod snowfield;
 pub mod spans;
 pub mod spindrift;
+pub mod update;
 pub mod wind;

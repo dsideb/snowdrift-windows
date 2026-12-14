@@ -8,6 +8,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod crash;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod dropdown;
@@ -29,6 +31,8 @@ mod store;
 mod tray;
 #[cfg(windows)]
 mod ui_draw;
+#[cfg(windows)]
+mod update;
 #[cfg(windows)]
 mod winicon;
 #[cfg(windows)]
@@ -90,6 +94,7 @@ pub fn set_log_file(on: bool) {
 
 #[cfg(windows)]
 fn main() {
+    crash::install();
     if let Err(e) = run() {
         fail(&e);
     }
@@ -143,6 +148,8 @@ fn run() -> windows::core::Result<()> {
 
         let tray = tray::Tray::create()?;
         log(&format!("starting with {options:?}"));
+        update::start(tray.hwnd, tray::WM_UPDATE_FOUND);
+        crash::test_from_args();
         if options.open_settings {
             settings_window::open()?;
         }

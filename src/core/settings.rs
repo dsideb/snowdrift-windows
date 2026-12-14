@@ -38,6 +38,8 @@ pub struct Settings {
     pub monitors: Monitors,
     /// Write frame statistics to the log file every 10 s (GNOME's `debug-stats`).
     pub debug_stats: bool,
+    /// Ask GitHub once a day whether a newer release is out. Windows-only.
+    pub check_updates: bool,
     /// Light or dark settings window.
     pub ui_theme: UiTheme,
     /// Snow switched off from the tray menu. Kept across restarts.
@@ -306,6 +308,7 @@ impl Default for Settings {
             pause_without_animations: false,
             monitors: Monitors::ALL,
             debug_stats: false,
+            check_updates: true,
             ui_theme: UiTheme::System,
             paused: false,
         };
@@ -539,6 +542,7 @@ impl Settings {
              pause-without-animations = {}\n\
              enabled-on-monitors = {monitors}\n\
              debug-stats = {}\n\
+             check-updates = {}\n\
              settings-theme = {theme}\n\
              paused = {}\n",
             w.enabled,
@@ -568,6 +572,7 @@ impl Settings {
             self.pause_on_battery,
             self.pause_without_animations,
             self.debug_stats,
+            self.check_updates,
             self.paused,
         )
     }
@@ -647,6 +652,7 @@ impl Settings {
                 "pause-without-animations" => set(&mut o.pause_without_animations, flag(value)),
                 "enabled-on-monitors" => set(&mut o.monitors, Monitors::parse(value)),
                 "debug-stats" => set(&mut o.debug_stats, flag(value)),
+                "check-updates" => set(&mut o.check_updates, flag(value)),
                 "settings-theme" => match value {
                     "system" => o.ui_theme = UiTheme::System,
                     "light" => o.ui_theme = UiTheme::Light,
@@ -711,11 +717,12 @@ fn set<T>(slot: &mut T, value: Option<T>) {
 
 /// The Application tab's keys, and the tray's pause: a preset leaves these
 /// alone; a preset covers everything else.
-const APP_KEYS: [&str; 6] = [
+const APP_KEYS: [&str; 7] = [
     "frame-divisor",
     "pause-on-battery",
     "pause-without-animations",
     "debug-stats",
+    "check-updates",
     "settings-theme",
     "paused",
 ];
@@ -1048,6 +1055,7 @@ impl Settings {
             pause_on_battery: keep.pause_on_battery,
             pause_without_animations: keep.pause_without_animations,
             debug_stats: keep.debug_stats,
+            check_updates: keep.check_updates,
             ui_theme: keep.ui_theme,
             paused: keep.paused,
             ..*p
@@ -1194,6 +1202,7 @@ mod tests {
         s.pile.haze.noise_height = 7.0;
         s.pause_without_animations = true;
         s.debug_stats = true;
+        s.check_updates = false;
         s.monitors = Monitors(1 | 1 << 2);
         s.ui_theme = UiTheme::Dark;
         s.styles[1].size = 2.0;
@@ -1362,6 +1371,7 @@ mod tests {
             pause_on_battery: false,
             ui_theme: UiTheme::Dark,
             debug_stats: true,
+            check_updates: false,
             paused: true,
             ..Settings::default()
         };
@@ -1370,6 +1380,7 @@ mod tests {
         s.apply_preset(&p);
         assert_eq!(s.frame_divisor, 1);
         assert!(!s.pause_on_battery && s.debug_stats && s.paused);
+        assert!(!s.check_updates);
         assert_eq!(s.ui_theme, UiTheme::Dark);
         assert_eq!(s.wind, p.wind);
         assert_eq!(s.snow, p.snow);

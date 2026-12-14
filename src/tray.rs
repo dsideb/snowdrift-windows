@@ -11,8 +11,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION,
-    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::Shell::{NIM_MODIFY, NIN_SELECT};
 
@@ -31,10 +31,15 @@ use windows::core::{Result, w};
 const WM_TRAY: u32 = WM_APP + 1;
 /// Sent by a second copy of the app: open the settings window.
 const WM_OPEN_SETTINGS: u32 = WM_APP + 2;
+/// Sent by the update thread: a newer release is out.
+pub const WM_UPDATE_FOUND: u32 = WM_APP + 3;
+/// NIN_BALLOONUSERCLICK: the user clicked the notification.
+const NIN_BALLOONUSERCLICK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_USER + 5;
 const TRAY_ID: u32 = 1;
 const CMD_SETTINGS: usize = 100;
 const CMD_PAUSE: usize = 101;
 const CMD_QUIT: usize = 102;
+const CMD_UPDATE: usize = 103;
 
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
@@ -102,7 +107,7 @@ unsafe fn add_icon(hwnd: HWND) -> Result<()> {
         let size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) as u32;
         let icon = crate::winicon::snowflake_icon(size)?;
         nid.hIcon = icon;
-        copy_wide(&mut nid.szTip, tip());
+        copy_wide(&mut nid.szTip, &tip());
         let added = Shell_NotifyIconW(NIM_ADD, &nid).ok();
         // The shell copies the icon.
         let _ = DestroyIcon(icon);
@@ -119,19 +124,22 @@ unsafe fn remove_icon(hwnd: HWND) {
     }
 }
 
-fn tip() -> &'static str {
+fn tip() -> String {
+    let mut tip = String::from("Snowdrift");
     if crate::store::current().paused {
-        "Snowdrift (paused)"
-    } else {
-        "Snowdrift"
+        tip.push_str(" (paused)");
     }
+    if let Some(v) = crate::update::available() {
+        tip.push_str(&format!("\nVersion {v} is available"));
+    }
+    tip
 }
 
 /// Refreshes the tooltip after pausing or resuming.
 pub fn update_tip(hwnd: HWND) {
     let mut nid = icon_data(hwnd);
     nid.uFlags = NIF_TIP | NIF_SHOWTIP;
-    copy_wide(&mut nid.szTip, tip());
+    copy_wide(&mut nid.szTip, &tip());
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
@@ -155,6 +163,11 @@ unsafe fn show_menu(hwnd: HWND) {
             MF_STRING
         };
         let _ = AppendMenuW(menu, pause_flags, CMD_PAUSE, w!("Pause snow"));
+        if let Some(v) = crate::update::available() {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let label = windows::core::HSTRING::from(format!("Download Snowdrift {v}…"));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_UPDATE, &label);
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));
         let _ = SetMenuDefaultItem(menu, CMD_SETTINGS as u32, 0);
@@ -183,6 +196,7 @@ unsafe fn show_menu(hwnd: HWND) {
             CMD_QUIT => {
                 let _ = DestroyWindow(hwnd);
             }
+            CMD_UPDATE => open_releases(),
             _ => {}
         }
     }
@@ -197,6 +211,45 @@ pub fn ask_running_instance_to_open_settings() {
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
             let _ = AllowSetForegroundWindow(pid);
             let _ = PostMessageW(Some(hwnd), WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Opens the latest release's page in the browser.
+fn open_releases() {
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            w!("open"),
+            &windows::core::HSTRING::from(crate::update::RELEASES_URL),
+            None,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// A newer release is known: update the tooltip, and show a notification
+/// once per version.
+fn on_update_found(hwnd: HWND) {
+    update_tip(hwnd);
+    let Some(v) = crate::update::available() else {
+        return;
+    };
+    if !crate::update::should_notify(v) {
+        return;
+    }
+    let mut nid = icon_data(hwnd);
+    nid.uFlags = NIF_INFO;
+    copy_wide(&mut nid.szInfoTitle, &format!("Snowdrift {v} is available"));
+    copy_wide(
+        &mut nid.szInfo,
+        "Click here to open the download page, or use the tray menu later.",
+    );
+    nid.dwInfoFlags = NIIF_INFO;
+    unsafe {
+        if Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {
+            crate::update::mark_notified(v);
         }
     }
 }
@@ -217,11 +270,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     show_menu(hwnd);
                 } else if event == NIN_SELECT || event == NIN_KEYSELECT {
                     open_settings();
+                } else if event == NIN_BALLOONUSERCLICK {
+                    open_releases();
                 }
                 LRESULT(0)
             }
             WM_OPEN_SETTINGS => {
                 open_settings();
+                LRESULT(0)
+            }
+            WM_UPDATE_FOUND => {
+                on_update_found(hwnd);
                 LRESULT(0)
             }
             WM_ENDSESSION if wparam.0 != 0 => {

@@ -74,16 +74,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, GetClientRect, GetCursorPos, GetDlgCtrlID,
     GetForegroundWindow, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL, IsChild,
     IsDialogMessageW, IsWindowVisible, MSG, NONCLIENTMETRICSW, PostMessageW, RegisterClassW,
-    SM_CXICON, SM_CXSMICON, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
-    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DRAWITEM,
-    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENABLE, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY,
-    WM_NOTIFY, WM_PAINT, WM_SETFOCUS, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSKEYDOWN,
-    WM_UPDATEUISTATE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
-    WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
+    SM_CXICON, SM_CXSMICON, SPI_GETNONCLIENTMETRICS, SPI_SETNONCLIENTMETRICS, SW_HIDE, SW_SHOW,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_DRAWITEM, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENABLE, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN,
+    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOVE,
+    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETFOCUS, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE,
+    WM_SYSKEYDOWN, WM_UPDATEUISTATE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_CONTROLPARENT, WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    WS_VSCROLL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -104,6 +105,8 @@ use crate::store;
 use crate::ui_draw::{Canvas, Palette, Rgb, set_dark_title_bar, start_gdiplus};
 
 static HWND_OPEN: AtomicIsize = AtomicIsize::new(0);
+/// The layout DPI of the build in progress (WM_MEASUREITEM comes before State).
+static LAYOUT_DPI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(96);
 
 /// Client area width, 96-DPI px.
 const WIDTH: i32 = 640;
@@ -169,6 +172,7 @@ const ID_CRUMBLE: i32 = 205;
 const ID_SANTA: i32 = 206;
 const ID_ANIMATIONS: i32 = 208;
 const ID_STATS: i32 = 209;
+const ID_UPDATES: i32 = 210;
 // Drop-down lists.
 const ID_RATE: i32 = 300;
 const ID_PLACEMENT: i32 = 302;
@@ -625,6 +629,7 @@ const APPLICATION_ROWS: &[Row] = &[
     ),
     Row::Toggle(ID_AUTOSTART, "Start with Windows"),
     Row::Combo(ID_THEME, "Settings theme"),
+    Row::Toggle(ID_UPDATES, "Check GitHub for a new version once a day"),
     Row::Toggle(ID_STATS, "Log frame statistics every 10 seconds"),
     Row::Note("To %LOCALAPPDATA%\\Snowdrift\\snowdrift.log, for troubleshooting."),
 ];
@@ -685,6 +690,7 @@ static TABS: [Tab; 7] = [
             s.pause_without_animations = d.pause_without_animations;
             s.ui_theme = d.ui_theme;
             s.debug_stats = d.debug_stats;
+            s.check_updates = d.check_updates;
         },
     },
 ];
@@ -711,6 +717,7 @@ fn toggle_get(id: i32, s: &Settings) -> bool {
         ID_SANTA => s.santa.enabled,
         ID_ANIMATIONS => s.pause_without_animations,
         ID_STATS => s.debug_stats,
+        ID_UPDATES => s.check_updates,
         _ => false,
     }
 }
@@ -729,6 +736,7 @@ fn toggle_set(id: i32, on: bool) {
         ID_SANTA => s.santa.enabled = on,
         ID_ANIMATIONS => s.pause_without_animations = on,
         ID_STATS => s.debug_stats = on,
+        ID_UPDATES => s.check_updates = on,
         _ => {}
     });
 }
@@ -963,7 +971,10 @@ impl AccNames {
 }
 
 struct State {
+    /// Layout DPI: the window's DPI times the Windows text size (see build).
     dpi: u32,
+    /// The window's own DPI.
+    window_dpi: u32,
     palette: Palette,
     font: HFONT,
     tab_font: HFONT,
@@ -1235,6 +1246,14 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             dpi,
         )?;
         let body = metrics.lfMessageFont;
+        // Settings > Accessibility > Text size grows the system fonts but not
+        // the DPI: lay everything out as if at a DPI that much higher, so the
+        // larger text fits (the message font is 12 px at 96 DPI and 100 %).
+        let window_dpi = dpi;
+        let text_scale =
+            (body.lfHeight.unsigned_abs() as f32 / (12.0 * dpi as f32 / 96.0)).clamp(1.0, 2.25);
+        let dpi = (dpi as f32 * text_scale).round() as u32;
+        LAYOUT_DPI.store(dpi, Ordering::Relaxed);
         let font = CreateFontIndirectW(&body);
         let mut lf = body;
         // The message font is 9 pt (12 px at 96 DPI); tabs 15 px, headings 14 px semibold.
@@ -1252,8 +1271,8 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
         let glyph_font = CreateFontIndirectW(&glyph);
 
         let icons = [
-            crate::winicon::snowflake_icon(GetSystemMetricsForDpi(SM_CXSMICON, dpi) as u32)?,
-            crate::winicon::snowflake_icon(GetSystemMetricsForDpi(SM_CXICON, dpi) as u32)?,
+            crate::winicon::snowflake_icon(GetSystemMetricsForDpi(SM_CXSMICON, window_dpi) as u32)?,
+            crate::winicon::snowflake_icon(GetSystemMetricsForDpi(SM_CXICON, window_dpi) as u32)?,
         ];
         SendMessageW(
             hwnd,
@@ -1368,7 +1387,13 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
         bottom = bottom.max(app_end + 28);
         b.child(
             w!("STATIC"),
-            &format!("Snowdrift {}", env!("CARGO_PKG_VERSION")),
+            &match crate::update::available() {
+                Some(v) => format!(
+                    "Snowdrift {}. Version {v} is available from the tray menu.",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                None => format!("Snowdrift {}", env!("CARGO_PKG_VERSION")),
+            },
             SS_NOPREFIX | SS_RIGHT,
             ID_VERSION,
             (MARGIN, bottom - 20, WIDTH - 2 * MARGIN, 20),
@@ -1387,6 +1412,7 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
         STATE.with(|st| {
             *st.borrow_mut() = Some(State {
                 dpi,
+                window_dpi,
                 palette,
                 font,
                 tab_font,
@@ -1413,7 +1439,13 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             right: scale(WIDTH, dpi),
             bottom: scale(height, dpi),
         };
-        AdjustWindowRectExForDpi(&mut rect, window_style(), false, WS_EX_CONTROLPARENT, dpi)?;
+        AdjustWindowRectExForDpi(
+            &mut rect,
+            window_style(),
+            false,
+            WS_EX_CONTROLPARENT,
+            window_dpi,
+        )?;
         SetWindowPos(
             hwnd,
             None,
@@ -3270,9 +3302,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_MEASUREITEM => {
                 let m = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
                 if m.CtlType == ODT_LISTBOX {
-                    m.itemHeight = scale(PRESET_ROW_H, GetDpiForWindow(hwnd)) as u32;
+                    m.itemHeight = scale(PRESET_ROW_H, LAYOUT_DPI.load(Ordering::Relaxed)) as u32;
                 } else if m.CtlType == ODT_COMBOBOX {
-                    let dpi = GetDpiForWindow(hwnd);
+                    let dpi = LAYOUT_DPI.load(Ordering::Relaxed);
                     let h = if m.itemID == u32::MAX {
                         COMBO_FIELD_H
                     } else {
@@ -3332,6 +3364,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let _ = PostMessageW(Some(hwnd), WM_REBUILD, WPARAM(0), LPARAM(0));
                     }
                 }
+                // The system fonts changed (Accessibility > Text size).
+                if wparam.0 == SPI_SETNONCLIENTMETRICS.0 as usize {
+                    let _ = PostMessageW(Some(hwnd), WM_REBUILD, WPARAM(0), LPARAM(0));
+                }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             // The accent colour, or the monitors (Snow on, frame rates) changed.
@@ -3351,7 +3387,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     r.bottom - r.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
-                if with_state(|s| s.dpi) != Some(dpi) {
+                if with_state(|s| s.window_dpi) != Some(dpi) {
                     let _ = build(hwnd, dpi);
                 }
                 LRESULT(0)

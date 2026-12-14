@@ -58,6 +58,10 @@ pub static DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
 
 const STATS_PERIOD: Duration = Duration::from_secs(10);
 const PAUSE_CHECK_PERIOD: Duration = Duration::from_millis(500);
+/// How often a pile layer outside the desktop tries to get back in.
+const DESKTOP_RETRY_PERIOD: Duration = Duration::from_secs(3);
+/// About two minutes of tries.
+const DESKTOP_RETRIES: u32 = 40;
 /// Settings are saved this long after the last change, so dragging a slider
 /// writes the file once.
 const SAVE_DELAY: Duration = Duration::from_millis(800);
@@ -257,6 +261,11 @@ pub struct App {
     start: Instant,
     field_time: f64,
     last_pause_check: Instant,
+    /// Last try to move pile layers that fell back to ordinary windows into
+    /// the desktop (Explorer was not ready yet, e.g. just after a restart).
+    last_desktop_retry: Instant,
+    /// Tries left before giving up (a desktop that is not Explorer's).
+    desktop_retries: u32,
     last_stats: Instant,
     cpu_at_last_stats: u64,
     seed: u32,
@@ -354,6 +363,8 @@ impl App {
             start: now,
             field_time: 0.0,
             last_pause_check: now,
+            last_desktop_retry: now,
+            desktop_retries: DESKTOP_RETRIES,
             last_stats: now,
             cpu_at_last_stats: process_cpu_100ns(),
             seed,
@@ -422,9 +433,13 @@ impl App {
     }
 
     fn build_overlays(&mut self) -> Result<()> {
+        // Piles carry over to the same display (else the same place in the
+        // list): a monitor change elsewhere, a GPU reset, or a new scale,
+        // resolution or orientation of that display, where the heights are
+        // stretched to its new width (the pile has the same number of
+        // samples at any width).
+        let old_numbers: Vec<u32> = self.overlays.iter().map(|o| o.monitor.number).collect();
         self.overlays.clear();
-        // Piles carry over to a monitor of the same width at the same place
-        // in the list (a monitor change elsewhere, a GPU reset).
         let mut old_piles = std::mem::take(&mut self.piles);
         let all = monitors();
         let chosen = self.settings.monitors;
@@ -470,12 +485,17 @@ impl App {
             ));
             let i = self.overlays.len();
             let width = f64::from(m.logical_size().0);
-            let pile = match old_piles.get_mut(i).and_then(Option::take) {
+            let old = old_numbers.iter().position(|&n| n == m.number).unwrap_or(i);
+            let pile = match old_piles.get_mut(old).and_then(Option::take) {
                 Some(mut p) if (p.width() - width).abs() < 0.5 => {
                     p.mark_dirty();
                     Some(p)
                 }
-                _ => self.new_pile(i, width).map(|mut p| {
+                Some(p) => self.new_pile(i, width).map(|mut new| {
+                    new.load(p.heights());
+                    new
+                }),
+                None => self.new_pile(i, width).map(|mut p| {
                     // Saved by the last run on this display at this width.
                     if let Some(h) = self
                         .restore
@@ -1273,7 +1293,30 @@ impl App {
                 .any(|o| o.pile_layer.as_ref().is_some_and(|l| !l.alive()))
             {
                 crate::log("pile windows gone (Explorer restarted?), rebuilding them");
+                self.desktop_retries = DESKTOP_RETRIES;
                 self.update_pile_layers()?;
+            }
+            // A layer that had to fall back to a window above the desktop
+            // (Explorer still starting up after a restart) would stay in
+            // front of the icons: move it into the desktop once it is ready.
+            if self.desktop_retries > 0
+                && now.duration_since(self.last_desktop_retry) >= DESKTOP_RETRY_PERIOD
+                && self
+                    .overlays
+                    .iter()
+                    .any(|o| o.pile_layer.as_ref().is_some_and(|l| !l.in_desktop))
+            {
+                self.last_desktop_retry = now;
+                self.desktop_retries -= 1;
+                if crate::desktop::wallpaper_host().is_some() {
+                    crate::log("wallpaper window found, moving the pile windows into it");
+                    for o in &mut self.overlays {
+                        if o.pile_layer.as_ref().is_some_and(|l| !l.in_desktop) {
+                            o.pile_layer = None;
+                        }
+                    }
+                    self.update_pile_layers()?;
+                }
             }
             crate::stacking::keep_above_desktop(
                 self.overlays
