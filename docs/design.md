@@ -306,6 +306,11 @@ anything changed. Heights in 0.1 px steps, empty piles left out; a few KB.
 - **Bottom piles** come back on the same `\\.\DISPLAYn` at the same width
   in logical px; otherwise that monitor starts bare. Piles of displays not
   connected now stay in the file for when they are.
+- **Clear snow piles** (Snow piles tab button, tray menu item, both only
+  while bottom piles are on) sets `piles_file::CLEAR_NOW`; the snow thread
+  empties every bottom pile with `BottomPile::melt_away` (one 2 s blend down
+  to the "Shallowest snow" floor), forgets the piles of displays not
+  connected now, and writes the file at once. Window snow is left alone.
 - **Window snow** comes back only on a window that is still open, in the
   same Windows session (boot time from the clock and `GetTickCount64`), with
   the same handle, process id and frame. A window that moved or resized
@@ -398,7 +403,7 @@ off within 3 s.
 
 `settings_window.rs`. Seven tabs: Presets, Snow, Wind, Spindrift, Snow piles,
 Santa, Application. Each tab is a list of `Row`s (toggle, slider with number
-box, combo, heading, note) with `get`/`set` closures over `Settings`, so a
+box, combo, heading, note, push button) with `get`/`set` closures over `Settings`, so a
 new setting is usually one row plus the model. "Reset to defaults" resets the
 tab shown. Layout is in 96-DPI units, rebuilt when the window changes monitor
 scale or the theme, accent, monitors or system fonts change. Windows' text
@@ -451,7 +456,8 @@ layout uses the window's DPI times the message font's growth over 12 px.
 
 - **Tray** (`tray.rs`): a hidden top-level window (not message-only, so it
   gets `TaskbarCreated` and re-adds the icon after Explorer restarts). Click:
-  settings; right-click: Settings, Pause snow, Quit (and "Download Snowdrift
+  settings; right-click: Settings, Pause snow, Clear snow piles (while bottom
+  piles are on), Quit (and "Download Snowdrift
   x.y.z…" once a newer release is known). It also relays `WM_DISPLAYCHANGE`
   to the snow thread.
 - **Single instance**: a named mutex; a second start asks the running one to

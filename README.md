@@ -36,7 +36,8 @@ kept well under control.
 - **Snow piles** along the bottom of every monitor, between the wallpaper and
   the desktop icons. They grow with the snowfall, melt, and are reshaped by the
   wind into drifts against the screen edges; piles on side-by-side monitors
-  join up. They are still there the next time Snowdrift starts.
+  join up. They are still there the next time Snowdrift starts. "Clear snow
+  piles" (Snow piles tab, or the tray menu) melts them away on every monitor.
 - **Spindrift**: in strong wind, bright streams and a haze of snow blow off the
   pile's crests.
 - **Snow on windows.** Snow settles on the top edge of windows where nothing

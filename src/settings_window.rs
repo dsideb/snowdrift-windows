@@ -152,6 +152,8 @@ const PRESET_LIST_H: i32 = 7 * PRESET_ROW_H;
 const PRESET_BUTTON_W: i32 = 130;
 const ID_RESET: i32 = 400;
 const ID_CLOSE: i32 = 401;
+/// "Clear snow piles" on the Snow piles tab.
+const ID_CLEAR_PILES: i32 = 402;
 /// Posted to rebuild the window after the current message (theme change).
 const WM_REBUILD: u32 = WM_APP + 1;
 /// SS_RIGHT: right-aligned static text; SS_LEFT is 0.
@@ -242,6 +244,8 @@ enum Row {
     Combo(i32, &'static str),
     Heading(&'static str),
     Note(&'static str),
+    /// A push button (id, text) that does something at once.
+    Button(i32, &'static str),
     /// The whole Presets tab (built by build_presets).
     Presets,
 }
@@ -523,6 +527,7 @@ const PILE_ROWS: &[Row] = &[
         get: |s| s.pile.params.erosion.round() as i32,
         set: |s, v| s.pile.params.erosion = f64::from(v),
     }),
+    Row::Button(ID_CLEAR_PILES, "Clear snow piles"),
     Row::Toggle(ID_WINDOW_PILE, "Snow piles up on top of windows"),
     Row::Slider(Slider {
         id: 130,
@@ -915,7 +920,7 @@ fn enabled(id: i32, s: &Settings) -> bool {
         110..=113 => wind,
         125 => wind && bottom,
         150..=157 => wind && bottom && s.pile.spindrift > 0.0,
-        120..=122 | 124 => bottom,
+        120..=122 | 124 | ID_CLEAR_PILES => bottom,
         123 => bottom && wind,
         130 | ID_CRUMBLE => s.pile.windows,
         131 => s.pile.windows && wind,
@@ -1375,6 +1380,10 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
                         );
                         notes += 1;
                         b.y += NOTE_H;
+                    }
+                    Row::Button(id, text) => {
+                        b.button(*id, text, MARGIN, b.y + 4, 150);
+                        b.y += BUTTON_H + 12;
                     }
                 }
             }
@@ -2764,7 +2773,7 @@ fn sync_enabled(hwnd: HWND, s: &Settings) {
     for row in TABS.iter().flat_map(|t| t.rows) {
         let id = match row {
             Row::Slider(sl) => sl.id,
-            Row::Toggle(id, _) | Row::Combo(id, _) => *id,
+            Row::Toggle(id, _) | Row::Combo(id, _) | Row::Button(id, _) => *id,
             _ => continue,
         };
         let on = enabled(id, s);
@@ -3000,7 +3009,11 @@ unsafe fn custom_draw(cd: &NMCUSTOMDRAW) -> LRESULT {
             };
             draw_text(hdc, &text, &tr, p.text, true);
             SelectObject(hdc, old);
-        } else if id == ID_RESET || id == ID_CLOSE || (ID_LOAD..=ID_DELETE).contains(&id) {
+        } else if id == ID_RESET
+            || id == ID_CLOSE
+            || id == ID_CLEAR_PILES
+            || (ID_LOAD..=ID_DELETE).contains(&id)
+        {
             let face = if pressed { p.button_pressed } else { p.button };
             fill(hdc, &rc, face);
             let edge = if focus {
@@ -3275,6 +3288,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             SendMessageW(item(hwnd, f), 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1)));
                         }
                     }
+                    (ID_CLEAR_PILES, BN_CLICKED) => crate::piles_file::clear_bottom_piles(),
                     (ID_RESET, BN_CLICKED) => {
                         let theme = store::current().ui_theme;
                         let tab = &TABS[TAB.get()];

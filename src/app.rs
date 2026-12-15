@@ -1327,6 +1327,9 @@ impl App {
                     .map(|l| l.hwnd()),
             );
         }
+        if crate::piles_file::CLEAR_NOW.swap(false, Ordering::Relaxed) {
+            self.clear_bottom_piles();
+        }
         if crate::piles_file::SAVE_NOW.load(Ordering::Relaxed) {
             self.save_piles();
             crate::piles_file::SAVE_NOW.store(false, Ordering::Relaxed);
@@ -1416,6 +1419,19 @@ impl App {
         if self.unsaved_since.take().is_some() {
             crate::store::save(&self.settings);
         }
+        self.save_piles();
+    }
+
+    /// "Clear snow piles": every monitor's bottom pile melts away (window
+    /// snow stays), the saved piles of displays not connected now go too,
+    /// and the file is written at once so a restart cannot bring them back.
+    fn clear_bottom_piles(&mut self) {
+        let time = self.field.uniforms().time;
+        for pile in self.piles.iter_mut().flatten() {
+            pile.melt_away(time);
+        }
+        self.other_monitors.clear();
+        crate::log("bottom piles cleared");
         self.save_piles();
     }
 

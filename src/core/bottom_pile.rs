@@ -119,6 +119,13 @@ impl BottomPile {
         self.show_now();
     }
 
+    /// Empties the heightmap and lets what is on screen melt down to the
+    /// floor over one blend (PILE_STEP_SECONDS) from shader time `time`.
+    pub fn melt_away(&mut self, time: f32) {
+        self.map.clear();
+        self.show_blended(time);
+    }
+
     /// Takes over another pile's snow (same sample count), e.g. after the
     /// monitors were re-read.
     pub fn load(&mut self, heights: &[f32]) -> bool {
@@ -308,6 +315,36 @@ mod tests {
         assert!(p.target().iter().all(|&h| h <= 4.0));
         assert_eq!(p.target(), p.prev());
         assert!(p.top() <= 5.0);
+    }
+
+    #[test]
+    fn melt_away_eases_down_to_the_floor() {
+        let params = PileParams {
+            max_depth: 60.0,
+            melt_rate: 0.0,
+            growth: 1.0,
+            erosion: 0.0,
+        };
+        let mut p = BottomPile::new(1920.0, params, 10.0, Rng::new(5));
+        for i in 0..20 {
+            p.step(2.0, 2.0, 0.0, i as f32);
+        }
+        let shown_before = p.target().to_vec();
+        assert!(shown_before.iter().any(|&h| h > 20.0));
+        p.take_dirty();
+        // Long after the last blend ended: it starts from the full pile.
+        p.melt_away(50.0);
+        assert!(p.take_dirty());
+        assert_eq!(p.blend_start(), 50.0);
+        assert_eq!(p.prev(), &shown_before[..]);
+        assert!(p.target().iter().all(|&h| h == 10.0));
+        assert!(p.heights().iter().all(|&h| h == 0.0));
+        // Still tall enough to draw the old pile while it melts.
+        assert!(p.top() > 20.0);
+        assert_eq!(p.blend_progress(52.0), 1.0);
+        // Snow lands on the cleared pile as usual.
+        p.step(2.0, 2.0, 0.0, 53.0);
+        assert!(p.heights().iter().any(|&h| h > 0.0));
     }
 
     #[test]

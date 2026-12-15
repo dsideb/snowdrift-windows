@@ -40,6 +40,7 @@ const CMD_SETTINGS: usize = 100;
 const CMD_PAUSE: usize = 101;
 const CMD_QUIT: usize = 102;
 const CMD_UPDATE: usize = 103;
+const CMD_CLEAR_PILES: usize = 104;
 
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
@@ -163,6 +164,9 @@ unsafe fn show_menu(hwnd: HWND) {
             MF_STRING
         };
         let _ = AppendMenuW(menu, pause_flags, CMD_PAUSE, w!("Pause snow"));
+        if crate::store::current().pile.bottom {
+            let _ = AppendMenuW(menu, MF_STRING, CMD_CLEAR_PILES, w!("Clear snow piles"));
+        }
         if let Some(v) = crate::update::available() {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let label = windows::core::HSTRING::from(format!("Download Snowdrift {v}…"));
@@ -197,6 +201,7 @@ unsafe fn show_menu(hwnd: HWND) {
                 let _ = DestroyWindow(hwnd);
             }
             CMD_UPDATE => open_releases(),
+            CMD_CLEAR_PILES => crate::piles_file::clear_bottom_piles(),
             _ => {}
         }
     }
