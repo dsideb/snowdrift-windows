@@ -15,6 +15,14 @@ use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow
 /// Set by the UI thread as Windows signs out or shuts down; the snow thread
 /// saves the piles and clears it.
 pub static SAVE_NOW: AtomicBool = AtomicBool::new(false);
+/// Set by the UI thread ("Clear snow piles" in the settings or the tray);
+/// the snow thread melts the bottom piles away and clears it.
+pub static CLEAR_NOW: AtomicBool = AtomicBool::new(false);
+
+/// Asks the snow thread to clear the bottom piles of every monitor.
+pub fn clear_bottom_piles() {
+    CLEAR_NOW.store(true, Ordering::Relaxed);
+}
 
 fn path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Snowdrift").join("piles.txt"))
