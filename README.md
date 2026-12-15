@@ -1,7 +1,9 @@
 # Snowdrift for Windows
 
 Falling snow over the Windows 10 and 11 desktop, a modern successor to the
-classic xsnow. Snow drifts in a gusty wind, piles up along the bottom of the
+classic xsnow. 
+
+Snow drifts in a gusty wind, piles up along the bottom of the
 screens and on top of windows, crumbles off them when they move, and Santa's
 sleigh crosses the screens every few minutes.
 
@@ -12,13 +14,20 @@ It is the Windows sibling of
 [snowdrift-gnome](https://github.com/dsideb/snowdrift-gnome), and shares its
 behaviour and settings names.
 
+A particular care has been given to optimisation of the CPU and GPU load.
+In 'classic' snow style mode, CPU usage should be within noise and GPU usage
+kept well under control.                                                                
+
 ## Features
 
-- **Two snow styles.** *Classic*: solid round flakes that get smaller,
-  fainter and slower with depth, each swaying at its own pace. *Realistic*:
-  snow seen through a camera, with flakes from measured snowflake sizes and
-  fall speeds, out-of-focus blur near and far, and motion streaks. Each style
-  keeps its own amount, size, opacity, fall speed, sway and placement.
+- **Two snow styles.** 
+  *Classic*:
+    Solid round flakes that get smaller,
+    fainter and slower with depth, each swaying at its own pace.
+  *Realistic*:
+    Snow seen through a camera, with flakes from measured snowflake sizes and
+    fall speeds, out-of-focus blur near and far, and motion streaks. Each style
+    keeps its own amount, size, opacity, fall speed, sway and placement.
 - **Wind** that wanders around a prevailing direction, with random gusts.
   Strength, gusts per minute, gust length and randomness can be set.
 - **Snow behind or in front of windows.** By default all of it falls behind
