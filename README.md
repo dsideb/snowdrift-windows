@@ -10,9 +10,11 @@ sleigh crosses the screens every few minutes.
 Snowdrift is a native Windows app written in Rust on Win32, Direct3D 11 and
 DirectComposition. It sits in the notification area, draws everything on the
 GPU in click-through windows, and keeps the desktop fully usable underneath.
-It is the Windows sibling of
-[snowdrift-gnome](https://github.com/dsideb/snowdrift-gnome), and shares its
-behaviour and settings names.
+It started as a port of
+[snowdrift-gnome](https://github.com/dsideb/snowdrift-gnome) and is now the
+leading version of Snowdrift. The GNOME extension is a backport with its own
+limitations (it draws inside GNOME Shell's compositor), so the two are
+different products: features, settings and defaults are not kept in sync.
 
 A particular care has been given to optimisation of the CPU and GPU load.
 In 'classic' snow style mode, CPU usage should be within noise and GPU usage

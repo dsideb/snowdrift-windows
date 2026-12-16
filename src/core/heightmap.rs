@@ -1,6 +1,6 @@
 //! A 1D snow heightmap: the pile at the bottom of each monitor (later also the
-//! snow on window tops). Port of snowdrift-gnome's `src/core/heightmap.ts`;
-//! keep the two in step.
+//! snow on window tops). Started as a port of snowdrift-gnome's
+//! `src/core/heightmap.ts`; this version leads, the two are not kept in step.
 //!
 //! `samples` heights spread evenly over the width. Each step:
 //!   1. deposit: snowfall rate × a fixed, smooth dune pattern × a little

@@ -1,7 +1,7 @@
 //! The per-frame state behind the spindrift drawn by the snow shader: thin
 //! streams of snow the wind blows off the bottom pile's crests while it blows
-//! harder than EROSION_THRESHOLD. Port of snowdrift-gnome's
-//! src/core/spindrift.ts; keep the two in step.
+//! harder than EROSION_THRESHOLD. Started as a port of
+//! snowdrift-gnome's src/core/spindrift.ts; the two are not kept in step.
 //!
 //! The look is all GPU: this only turns the wind into four floats per frame.
 //!   x: signed strength, -1..1 (sign = direction), from the speed of the

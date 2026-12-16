@@ -4,12 +4,14 @@ A tour of how Snowdrift works, why it is built this way, and where each part
 lives, for whoever extends it next. The last sections list what was tried and
 dropped, so the same ground is not covered twice.
 
-Snowdrift is a Windows port of
+Snowdrift started as a Windows port of
 [snowdrift-gnome](https://github.com/dsideb/snowdrift-gnome), a GNOME Shell
-extension. It is a rewrite, not shared code: the logic in `src/core` follows
-the GNOME code file by file where the two do the same thing, and many
-settings keep GNOME's key names and defaults. Where a module says "keep the
-two in step", a change on one side should be mirrored on the other.
+extension, and is now the leading version. It is a rewrite, not shared code:
+much of `src/core` began as a file-by-file port of the GNOME code, and many
+settings kept GNOME's key names and defaults. The two are no longer kept in
+step. The GNOME extension is a backport that takes what GNOME Shell and
+mutter allow, so a change here need not be mirrored there, and a module that
+says "port of snowdrift-gnome's ..." only records where it came from.
 
 ## Principles
 
