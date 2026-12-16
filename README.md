@@ -23,10 +23,10 @@ kept well under control.
 ## Features
 
 - **Two snow styles.** 
-  *Classic*:
+  - *Classic*:
     Solid round flakes that get smaller,
     fainter and slower with depth, each swaying at its own pace.
-  *Realistic*:
+  - *Realistic*:
     Snow seen through a camera, with flakes from measured snowflake sizes and
     fall speeds, out-of-focus blur near and far, and motion streaks. Each style
     keeps its own amount, size, opacity, fall speed, sway and placement.
