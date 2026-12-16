@@ -1,6 +1,6 @@
 //! Santa's sleigh: his sprite sheet, his flights and where he is at a given
-//! moment of one. Port of snowdrift-gnome's `src/core/santa.ts`; keep the two
-//! in step.
+//! moment of one. Started as a port of snowdrift-gnome's `src/core/santa.ts`;
+//! the two are not kept in step.
 //!
 //! A flight is a straight line across a row of monitors at a random height in
 //! the upper part of the sky, with a gentle sine bob, left to right or right

@@ -1,5 +1,6 @@
 //! The wind: a smoothed random process plus occasional gusts.
-//! Port of snowdrift-gnome's `src/core/wind.ts`; keep the two in step.
+//! Started as a port of snowdrift-gnome's `src/core/wind.ts`; the two are not
+//! kept in step.
 //!
 //! Base wind: an Ornstein-Uhlenbeck process (mean-reverting random walk), so it
 //! wanders smoothly around a slowly drifting prevailing direction instead of
