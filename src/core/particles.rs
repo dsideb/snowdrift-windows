@@ -27,8 +27,14 @@
 /// Camera: the viewer sits 65 cm from a 96 dpi screen, so the focal length
 /// in logical px is 0.65 m / (25.4 mm / 96).
 pub const FOCAL: f64 = 0.65 / (0.0254 / 96.0);
-/// Nearest flake, m from the eye.
+/// Nearest flake, m from the eye, at Near distance 100 %.
 pub const Z_NEAR: f64 = 1.05;
+/// Near distance setting's range (× Z_NEAR).
+pub const NEAR_RANGE: (f64, f64) = (0.5, 2.0);
+/// The flakes and depth bins reach this near (m), the nearest Near distance;
+/// the setting skips the flakes nearer than it, so changing it never moves
+/// the flakes at other depths.
+pub const Z_MIN: f64 = Z_NEAR * NEAR_RANGE.0;
 /// No flake farther than this, m.
 pub const Z_CAP: f64 = 70.0;
 /// Lens: distance in focus (m) and aperture (m). Nearer and farther flakes
@@ -79,12 +85,13 @@ pub const WANDER_PX: f64 = 72.0;
 /// depth. 3 is uniform in volume, as real snow is. 2.5 (more flakes in the
 /// middle distance) was tried and looked less natural.
 pub const DEPTH_POWER: f64 = 3.0;
-/// Near flakes are rarer: only NEAR_KEEP of them at Z_NEAR, all of them from
-/// NEAR_FULL m. With all of them, too many big flakes crossed the front.
+/// Near flakes are rarer: only NEAR_KEEP of them at the near distance (Z_NEAR
+/// at 100 %), all of them from NEAR_FULL m (scaled with the near distance).
+/// With all of them, too many big flakes crossed the front.
 pub const NEAR_KEEP: f64 = 0.3;
 pub const NEAR_FULL: f64 = 2.5;
 /// Depth bins: flakes are spread over this many depths (even in 1/depth).
-pub const BINS: usize = 64;
+pub const BINS: usize = 96;
 use super::snowfield::{SnowParams, Style, classic, sanitize};
 
 /// Size quantiles the shader picks a flake's diameter from.
@@ -342,7 +349,7 @@ fn flakes_per_m3(rate: f64) -> f64 {
 }
 
 /// The camera's population: the smallest flake drawn (px), the farthest
-/// depth (m), the size quantiles (m) and the mean of z_max³ − Z_NEAR³.
+/// depth (m), the size quantiles (m) and the mean of z_max³ − Z_MIN³.
 struct Population {
     s_min: f64,
     z_far: f64,
@@ -355,9 +362,10 @@ fn z_max(d_mm: f64, s_min: f64) -> f64 {
     (d_mm * 1.0e-3 * FOCAL / s_min).min(Z_CAP)
 }
 
-fn mean_volume(s_min: f64) -> f64 {
+/// Mean of z_max³ − near³ over the spectrum.
+fn mean_volume(s_min: f64, near: f64) -> f64 {
     let mut v = 0.0;
-    spectrum(|_, d, w| v += w * (z_max(d, s_min).max(Z_NEAR).powi(3) - Z_NEAR.powi(3)));
+    spectrum(|_, d, w| v += w * (z_max(d, s_min).max(near).powi(3) - near.powi(3)));
     v
 }
 
@@ -374,7 +382,8 @@ impl Population {
         let budget = budget_per_mpx(REFERENCE_DENSITY);
         let mut s_min = 0.55;
         for _ in 0..40 {
-            if per_mpx(n, mean_volume(s_min)) * SPAWN_MARGIN <= budget {
+            // Tuned with flakes from Z_NEAR; the few nearer ones are extra.
+            if per_mpx(n, mean_volume(s_min, Z_NEAR)) * SPAWN_MARGIN <= budget {
                 break;
             }
             s_min *= 1.12;
@@ -384,7 +393,7 @@ impl Population {
         spectrum(|_, d, share| {
             w.push((
                 d,
-                share * (z_max(d, s_min).max(Z_NEAR).powi(3) - Z_NEAR.powi(3)),
+                share * (z_max(d, s_min).max(Z_MIN).powi(3) - Z_MIN.powi(3)),
             ))
         });
         w.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -406,7 +415,7 @@ impl Population {
             s_min,
             z_far: z_max(d_max, s_min),
             table: table.map(|d| d * 1.0e-3),
-            mean_volume: mean_volume(s_min),
+            mean_volume: mean_volume(s_min, Z_MIN),
         }
     }
 }
@@ -497,8 +506,9 @@ pub struct ParticleUniforms {
     /// flakes drawn (set by the GPU upload), Realistic's faint-flake cut
     /// (far_limits).
     pub motion: [f32; 4],
-    /// Realistic's farthest depth (m, 0 = none; far_limits), and the share
-    /// of it over which flakes fade out, unused x2.
+    /// Realistic's farthest depth (m, 0 = none; far_limits), the share of it
+    /// over which flakes fade out, the nearest depth (m; Near distance) and
+    /// the depth from which no near flake is thinned out (NEAR_FULL scaled).
     pub range: [f32; 4],
 }
 
@@ -524,7 +534,7 @@ const _: () = assert!(size_of::<ParticleUniforms>() <= 65536);
 /// Depth (m) of bin `b`: bins are even in 1/depth, nearest last.
 pub fn bin_depth(b: usize) -> f64 {
     let t = (b as f64 + 0.5) / BINS as f64;
-    1.0 / lerp(1.0 / population().z_far, 1.0 / Z_NEAR, t)
+    1.0 / lerp(1.0 / population().z_far, 1.0 / Z_MIN, t)
 }
 
 /// Small per-bin variety (0..1), so neighbouring depths do not fall in step.
@@ -564,6 +574,8 @@ pub struct Particles {
     opacity: f64,
     /// Far distance setting (FAR_RANGE).
     far: f64,
+    /// Near distance setting (NEAR_RANGE).
+    near: f64,
     off_x: [f64; BINS],
     off_y: [f64; BINS],
     /// Sideways speed per bin (px/s): Classic's lags the wind.
@@ -600,6 +612,7 @@ impl Particles {
             sway: 0.0,
             opacity: 1.0,
             far: 1.0,
+            near: 1.0,
             off_x: [0.0; BINS],
             off_y: [0.0; BINS],
             drift: [0.0; BINS],
@@ -647,6 +660,7 @@ impl Particles {
         self.sway = p.sway;
         self.opacity = p.opacity;
         self.far = p.far;
+        self.near = p.near;
         self.fill();
     }
 
@@ -808,7 +822,13 @@ impl Particles {
         u.area = self.area.map(|v| v as f32);
         let (cut, cap) = far_limits(self.far);
         u.motion = [self.sway_time as f32, self.opacity as f32, 0.0, cut];
-        u.range = [cap, FAR_FADE as f32, 0.0, 0.0];
+        let near = Z_NEAR * self.near.clamp(NEAR_RANGE.0, NEAR_RANGE.1);
+        u.range = [
+            cap,
+            FAR_FADE as f32,
+            near as f32,
+            (NEAR_FULL / Z_NEAR * near) as f32,
+        ];
         u.count = [
             self.head as f32,
             self.slot_age as f32,
@@ -830,7 +850,7 @@ impl Particles {
 /// The bin nearest the focus distance.
 fn focus_bin() -> usize {
     let z_far = population().z_far;
-    let t = (1.0 / FOCUS - 1.0 / z_far) / (1.0 / Z_NEAR - 1.0 / z_far);
+    let t = (1.0 / FOCUS - 1.0 / z_far) / (1.0 / Z_MIN - 1.0 / z_far);
     ((t * BINS as f64) as usize).min(BINS - 1)
 }
 
@@ -880,7 +900,7 @@ mod tests {
     #[test]
     fn bins_go_from_far_to_near() {
         assert!(bin_depth(0) < population().z_far && bin_depth(0) > bin_depth(1));
-        assert!(bin_depth(BINS - 1) > Z_NEAR);
+        assert!(bin_depth(BINS - 1) > Z_MIN && bin_depth(BINS - 1) < Z_MIN * 1.05);
         let f = bin_depth(focus_bin());
         assert!((f - FOCUS).abs() < 0.3, "{f}");
     }
@@ -1098,5 +1118,29 @@ mod tests {
             p.step(0.1, 0.0);
         }
         assert!(p.snow_reached(f64::MAX));
+    }
+
+    #[test]
+    fn near_distance_sets_the_nearest_flakes() {
+        let mut p = on(0.5);
+        let r = p.uniforms().range;
+        assert!((r[2] as f64 - Z_NEAR).abs() < 1e-6 && (r[3] as f64 - NEAR_FULL).abs() < 1e-6);
+        let before = p.instances();
+        p.set_params(SnowParams {
+            near: 2.0,
+            ..realistic(0.5)
+        });
+        let r = p.uniforms().range;
+        assert!((r[2] as f64 - 2.0 * Z_NEAR).abs() < 1e-6);
+        assert!((r[3] as f64 - 2.0 * NEAR_FULL).abs() < 1e-5);
+        // The flakes at other depths stay: same instances, same bins.
+        assert_eq!(p.instances(), before);
+        p.set_params(SnowParams {
+            near: 0.1,
+            ..realistic(0.5)
+        });
+        assert!((p.uniforms().range[2] as f64 - Z_MIN).abs() < 1e-6);
+        // Bins reach the nearest setting.
+        assert!(bin_depth(BINS - 1) < Z_NEAR * NEAR_RANGE.0 * 1.05);
     }
 }

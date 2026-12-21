@@ -482,7 +482,8 @@ cbuffer Particles : register(b4) {
   float4 u_pt_motion;        // Classic sway clock (s, wrapped at XS_SWAY_PERIOD), Snow opacity (0..1),
                              // flakes drawn (instances, set by gpu.rs), Realistic's
                              // faint-flake cut (peak opacity; core::particles::far_limits)
-  float4 u_pt_range;         // Realistic's farthest depth (m, 0 = none), share of it fading out
+  float4 u_pt_range;         // Realistic's farthest depth (m, 0 = none), share of it fading out,
+                             // nearest depth (m, Near distance), depth with no near thinning (m)
 };
 
 // Outlines of big, sharp flakes (core::flake_shapes): coverage tiles with
@@ -549,18 +550,22 @@ bool xs_flake(uint iid, out XsFlake f) {
     // u_pt_cam.x px (so small flakes stay near, big ones are seen far).
     d = xs_pt_size(h1.x);
     float zmax = min(d * XS_FOCAL / u_pt_cam.x, u_pt_cam.y);
-    float znp = pow(XS_Z_NEAR, XS_DEPTH_POWER);
-    float zp = znp + h1.y * max(pow(max(zmax, XS_Z_NEAR), XS_DEPTH_POWER) - znp, 0.0);
+    float znp = pow(XS_Z_MIN, XS_DEPTH_POWER);
+    float zp = znp + h1.y * max(pow(max(zmax, XS_Z_MIN), XS_DEPTH_POWER) - znp, 0.0);
     float zr = pow(max(zp, znp), 1.0 / XS_DEPTH_POWER);
-    float t = (1.0 / zr - 1.0 / u_pt_cam.y) / (1.0 / XS_Z_NEAR - 1.0 / u_pt_cam.y);
+    float t = (1.0 / zr - 1.0 / u_pt_cam.y) / (1.0 / XS_Z_MIN - 1.0 / u_pt_cam.y);
     b = clamp((int)(t * XS_BINS), 0, XS_BINS - 1);
   }
   float4 bin = u_pt_bin[b];
   float4 vel = u_pt_vel[b];
   float z = vel.z;
-  // Near flakes are rarer, so big ones in front only pass now and then.
-  float keep = lerp(XS_NEAR_KEEP, 1.0, saturate((z - XS_Z_NEAR) / (XS_NEAR_FULL - XS_Z_NEAR)));
-  if (!classic && frac(h3.z * 31.7 + h2.x * 5.3) >= keep) return false;
+  // Near distance: no flake nearer than u_pt_range.z, and near flakes are
+  // rarer, so big ones in front only pass now and then.
+  if (!classic) {
+    if (z < u_pt_range.z) return false;
+    float keep = lerp(XS_NEAR_KEEP, 1.0, saturate((z - u_pt_range.z) / max(u_pt_range.w - u_pt_range.z, 1e-3)));
+    if (frac(h3.z * 31.7 + h2.x * 5.3) >= keep) return false;
+  }
   d *= u_pt_cam.w; // the Snow size setting
 
   // Which pass draws it (core::layers): by depth, 0 far .. 1 near.
@@ -636,7 +641,7 @@ bool xs_flake(uint iid, out XsFlake f) {
   float2 L = v * XS_EXPOSURE;
   float len = length(L);
 
-  float fog = 1.0 - exp(-(z - XS_Z_NEAR) / XS_FOG_DIST);
+  float fog = 1.0 - exp(-max(z - XS_Z_NEAR, 0.0) / XS_FOG_DIST);
   float energy = XS_OPACITY * (0.72 + 0.28 * frac(h3.z * 7.13 + h1.x * 3.7)) * (1.0 - XS_FOG_LOSS * fog);
   // Far distance below the cut's reach: flakes end at a depth, fading out.
   if (u_pt_range.x > 0.0) {

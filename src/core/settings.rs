@@ -245,6 +245,8 @@ pub struct StyleSettings {
     pub opacity: f64,
     /// Far distance (snowfield::SnowParams::far). Used by Realistic only.
     pub far: f64,
+    /// Near distance (snowfield::SnowParams::near). Used by Realistic only.
+    pub near: f64,
 }
 
 impl StyleSettings {
@@ -260,6 +262,7 @@ impl StyleSettings {
                 coverage: 0.25,
                 opacity: 1.0,
                 far: 1.0,
+                near: 1.0,
             },
             Style::Realistic => Self {
                 amount: 0.51,
@@ -270,6 +273,7 @@ impl StyleSettings {
                 coverage: 0.25,
                 opacity: 1.0,
                 far: 1.0,
+                near: 1.0,
             },
         }
     }
@@ -330,6 +334,7 @@ pub mod range {
     pub const SIZE: (f64, f64) = (0.25, 3.0);
     pub const FALL_SPEED: (f64, f64) = (0.01, 2.0);
     pub const FAR: (f64, f64) = crate::core::particles::FAR_RANGE;
+    pub const NEAR: (f64, f64) = crate::core::particles::NEAR_RANGE;
     pub const WIND_STRENGTH: (f64, f64) = (0.0, 200.0);
     pub const GUSTS: (f64, f64) = (0.0, 10.0);
     pub const PILE_MIN_DEPTH: (f64, f64) = (0.0, 400.0);
@@ -365,6 +370,7 @@ impl Settings {
             coverage: self.coverage,
             opacity: self.snow.opacity,
             far: self.snow.far,
+            near: self.snow.near,
         }
     }
 
@@ -377,6 +383,7 @@ impl Settings {
         self.coverage = v.coverage;
         self.snow.opacity = v.opacity;
         self.snow.far = v.far;
+        self.snow.near = v.near;
     }
 
     /// Another snow style: the current one keeps its values, the new one's
@@ -447,6 +454,7 @@ impl Settings {
             v.coverage = clamp(v.coverage, (0.0, 1.0), dv.coverage);
             v.opacity = clamp(v.opacity, (0.0, 1.0), dv.opacity);
             v.far = clamp(v.far, range::FAR, dv.far);
+            v.near = clamp(v.near, range::NEAR, dv.near);
         }
         self.styles[style_index(self.snow.style)] = self.style_settings();
         self.santa.params = sanitize_santa(self.santa.params);
@@ -481,7 +489,8 @@ impl Settings {
                      {k}-snow-placement = {}\n\
                      {k}-coverage = {}\n\
                      {k}-opacity = {}\n\
-                     {k}-far-distance = {}\n",
+                     {k}-far-distance = {}\n\
+                     {k}-near-distance = {}\n",
                     v.amount,
                     v.size,
                     v.fall_speed,
@@ -489,7 +498,8 @@ impl Settings {
                     placement_text(v.placement),
                     v.coverage,
                     v.opacity,
-                    v.far
+                    v.far,
+                    v.near
                 )
             })
             .collect();
@@ -635,6 +645,7 @@ impl Settings {
                             set(&mut new_keys[style_index(st)].1, num(value).map(Some))
                         }
                         "opacity" => set(&mut v.opacity, num(value)),
+                        "near-distance" => set(&mut v.near, num(value)),
                         // Keys of settings files before version 2, on their
                         // old scales: a new key wins over them.
                         "density" => set(&mut old_keys[style_index(st)].0, num(value).map(Some)),
@@ -1599,6 +1610,13 @@ mod tests {
         let v = Settings::from_text("realistic-far-distance = 7\nclassic-far-distance = 0\n");
         assert_eq!(v.styles[style_index(Style::Realistic)].far, 2.0);
         assert_eq!(v.styles[style_index(Style::Classic)].far, 0.5);
+        let v = Settings::from_text(
+            "style = realistic\nrealistic-near-distance = 1.6\nclassic-near-distance = 0.1\n",
+        );
+        assert_eq!(v.snow.near, 1.6);
+        assert_eq!(v.styles[style_index(Style::Classic)].near, 0.5);
+        assert!(v.to_text().contains("realistic-near-distance = 1.6\n"));
+        assert_eq!(Settings::from_text(&v.to_text()), v);
         // Saved presets convert the same way.
         let file = "wind = true\n\n[preset]\nname = Mine\nstyle = realistic\nrealistic-density = 0.45\nrealistic-faint-snow = 0.25\n";
         let (_, presets) = file_from_text(file);
