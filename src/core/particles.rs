@@ -73,6 +73,15 @@ pub const FALL: f64 = 0.7;
 /// (fewer for big flakes).
 pub const FLUTTER: f64 = 2.6;
 pub const FLUTTER_HZ: f64 = 0.8;
+/// Spin (Flake rotation): at 100 % each flake turns on its own axis at up to
+/// SPIN_TURNS turns a second (SPIN_LOW of that for the slowest), either way,
+/// in real time whatever the Fall speed. Only outlined flakes (big, sharp,
+/// slow) and blurred near discs show it; small soft dots look the same at
+/// any angle. Rates are whole turns per time period, so the clock wraps
+/// unseen.
+pub const SPIN_TURNS: f64 = 1.0 / 3.0;
+pub const SPIN_LOW: f64 = 0.3;
+pub const ROTATION_RANGE: (f64, f64) = (0.0, 2.0);
 /// Drift in the air's eddies: every flake also wanders sideways up to
 /// WANDER m as it falls through eddies about WANDER_SCALE m tall, so the
 /// flakes swing left and right as in turbulent air. On screen at most
@@ -510,6 +519,8 @@ pub struct ParticleUniforms {
     /// over which flakes fade out, the nearest depth (m; Near distance) and
     /// the depth from which no near flake is thinned out (NEAR_FULL scaled).
     pub range: [f32; 4],
+    /// Flake rotation setting (0..2), unused x3.
+    pub spin: [f32; 4],
 }
 
 impl Default for ParticleUniforms {
@@ -525,6 +536,7 @@ impl Default for ParticleUniforms {
             hist: [[0.0; 4]; HISTORY / 4],
             motion: [0.0; 4],
             range: [0.0; 4],
+            spin: [0.0; 4],
         }
     }
 }
@@ -576,6 +588,8 @@ pub struct Particles {
     far: f64,
     /// Near distance setting (NEAR_RANGE).
     near: f64,
+    /// Flake rotation setting (ROTATION_RANGE).
+    rotation: f64,
     off_x: [f64; BINS],
     off_y: [f64; BINS],
     /// Sideways speed per bin (px/s): Classic's lags the wind.
@@ -613,6 +627,7 @@ impl Particles {
             opacity: 1.0,
             far: 1.0,
             near: 1.0,
+            rotation: 0.5,
             off_x: [0.0; BINS],
             off_y: [0.0; BINS],
             drift: [0.0; BINS],
@@ -661,6 +676,7 @@ impl Particles {
         self.opacity = p.opacity;
         self.far = p.far;
         self.near = p.near;
+        self.rotation = p.rotation;
         self.fill();
     }
 
@@ -828,6 +844,12 @@ impl Particles {
             FAR_FADE as f32,
             near as f32,
             (NEAR_FULL / Z_NEAR * near) as f32,
+        ];
+        u.spin = [
+            self.rotation.clamp(ROTATION_RANGE.0, ROTATION_RANGE.1) as f32,
+            0.0,
+            0.0,
+            0.0,
         ];
         u.count = [
             self.head as f32,
@@ -1142,5 +1164,16 @@ mod tests {
         assert!((p.uniforms().range[2] as f64 - Z_MIN).abs() < 1e-6);
         // Bins reach the nearest setting.
         assert!(bin_depth(BINS - 1) < Z_NEAR * NEAR_RANGE.0 * 1.05);
+    }
+
+    #[test]
+    fn rotation_reaches_the_shader() {
+        let mut p = on(0.5);
+        assert_eq!(p.uniforms().spin[0], 0.5);
+        p.set_params(SnowParams {
+            rotation: 1.5,
+            ..realistic(0.5)
+        });
+        assert_eq!(p.uniforms().spin[0], 1.5);
     }
 }

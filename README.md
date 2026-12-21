@@ -31,7 +31,8 @@ kept well under control.
     fall speeds, out-of-focus blur near and far, and motion streaks. Each style
     keeps its own amount, size, opacity, fall speed, sway and placement;
     Realistic also lets you set how close the nearest flakes come (Near
-    distance) and how far into the snow you see (Far distance).
+    distance), how far into the snow you see (Far distance) and how much the
+    big slow flakes turn as they fall (Flake rotation).
 - **Wind** that wanders around a prevailing direction, with random gusts.
   Strength, gusts per minute, gust length and randomness can be set.
 - **Snow behind or in front of windows.** By default all of it falls behind
