@@ -1030,6 +1030,8 @@ fn particle_defines() -> String {
         ("XS_FOCAL", format!("{FOCAL:.3}")),
         ("XS_Z_NEAR", format!("{Z_NEAR:.4}")),
         ("XS_Z_MIN", format!("{Z_MIN:.4}")),
+        ("XS_SPIN_TURNS", format!("{SPIN_TURNS:.5}")),
+        ("XS_SPIN_LOW", format!("{SPIN_LOW:.4}")),
         ("XS_FOCUS", format!("{FOCUS:.4}")),
         ("XS_APERTURE", format!("{APERTURE:.5}")),
         ("XS_MIN_SIGMA", format!("{MIN_SIGMA:.4}")),

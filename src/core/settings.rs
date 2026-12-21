@@ -247,6 +247,8 @@ pub struct StyleSettings {
     pub far: f64,
     /// Near distance (snowfield::SnowParams::near). Used by Realistic only.
     pub near: f64,
+    /// Flake rotation (snowfield::SnowParams::rotation). Used by Realistic only.
+    pub rotation: f64,
 }
 
 impl StyleSettings {
@@ -263,6 +265,7 @@ impl StyleSettings {
                 opacity: 1.0,
                 far: 1.0,
                 near: 1.0,
+                rotation: 0.5,
             },
             Style::Realistic => Self {
                 amount: 0.51,
@@ -274,6 +277,7 @@ impl StyleSettings {
                 opacity: 1.0,
                 far: 1.0,
                 near: 1.0,
+                rotation: 0.5,
             },
         }
     }
@@ -335,6 +339,7 @@ pub mod range {
     pub const FALL_SPEED: (f64, f64) = (0.01, 2.0);
     pub const FAR: (f64, f64) = crate::core::particles::FAR_RANGE;
     pub const NEAR: (f64, f64) = crate::core::particles::NEAR_RANGE;
+    pub const ROTATION: (f64, f64) = crate::core::particles::ROTATION_RANGE;
     pub const WIND_STRENGTH: (f64, f64) = (0.0, 200.0);
     pub const GUSTS: (f64, f64) = (0.0, 10.0);
     pub const PILE_MIN_DEPTH: (f64, f64) = (0.0, 400.0);
@@ -371,6 +376,7 @@ impl Settings {
             opacity: self.snow.opacity,
             far: self.snow.far,
             near: self.snow.near,
+            rotation: self.snow.rotation,
         }
     }
 
@@ -384,6 +390,7 @@ impl Settings {
         self.snow.opacity = v.opacity;
         self.snow.far = v.far;
         self.snow.near = v.near;
+        self.snow.rotation = v.rotation;
     }
 
     /// Another snow style: the current one keeps its values, the new one's
@@ -455,6 +462,7 @@ impl Settings {
             v.opacity = clamp(v.opacity, (0.0, 1.0), dv.opacity);
             v.far = clamp(v.far, range::FAR, dv.far);
             v.near = clamp(v.near, range::NEAR, dv.near);
+            v.rotation = clamp(v.rotation, range::ROTATION, dv.rotation);
         }
         self.styles[style_index(self.snow.style)] = self.style_settings();
         self.santa.params = sanitize_santa(self.santa.params);
@@ -490,7 +498,8 @@ impl Settings {
                      {k}-coverage = {}\n\
                      {k}-opacity = {}\n\
                      {k}-far-distance = {}\n\
-                     {k}-near-distance = {}\n",
+                     {k}-near-distance = {}\n\
+                     {k}-rotation = {}\n",
                     v.amount,
                     v.size,
                     v.fall_speed,
@@ -499,7 +508,8 @@ impl Settings {
                     v.coverage,
                     v.opacity,
                     v.far,
-                    v.near
+                    v.near,
+                    v.rotation
                 )
             })
             .collect();
@@ -646,6 +656,7 @@ impl Settings {
                         }
                         "opacity" => set(&mut v.opacity, num(value)),
                         "near-distance" => set(&mut v.near, num(value)),
+                        "rotation" => set(&mut v.rotation, num(value)),
                         // Keys of settings files before version 2, on their
                         // old scales: a new key wins over them.
                         "density" => set(&mut old_keys[style_index(st)].0, num(value).map(Some)),
@@ -1615,6 +1626,14 @@ mod tests {
         );
         assert_eq!(v.snow.near, 1.6);
         assert_eq!(v.styles[style_index(Style::Classic)].near, 0.5);
+        let r = Settings::from_text("realistic-rotation = 1.2\nclassic-rotation = -1\n");
+        assert_eq!(r.styles[style_index(Style::Realistic)].rotation, 1.2);
+        assert_eq!(r.styles[style_index(Style::Classic)].rotation, 0.0);
+        assert_eq!(
+            Settings::default().styles[style_index(Style::Realistic)].rotation,
+            0.5
+        );
+        assert_eq!(Settings::from_text(&r.to_text()), r);
         assert!(v.to_text().contains("realistic-near-distance = 1.6\n"));
         assert_eq!(Settings::from_text(&v.to_text()), v);
         // Saved presets convert the same way.

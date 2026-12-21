@@ -484,6 +484,7 @@ cbuffer Particles : register(b4) {
                              // faint-flake cut (peak opacity; core::particles::far_limits)
   float4 u_pt_range;         // Realistic's farthest depth (m, 0 = none), share of it fading out,
                              // nearest depth (m, Near distance), depth with no near thinning (m)
+  float4 u_pt_spin;          // Flake rotation setting (0..2)
 };
 
 // Outlines of big, sharp flakes (core::flake_shapes): coverage tiles with
@@ -677,7 +678,12 @@ bool xs_flake(uint iid, out XsFlake f) {
   float texels = XS_SHAPE_TEXELS / max(dpx, 0.5);
   float lod = max(log2(max(1.0, texels)) + lerp(1.4, 0.6, saturate((dpx - 6.0) / 14.0)),
                   log2(1.0 + coc * texels));
-  f.prm = float4(energy, h2.z * XS_TAU + 0.3 * sin(phase), 0.82 + 0.18 * abs(cos(0.5 * phase)),
+  // Flake rotation: a steady spin on its own axis, either way, a whole
+  // number of turns per XS_TIME_PERIOD (core::particles SPIN_*).
+  float spin_hz = u_pt_spin.x * XS_SPIN_TURNS * lerp(XS_SPIN_LOW, 1.0, frac(h1.z * 19.3 + h2.y * 7.1));
+  float spin_turns = floor(spin_hz * XS_TIME_PERIOD + 0.5) * (frac(h3.x * 23.9 + h1.y * 3.3) < 0.5 ? -1.0 : 1.0);
+  float spin = spin_turns * (XS_TAU / XS_TIME_PERIOD) * u_time;
+  f.prm = float4(energy, h2.z * XS_TAU + 0.3 * sin(phase) + spin, 0.82 + 0.18 * abs(cos(0.5 * phase)),
                  min(lod, XS_SHAPE_LODS - 4.0));
   f.sel = float4(floor(frac(h3.x * 13.1 + h2.z * 7.7) * XS_SHAPES), shape, disc, w_hi > 0.0 ? 0.0 : 1.0);
   return xs_on_window(f);
@@ -754,8 +760,9 @@ float xs_camera_flake(XsParticle i) {
                (2.5066 * sigma / (2.5066 * sigma + len));
   [branch] if (i.sel.z > 0.001) {
     // Far out of focus: a soft disc with an uneven rim, brightest inside.
-    float ang = atan2(r.y, r.x);
-    float seed = i.sel.x * 1.37 + i.prm.y;
+    // Turned with the flake (its rim shape is fixed per shape tile).
+    float ang = atan2(r.y, r.x) - i.prm.y;
+    float seed = i.sel.x * 1.37;
     float rim = 0.5 + 0.5 * sin(3.0 * ang + seed) * cos(2.0 * ang + 2.3 * seed);
     float R = 0.5 * (coc + dpx) * (0.86 + 0.28 * rim);
     float disc = pow(saturate(1.0 - d / R), 1.6) * dpx * dpx / max(R * R * 1.68, 1e-3) * (2.0 * R / (2.0 * R + len));

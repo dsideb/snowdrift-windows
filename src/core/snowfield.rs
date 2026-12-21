@@ -48,6 +48,8 @@ pub struct SnowParams {
     /// Realistic: Near distance, how close the nearest flakes come (0.5..2,
     /// × particles::Z_NEAR, 1 = as designed).
     pub near: f64,
+    /// Realistic: Flake rotation, 0..2 (particles::SPIN_TURNS at 1).
+    pub rotation: f64,
     pub style: Style,
 }
 
@@ -61,6 +63,7 @@ impl Default for SnowParams {
             opacity: 1.0,
             far: 1.0,
             near: 1.0,
+            rotation: 0.5,
             style: Style::Classic,
         }
     }
@@ -81,6 +84,10 @@ pub fn sanitize(p: SnowParams) -> SnowParams {
         near: finite(p.near, d.near).clamp(
             super::particles::NEAR_RANGE.0,
             super::particles::NEAR_RANGE.1,
+        ),
+        rotation: finite(p.rotation, d.rotation).clamp(
+            super::particles::ROTATION_RANGE.0,
+            super::particles::ROTATION_RANGE.1,
         ),
         style: p.style,
     }
@@ -241,6 +248,7 @@ mod tests {
             opacity: 2.0,
             far: -3.0,
             near: 9.0,
+            rotation: 5.0,
             style: Style::Realistic,
         });
         assert_eq!(p.amount, 0.8);
@@ -250,6 +258,7 @@ mod tests {
         assert_eq!(p.opacity, 1.0);
         assert_eq!(p.far, 0.5);
         assert_eq!(p.near, 2.0);
+        assert_eq!(p.rotation, 2.0);
     }
 
     #[test]

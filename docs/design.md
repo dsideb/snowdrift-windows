@@ -380,6 +380,16 @@ off within 3 s.
   (Snug at home 1.00 to 0.52 W) and Blizzard hygge went from 25 to 30 fps
   (2.55 to 1.43 W); GPU work rises about with the flakes drawn: 1.5x at
   115 %, 4x at 200 %.
+- Realistic's "Flake rotation" (Snow tab, Realistic only, 0 to 200 %,
+  default 50 %, kept per style and in presets): each flake spins on its own
+  axis, either way, at 30 to 100 % of a third of a turn a second at 100 %
+  (`particles::SPIN_*`, `u_pt_spin.x`), in real time whatever the Fall
+  speed. The rate is a whole number of turns per time period, so nothing
+  jumps when the clock wraps. Only outlined flakes (big, sharp, slow) and
+  near blurred discs show it (the disc's uneven rim is turned, not
+  reseeded); the spin is added to the angle the pixel shader already
+  applies, so it costs a few operations per flake in the compute pass and
+  nothing per pixel.
 - Realistic's "Near distance" (Snow tab, Realistic only, 50 to 200 %, log
   slider with 100 % in the middle, kept per style and in presets) sets how
   close the nearest flakes come: 100 % = 1.05 m (`Z_NEAR`). The flakes and

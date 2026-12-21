@@ -364,6 +364,20 @@ const SNOW_ROWS: &[Row] = &[
         get: |s| pct(s.snow.sway),
         set: |s, v| s.snow.sway = f64::from(v) / 100.0,
     }),
+    // Realistic only: each flake spins on its own axis, 100 % = up to a
+    // third of a turn a second (core::particles::SPIN_TURNS). Only big,
+    // sharp, slow flakes and near blurred discs show it.
+    Row::Slider(Slider {
+        id: 104,
+        label: "Flake rotation",
+        unit: "%",
+        min: (range::ROTATION.0 * 100.0) as i32,
+        max: (range::ROTATION.1 * 100.0) as i32,
+        step: 1.0,
+        log: None,
+        get: |s| pct(s.snow.rotation),
+        set: |s, v| s.snow.rotation = f64::from(v) / 100.0,
+    }),
     // Realistic only: how close the nearest (biggest, most blurred) flakes
     // come, 100 % = 1.05 m, on a log scale with 100 % in the middle
     // (core::particles::Z_NEAR).
@@ -1014,7 +1028,7 @@ fn enabled(id: i32, s: &Settings) -> bool {
         131 => s.pile.windows && wind,
         105 => s.placement == Placement::AboveWindows,
         106 => s.snow.style == Style::Classic,
-        108 | 109 => s.snow.style == Style::Realistic,
+        104 | 108 | 109 => s.snow.style == Style::Realistic,
         142 => s.santa.enabled && wind,
         140..=145 | ID_SANTA_MONITORS => s.santa.enabled,
         _ => true,
