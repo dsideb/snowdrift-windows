@@ -101,7 +101,7 @@ pub struct Options {
 
 impl Options {
     /// `--stats --preset NAME --seed N --divisor N --style classic|realistic
-    ///  --sway X --amount X --density X --wind X --gusts X --wind-randomness X
+    ///  --sway X --rotation X --amount X --density X --wind X --gusts X --wind-randomness X
     ///  --pile-growth X --no-pile --no-santa --legacy-render --wind-log
     ///  --faint-cut X --settings
     ///  --write-icon PATH`.
@@ -155,6 +155,12 @@ impl Options {
                 "--sway" => {
                     if let Some(v) = num() {
                         s.snow.sway = v;
+                        o.save = false;
+                    }
+                }
+                "--rotation" => {
+                    if let Some(v) = num() {
+                        s.snow.rotation = v;
                         o.save = false;
                     }
                 }

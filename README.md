@@ -130,6 +130,7 @@ snowdrift.exe --stats                # frame, CPU and GPU stats every 10 s in th
 snowdrift.exe --settings             # open the settings window at start
 snowdrift.exe --divisor 1            # draw at the refresh rate (default 2: half of it)
 snowdrift.exe --style realistic --amount 0.8 --sway 0.5 --wind 120 --gusts 6
+snowdrift.exe --preset snowed-in --rotation 2   # Flake rotation 200 % for this run
 snowdrift.exe --pile-growth 50       # piles grow fast, to see them; --no-pile for none
 snowdrift.exe --empty                # draw no flakes (cost of presenting alone)
 snowdrift.exe --render-scale 0.5     # draw the in-front-of-windows layer at half resolution
