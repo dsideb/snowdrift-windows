@@ -438,7 +438,7 @@ off within 3 s.
   Silent Night (sparse Classic snow in a steady breeze), Snug at home (close
   to the defaults, Realistic), Snowed in (few big, slow Realistic flakes,
   light wind) and Blizzard hygge (the most Realistic snow, big, in strong
-  gusts, Far distance 80 %).
+  gusts, Far distance 80 %, Near distance 70 %).
 - **Live**: the UI thread calls `store::update`, which flags a change; the
   snow thread applies only what changed (`App::apply`), and recreates the
   overlays only when the monitors or the stats setting change.
