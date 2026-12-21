@@ -29,7 +29,8 @@ kept well under control.
   - *Realistic*:
     Snow seen through a camera, with flakes from measured snowflake sizes and
     fall speeds, out-of-focus blur near and far, and motion streaks. Each style
-    keeps its own amount, size, opacity, fall speed, sway and placement.
+    keeps its own amount, size, opacity, fall speed, sway and placement;
+    Realistic also lets you set how far into the snow you see (Far distance).
 - **Wind** that wanders around a prevailing direction, with random gusts.
   Strength, gusts per minute, gust length and randomness can be set.
 - **Snow behind or in front of windows.** By default all of it falls behind
@@ -126,7 +127,7 @@ saved settings for that run only, and nothing is saved while one is in use.
 snowdrift.exe --stats                # frame, CPU and GPU stats every 10 s in this terminal
 snowdrift.exe --settings             # open the settings window at start
 snowdrift.exe --divisor 1            # draw at the refresh rate (default 2: half of it)
-snowdrift.exe --style realistic --density 0.8 --sway 0.5 --wind 120 --gusts 6
+snowdrift.exe --style realistic --amount 0.8 --sway 0.5 --wind 120 --gusts 6
 snowdrift.exe --pile-growth 50       # piles grow fast, to see them; --no-pile for none
 snowdrift.exe --empty                # draw no flakes (cost of presenting alone)
 snowdrift.exe --render-scale 0.5     # draw the in-front-of-windows layer at half resolution
@@ -135,7 +136,7 @@ snowdrift.exe --wind 200 --gusts 0 --wind-randomness 0   # a steady strong wind
 snowdrift.exe --no-santa             # no Santa
 snowdrift.exe --wind-log             # a line a second: wind speed, gust, spindrift
 snowdrift.exe --legacy-render        # draw as 0.14.0 did, to compare
-snowdrift.exe --faint-cut 0.003      # skip Realistic flakes fainter than 0.3 %, in place of Faint distant snow
+snowdrift.exe --faint-cut 0.003      # skip Realistic flakes fainter than 0.3 %, in place of Far distance's cut
 snowdrift.exe --check-updates-now   # ask GitHub for a newer release at once
 snowdrift.exe --crash-test panic     # crash after 5 s (or: fault), to try the crash report
 ```

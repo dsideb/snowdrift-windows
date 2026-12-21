@@ -101,7 +101,7 @@ pub struct Options {
 
 impl Options {
     /// `--stats --preset NAME --seed N --divisor N --style classic|realistic
-    ///  --sway X --density X --wind X --gusts X --wind-randomness X
+    ///  --sway X --amount X --density X --wind X --gusts X --wind-randomness X
     ///  --pile-growth X --no-pile --no-santa --legacy-render --wind-log
     ///  --faint-cut X --settings
     ///  --write-icon PATH`.
@@ -158,9 +158,16 @@ impl Options {
                         o.save = false;
                     }
                 }
+                "--amount" => {
+                    if let Some(v) = num() {
+                        s.snow.amount = v;
+                        o.save = false;
+                    }
+                }
+                // The Amount of snow on its old (before 0.17) scale.
                 "--density" => {
                     if let Some(v) = num() {
-                        s.snow.density = v;
+                        s.snow.amount = particles::amount_from_density(v);
                         o.save = false;
                     }
                 }
@@ -477,7 +484,7 @@ impl App {
                 r.left,
                 r.top,
                 m.scale,
-                style_per_mpx(self.settings.snow.style, self.settings.snow.density)
+                style_per_mpx(self.settings.snow.style, self.settings.snow.amount)
                     * f64::from(r.right - r.left)
                     * f64::from(r.bottom - r.top)
                     / f64::from(m.scale * m.scale)

@@ -715,12 +715,12 @@ mod tests {
     fn default_snow_grows_a_few_px_a_minute() {
         let rate = snowfall_rate(&pile_layers(SnowParams::default()));
         assert!(rate * 60.0 > 4.0 && rate * 60.0 < 8.0, "{}", rate * 60.0);
-        // Heavy snow: 4.2 mm/h against 1.2 at the default.
+        // The most snow: 2.9 mm/h against 1.2 at the default.
         let heavy = snowfall_rate(&pile_layers(SnowParams {
-            density: 1.0,
+            amount: 1.0,
             ..Default::default()
         }));
-        assert!((heavy - 3.5 * rate).abs() < 1e-9);
+        assert!((heavy / rate - 2.9 / 1.2).abs() < 0.05, "{}", heavy / rate);
     }
 
     #[test]

@@ -116,6 +116,11 @@ pub const SWAY_PERIOD: f64 = 640.0;
 /// Classic flakes take up a change of the wind over about 1 / WIND_FOLLOW s.
 pub const WIND_FOLLOW: f64 = 1.2;
 
+/// At startup, what waits for the snow to reach a height (snow_reached:
+/// window snow) waits at most this long (s), as at a very low fall speed
+/// the snow could take many minutes to reach the screens' bottom.
+pub const STARTUP_WAIT_MAX: f64 = 60.0;
+
 /// Spawn history: the amount (flakes per million px) of the snow that
 /// entered the repeating area's top in each of the last HISTORY slots of
 /// SLOT seconds of fall at fall speed 100 % (the history runs slower or
@@ -132,17 +137,17 @@ pub const SLOT: f64 = 0.1;
 /// needs far fewer for the same impression (tuned by eye; 0.2, the share
 /// Realistic shows above 3 % opacity, looked too dense).
 pub const CLASSIC_SHARE: f64 = 0.1125;
-/// Realistic's faint-flake cut (peak opacity) at the ends of the Faint
-/// distant snow setting: 100 % draws every flake down to FAINT_ALL, 0 % skips
-/// those under FAINT_NONE. Most Realistic flakes are faint and far, so this
-/// trades their pixel fill (most of its GPU work) for thinner far snow.
+/// Realistic's faint-flake cut (peak opacity) at the ends of its log scale
+/// (faint_cut): FAINT_ALL draws every flake, FAINT_NONE skips all but the
+/// brightest. Most Realistic flakes are faint and far, so this trades their
+/// pixel fill (most of its GPU work) for thinner far snow.
 pub const FAINT_ALL: f64 = 0.003;
 pub const FAINT_NONE: f64 = 0.05;
 
-/// The peak opacity under which Realistic flakes are skipped, for a Faint
-/// distant snow setting `v` (0..1), on a log scale: the default 25 % gives
-/// about 0.025, where an Intel N150 with two 1920 x 1200 screens spent half
-/// the GPU power of 100 % (1.00 -> 0.52 W) and the densest preset kept 30 fps.
+/// The peak opacity under which Realistic flakes are skipped, for a point
+/// `v` (0..1) on the cut's log scale: 0.25 gives about 0.025, where an Intel
+/// N150 with two 1920 x 1200 screens spent half the GPU power of 1 (1.00 ->
+/// 0.52 W) and the densest preset kept 30 fps.
 pub fn faint_cut(v: f64) -> f32 {
     let v = if v.is_finite() {
         v.clamp(0.0, 1.0)
@@ -151,6 +156,76 @@ pub fn faint_cut(v: f64) -> f32 {
     };
     (FAINT_ALL * (FAINT_NONE / FAINT_ALL).powf(1.0 - v)) as f32
 }
+
+/// Far distance (Realistic): how far into the snow one sees, 1 = the
+/// designed look. Its value is the depth within which 90 % of the drawn
+/// flakes lie, over FAR_Z90 m (that depth at 1). Pairs of (far distance,
+/// point on faint_cut's scale), found by running the shader's opacity sums
+/// over the flake population at the default amount and size; in between
+/// they are interpolated. At FAR_ALL every flake is drawn.
+const FAR_TABLE: [(f64, f64); 6] = [
+    (0.68, 0.0),
+    (0.8, 0.1),
+    (1.0, 0.25),
+    (1.15, 0.35),
+    (1.44, 0.5),
+    (2.0, 1.0),
+];
+pub const FAR_RANGE: (f64, f64) = (0.5, 2.0);
+pub const FAR_Z90: f64 = 9.8;
+/// Below the table's nearest entry the opacity cut stops thinning (only big
+/// bright flakes are left), so flakes also end at a depth: FAR_Z90 × far /
+/// FAR_CAP_SHARE m, fading out over the last FAR_FADE of it.
+const FAR_CAP_SHARE: f64 = 0.85;
+pub const FAR_FADE: f64 = 0.2;
+
+fn table_lerp(x: f64, pairs: impl Iterator<Item = (f64, f64)> + Clone) -> f64 {
+    let mut prev: Option<(f64, f64)> = None;
+    for (a, b) in pairs.clone() {
+        if x <= a {
+            return match prev {
+                None => b,
+                Some((pa, pb)) => lerp(pb, b, (x - pa) / (a - pa)),
+            };
+        }
+        prev = Some((a, b));
+    }
+    prev.map_or(0.0, |p| p.1)
+}
+
+/// Far distance for the old Faint distant snow setting (0..1; settings
+/// files before version 2).
+pub fn far_from_faint(v: f64) -> f64 {
+    let v = if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.25
+    };
+    table_lerp(v, FAR_TABLE.iter().map(|&(f, v)| (v, f)))
+}
+
+/// Realistic's faint-flake cut (peak opacity) and farthest depth (m, 0 =
+/// none) for a Far distance.
+pub fn far_limits(far: f64) -> (f32, f32) {
+    let far = if far.is_finite() {
+        far.clamp(FAR_RANGE.0, FAR_RANGE.1)
+    } else {
+        1.0
+    };
+    let nearest = FAR_TABLE[0].0;
+    if far >= nearest {
+        (faint_cut(table_lerp(far, FAR_TABLE.iter().copied())), 0.0)
+    } else {
+        (FAINT_NONE as f32, (FAR_Z90 * far / FAR_CAP_SHARE) as f32)
+    }
+}
+
+/// Amount of snow, 0..1, sets the flake count as count(AMOUNT_TOP) ×
+/// amount^AMOUNT_POWER, where count() is the snowfall curve below at its
+/// own (pre-version-2) density scale. The power gives the lower part of the
+/// slider to light snow and puts the default near the middle.
+pub const AMOUNT_TOP: f64 = 0.8;
+pub const AMOUNT_POWER: f64 = 1.5;
 
 /// The density whose flake budget sets the smallest flake drawn (S_MIN):
 /// the default amount, where the look was tuned.
@@ -336,15 +411,57 @@ impl Population {
     }
 }
 
-/// Flakes per million px of screen for a density setting (0..1): the
-/// snowfall's flakes, at most the density's budget.
-pub fn flakes_per_mpx(density: f64) -> f64 {
+/// Flakes per million px of screen for a density (0..1) on the snowfall
+/// curve: the snowfall's flakes, at most the density's budget.
+fn density_per_mpx(density: f64) -> f64 {
     if density <= 0.0 {
         return 0.0;
     }
     let pop = population();
     per_mpx(flakes_per_m3(snowfall_rate(density)), pop.mean_volume)
         .min(budget_per_mpx(density) / SPAWN_MARGIN)
+}
+
+/// Flakes per million px of screen for an Amount of snow (0..1).
+pub fn flakes_per_mpx(amount: f64) -> f64 {
+    if amount.is_nan() || amount <= 0.0 {
+        return 0.0;
+    }
+    density_per_mpx(AMOUNT_TOP) * amount.min(1.0).powf(AMOUNT_POWER)
+}
+
+/// The Amount of snow that draws as many flakes as the old Amount of snow
+/// `density` did (settings files before version 2), at most 1.
+pub fn amount_from_density(density: f64) -> f64 {
+    if !density.is_finite() {
+        return amount_from_density(0.25);
+    }
+    let n = density_per_mpx(density.clamp(0.0, 1.0));
+    (n / density_per_mpx(AMOUNT_TOP))
+        .powf(1.0 / AMOUNT_POWER)
+        .min(1.0)
+}
+
+/// Snowfall (mm/h of water) that piles take for an Amount of snow: the old
+/// curve's rate where it draws as many flakes, so piles grow as they did;
+/// below the old curve's least snow it falls in step with the count, to 0.
+pub fn amount_snowfall_rate(amount: f64) -> f64 {
+    let n = flakes_per_mpx(amount);
+    let least = density_per_mpx(1e-9);
+    if n <= least {
+        return snowfall_rate(0.0) * n / least;
+    }
+    // The old density with that count (the count only grows with it).
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        if density_per_mpx(mid) < n {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    snowfall_rate(0.5 * (lo + hi))
 }
 
 fn population() -> &'static Population {
@@ -378,8 +495,11 @@ pub struct ParticleUniforms {
     pub hist: [[f32; 4]; HISTORY / 4],
     /// Classic sway clock (s, wrapped at SWAY_PERIOD), Snow opacity (0..1),
     /// flakes drawn (set by the GPU upload), Realistic's faint-flake cut
-    /// (faint_cut).
+    /// (far_limits).
     pub motion: [f32; 4],
+    /// Realistic's farthest depth (m, 0 = none; far_limits), and the share
+    /// of it over which flakes fade out, unused x2.
+    pub range: [f32; 4],
 }
 
 impl Default for ParticleUniforms {
@@ -394,6 +514,7 @@ impl Default for ParticleUniforms {
             cam: [1.0, 10.0, 0.0, 1.0],
             hist: [[0.0; 4]; HISTORY / 4],
             motion: [0.0; 4],
+            range: [0.0; 4],
         }
     }
 }
@@ -422,12 +543,11 @@ fn bin_t(b: usize) -> f64 {
     (b as f64 + 0.5) / BINS as f64
 }
 
-/// Flakes per million px of screen for a style and amount (0..1).
-pub fn style_per_mpx(style: Style, density: f64) -> f64 {
+/// Flakes per million px of screen for a style and Amount of snow (0..1).
+pub fn style_per_mpx(style: Style, amount: f64) -> f64 {
     match style {
-        _ if density <= 0.0 => 0.0,
-        Style::Classic => CLASSIC_SHARE * flakes_per_mpx(density),
-        Style::Realistic => flakes_per_mpx(density),
+        Style::Classic => CLASSIC_SHARE * flakes_per_mpx(amount),
+        Style::Realistic => flakes_per_mpx(amount),
     }
 }
 
@@ -442,8 +562,8 @@ pub struct Particles {
     sway: f64,
     /// Snow opacity setting, 0..1.
     opacity: f64,
-    /// Faint distant snow setting, 0..1.
-    faint: f64,
+    /// Far distance setting (FAR_RANGE).
+    far: f64,
     off_x: [f64; BINS],
     off_y: [f64; BINS],
     /// Sideways speed per bin (px/s): Classic's lags the wind.
@@ -464,6 +584,8 @@ pub struct Particles {
     /// The area in million px.
     mpx: f64,
     startup_front: Option<f64>,
+    /// Seconds since the snow started falling in.
+    startup_age: f64,
     uniforms: Box<ParticleUniforms>,
 }
 
@@ -477,7 +599,7 @@ impl Particles {
             size: 1.0,
             sway: 0.0,
             opacity: 1.0,
-            faint: 0.25,
+            far: 1.0,
             off_x: [0.0; BINS],
             off_y: [0.0; BINS],
             drift: [0.0; BINS],
@@ -490,6 +612,7 @@ impl Particles {
             span: (0.0, 1080.0),
             mpx: 0.0,
             startup_front: None,
+            startup_age: 0.0,
             uniforms: Box::default(),
         };
         for (k, d) in pop.table.iter().enumerate() {
@@ -508,7 +631,7 @@ impl Particles {
     /// now on; after a style change the other snow is simply there.
     pub fn set_params(&mut self, p: SnowParams) {
         let p = sanitize(p);
-        let n = style_per_mpx(p.style, p.density);
+        let n = style_per_mpx(p.style, p.amount);
         if self.style != Some(p.style) {
             self.hist.fill(n as f32);
             self.startup_front = None;
@@ -523,7 +646,7 @@ impl Particles {
         self.size = p.size;
         self.sway = p.sway;
         self.opacity = p.opacity;
-        self.faint = p.faint;
+        self.far = p.far;
         self.fill();
     }
 
@@ -563,6 +686,7 @@ impl Particles {
         self.hist[self.head] = self.n as f32;
         self.since_change = 0.0;
         self.startup_front = (self.n > 0.0).then_some(self.span.0);
+        self.startup_age = 0.0;
         self.fill();
     }
 
@@ -638,7 +762,8 @@ impl Particles {
         self.since_change = (self.since_change + dt).min(f64::MAX / 2.0);
         if let Some(f) = self.startup_front {
             let f = f + self.velocity(lead, wind).1 * dt;
-            self.startup_front = (f <= end).then_some(f);
+            self.startup_age += dt;
+            self.startup_front = (f <= end && self.startup_age < STARTUP_WAIT_MAX).then_some(f);
         }
         self.fill();
     }
@@ -681,12 +806,9 @@ impl Particles {
         u.cam[2] = if classic { 1.0 } else { 0.0 };
         u.cam[3] = self.size as f32;
         u.area = self.area.map(|v| v as f32);
-        u.motion = [
-            self.sway_time as f32,
-            self.opacity as f32,
-            0.0,
-            faint_cut(self.faint),
-        ];
+        let (cut, cap) = far_limits(self.far);
+        u.motion = [self.sway_time as f32, self.opacity as f32, 0.0, cut];
+        u.range = [cap, FAR_FADE as f32, 0.0, 0.0];
         u.count = [
             self.head as f32,
             self.slot_age as f32,
@@ -725,18 +847,18 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 mod tests {
     use super::*;
 
-    fn realistic(density: f64) -> SnowParams {
+    fn realistic(amount: f64) -> SnowParams {
         SnowParams {
-            density,
+            amount,
             style: Style::Realistic,
             ..Default::default()
         }
     }
 
-    fn on(density: f64) -> Particles {
+    fn on(amount: f64) -> Particles {
         let mut p = Particles::new(1);
         p.set_area(0.0, 0.0, 3840.0, 1200.0);
-        p.set_params(realistic(density));
+        p.set_params(realistic(amount));
         p
     }
 
@@ -747,12 +869,12 @@ mod tests {
         assert!(pop.s_min >= 0.55 && pop.s_min < 5.0, "{}", pop.s_min);
         assert!(pop.z_far > FOCUS && pop.z_far <= Z_CAP);
         // At the reference density the snowfall fills its budget.
-        let r = flakes_per_mpx(REFERENCE_DENSITY);
+        let r = density_per_mpx(REFERENCE_DENSITY);
         assert!(
             (r * SPAWN_MARGIN - budget_per_mpx(REFERENCE_DENSITY)).abs() / r < 0.2,
             "{r}"
         );
-        assert!(flakes_per_mpx(0.1) < r && r < flakes_per_mpx(0.6));
+        assert!(density_per_mpx(0.1) < r && r < density_per_mpx(0.6));
     }
 
     #[test]
@@ -836,9 +958,11 @@ mod tests {
         p.set_params(SnowParams::default());
         // CLASSIC_SHARE of Realistic's flakes, over the area with its margins.
         let n = f64::from(p.instances());
-        let want =
-            CLASSIC_SHARE * flakes_per_mpx(0.5) * (1920.0 + 2.0 * MARGIN) * (1080.0 + 2.0 * MARGIN)
-                / 1.0e6;
+        let want = CLASSIC_SHARE
+            * flakes_per_mpx(SnowParams::default().amount)
+            * (1920.0 + 2.0 * MARGIN)
+            * (1080.0 + 2.0 * MARGIN)
+            / 1.0e6;
         assert!((n - want).abs() <= 1.0, "{n} {want}");
         let u = p.uniforms();
         assert_eq!(u.cam[2], 1.0);
@@ -899,5 +1023,80 @@ mod tests {
         assert!((faint_cut(0.0) - FAINT_NONE as f32).abs() < 1e-6);
         assert!((faint_cut(0.25) - 0.025).abs() < 0.001);
         assert_eq!(faint_cut(f64::NAN), faint_cut(0.25));
+    }
+
+    #[test]
+    fn far_distance_keeps_the_old_faint_snow_looks() {
+        // Old Faint distant snow values convert to a Far distance that cuts
+        // exactly where they did.
+        for (v, far) in [
+            (0.0, 0.68),
+            (0.1, 0.8),
+            (0.25, 1.0),
+            (0.35, 1.15),
+            (0.5, 1.44),
+            (1.0, 2.0),
+        ] {
+            assert!((far_from_faint(v) - far).abs() < 1e-9, "{v}");
+            assert_eq!(far_limits(far), (faint_cut(v), 0.0));
+        }
+        let mid = far_from_faint(0.3);
+        assert!(mid > 1.0 && mid < 1.15);
+        assert!((far_limits(mid).0 - faint_cut(0.3)).abs() < 1e-6);
+        assert_eq!(far_from_faint(f64::NAN), 1.0);
+        // Nearer than the table: the strongest cut and a depth limit.
+        let (cut, cap) = far_limits(0.5);
+        assert_eq!(cut, FAINT_NONE as f32);
+        assert!(cap > 5.0 && cap < 6.5, "{cap}");
+        assert!(far_limits(0.6).1 > cap);
+        assert_eq!(far_limits(9.0), far_limits(FAR_RANGE.1));
+        assert_eq!(far_limits(f64::NAN), far_limits(1.0));
+    }
+
+    #[test]
+    fn amount_keeps_old_counts_and_reaches_zero() {
+        // The old amounts the defaults and presets used keep their counts.
+        for d in [0.13, 0.2, 0.25, 0.26, 0.45, 0.8] {
+            let a = amount_from_density(d);
+            assert!(
+                (flakes_per_mpx(a) / density_per_mpx(d) - 1.0).abs() < 1e-9,
+                "{d}"
+            );
+        }
+        assert!((amount_from_density(0.25) - 0.51).abs() < 0.01);
+        assert_eq!(amount_from_density(0.88), 1.0);
+        assert_eq!(amount_from_density(1.0), 1.0);
+        assert_eq!(flakes_per_mpx(1.0), density_per_mpx(AMOUNT_TOP));
+        assert!(flakes_per_mpx(0.01) < 50.0 && flakes_per_mpx(0.01) > 0.0);
+        assert_eq!(flakes_per_mpx(0.0), 0.0);
+        assert_eq!(flakes_per_mpx(f64::NAN), 0.0);
+        // Piles take the old snowfall where the count is the old one, and
+        // less, down to none, below the old curve's least snow.
+        for d in [0.13, 0.25, 0.5, 0.8] {
+            let r = amount_snowfall_rate(amount_from_density(d));
+            assert!((r / snowfall_rate(d) - 1.0).abs() < 1e-6, "{d} {r}");
+        }
+        assert_eq!(amount_snowfall_rate(0.0), 0.0);
+        let low = amount_snowfall_rate(0.05);
+        assert!(low > 0.0 && low < snowfall_rate(0.0));
+    }
+
+    #[test]
+    fn startup_wait_ends_at_a_very_low_fall_speed() {
+        let mut p = Particles::new(1);
+        p.set_area(0.0, 0.0, 1920.0, 1080.0);
+        p.set_params(SnowParams {
+            fall_speed: 0.01,
+            ..realistic(0.5)
+        });
+        p.fall_in();
+        for _ in 0..590 {
+            p.step(0.1, 0.0);
+        }
+        assert!(!p.snow_reached(1000.0));
+        for _ in 0..20 {
+            p.step(0.1, 0.0);
+        }
+        assert!(p.snow_reached(f64::MAX));
     }
 }

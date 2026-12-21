@@ -30,9 +30,9 @@ pub enum Style {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SnowParams {
-    /// Amount of snow, 0..1: the snowfall's intensity (light at 0.22,
-    /// moderate at 0.5, heavy at 0.85; particles::snowfall_rate), for both styles.
-    pub density: f64,
+    /// Amount of snow, 0..1, for both styles: the flake count rises as
+    /// amount^1.5 (particles::flakes_per_mpx), 1 = heavy snow.
+    pub amount: f64,
     /// Flake size multiplier, 1 = default (Classic 2 to 7 px).
     pub size: f64,
     /// Fall speed multiplier, 1 = default.
@@ -42,21 +42,21 @@ pub struct SnowParams {
     /// How opaque the falling flakes are, 0..1 (1 = as designed). Piles and
     /// window snow are not changed.
     pub opacity: f64,
-    /// Realistic: how much of its faintest, farthest snow is drawn, 0..1
-    /// (core::particles::faint_cut). 1 draws every flake.
-    pub faint: f64,
+    /// Realistic: Far distance, how far into the snow one sees (0.5..2, 1 =
+    /// as designed; core::particles::far_limits). 2 draws every flake.
+    pub far: f64,
     pub style: Style,
 }
 
 impl Default for SnowParams {
     fn default() -> Self {
         Self {
-            density: 0.5,
+            amount: 0.8,
             size: 1.0,
             fall_speed: 1.0,
             sway: 1.0,
             opacity: 1.0,
-            faint: 0.25,
+            far: 1.0,
             style: Style::Classic,
         }
     }
@@ -67,12 +67,13 @@ pub fn sanitize(p: SnowParams) -> SnowParams {
     let d = SnowParams::default();
     let finite = |v: f64, dv: f64| if v.is_finite() { v } else { dv };
     SnowParams {
-        density: finite(p.density, d.density).clamp(0.0, 1.0),
+        amount: finite(p.amount, d.amount).clamp(0.0, 1.0),
         size: finite(p.size, d.size).clamp(0.25, 3.0),
-        fall_speed: finite(p.fall_speed, d.fall_speed).clamp(0.1, 5.0),
+        fall_speed: finite(p.fall_speed, d.fall_speed).clamp(0.01, 5.0),
         sway: finite(p.sway, d.sway).clamp(0.0, 2.0),
         opacity: finite(p.opacity, d.opacity).clamp(0.0, 1.0),
-        faint: finite(p.faint, d.faint).clamp(0.0, 1.0),
+        far: finite(p.far, d.far)
+            .clamp(super::particles::FAR_RANGE.0, super::particles::FAR_RANGE.1),
         style: p.style,
     }
 }
@@ -108,7 +109,7 @@ pub mod classic {
 pub fn pile_layers(params: SnowParams) -> Vec<Layer> {
     use classic::*;
     let p = sanitize(params);
-    let per_px = super::particles::snowfall_rate(p.density) * PER_MPX_PER_RATE * 1.0e-6 / 4.0;
+    let per_px = super::particles::amount_snowfall_rate(p.amount) * PER_MPX_PER_RATE * 1.0e-6 / 4.0;
     (0..4)
         .map(|i| {
             let t = i as f64 / 3.0;
@@ -225,20 +226,20 @@ mod tests {
     #[test]
     fn sanitize_fixes_bad_input() {
         let p = sanitize(SnowParams {
-            density: f64::NAN,
+            amount: f64::NAN,
             size: 30.0,
             fall_speed: 100.0,
             sway: -1.0,
             opacity: 2.0,
-            faint: -3.0,
+            far: -3.0,
             style: Style::Realistic,
         });
-        assert_eq!(p.density, 0.5);
+        assert_eq!(p.amount, 0.8);
         assert_eq!(p.size, 3.0);
         assert_eq!(p.fall_speed, 5.0);
         assert_eq!(p.sway, 0.0);
         assert_eq!(p.opacity, 1.0);
-        assert_eq!(p.faint, 0.0);
+        assert_eq!(p.far, 0.5);
     }
 
     #[test]
@@ -247,7 +248,7 @@ mod tests {
         let d = SnowParams::default();
         let base = rate(d);
         assert!(base > 0.0);
-        assert!(rate(SnowParams { density: 1.0, ..d }) > 3.0 * base);
+        assert!(rate(SnowParams { amount: 0.2, ..d }) < 0.25 * base);
         assert!(
             (rate(SnowParams {
                 fall_speed: 2.0,

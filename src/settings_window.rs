@@ -184,7 +184,7 @@ const ID_THEME: i32 = 305;
 const ID_STYLE: i32 = 306;
 
 /// A slider with a number box. Positions are integers; the value shown is
-/// `position × step` in `unit`.
+/// `position × step` in `unit` (or on a log scale, see `log`).
 #[derive(Clone, Copy)]
 struct Slider {
     id: i32,
@@ -193,13 +193,39 @@ struct Slider {
     min: i32,
     max: i32,
     step: f64,
+    /// A log scale: positions min..max show lo..hi (in `unit`), with their
+    /// geometric mean in the middle. None: position × step.
+    log: Option<(f64, f64)>,
     get: fn(&Settings) -> i32,
     set: fn(&mut Settings, i32),
 }
 
 impl Slider {
+    /// The value shown for a position.
+    fn value(&self, pos: i32) -> f64 {
+        match self.log {
+            None => f64::from(pos) * self.step,
+            Some((lo, hi)) => {
+                let t = f64::from(pos - self.min) / f64::from((self.max - self.min).max(1));
+                (lo * (hi / lo).powf(t)).round()
+            }
+        }
+    }
+
+    /// The position nearest a shown value, clamped.
+    fn position(&self, v: f64) -> i32 {
+        let pos = match self.log {
+            None => (v / self.step).round(),
+            Some((lo, hi)) => {
+                let t = (v.max(lo * 1e-3) / lo).ln() / (hi / lo).ln();
+                (f64::from(self.min) + t * f64::from(self.max - self.min)).round()
+            }
+        };
+        (pos as i64).clamp(self.min.into(), self.max.into()) as i32
+    }
+
     fn show(&self, pos: i32) -> String {
-        let v = f64::from(pos) * self.step;
+        let v = self.value(pos);
         let digits = if self.step.fract() == 0.0 {
             0
         } else if (self.step * 10.0).fract() == 0.0 {
@@ -224,7 +250,7 @@ impl Slider {
         if !v.is_finite() {
             return None;
         }
-        Some(((v / self.step).round() as i64).clamp(self.min.into(), self.max.into()) as i32)
+        Some(self.position(v))
     }
 
     /// The accessible name of the number box.
@@ -257,6 +283,17 @@ struct Tab {
     reset: fn(&mut Settings, &Settings),
 }
 
+/// Far distance slider positions: enough that every whole % from 50 to 200
+/// has one (2 % apart at the top).
+const FAR_STEPS: i32 = 300;
+
+fn far_slider() -> &'static Slider {
+    match slider(108) {
+        Some(sl) => sl,
+        None => unreachable!("the Far distance slider is in SNOW_ROWS"),
+    }
+}
+
 fn pct(v: f64) -> i32 {
     (v * 100.0).round() as i32
 }
@@ -269,11 +306,12 @@ const SNOW_ROWS: &[Row] = &[
         id: 100,
         label: "Amount of snow",
         unit: "%",
-        min: (range::DENSITY.0 * 100.0) as i32,
-        max: (range::DENSITY.1 * 100.0) as i32,
+        min: (range::AMOUNT.0 * 100.0) as i32,
+        max: (range::AMOUNT.1 * 100.0) as i32,
         step: 1.0,
-        get: |s| pct(s.snow.density),
-        set: |s, v| s.snow.density = f64::from(v) / 100.0,
+        log: None,
+        get: |s| pct(s.snow.amount),
+        set: |s, v| s.snow.amount = f64::from(v) / 100.0,
     }),
     Row::Slider(Slider {
         id: 101,
@@ -282,6 +320,7 @@ const SNOW_ROWS: &[Row] = &[
         min: (range::SIZE.0 * 100.0) as i32,
         max: (range::SIZE.1 * 100.0) as i32,
         step: 1.0,
+        log: None,
         get: |s| pct(s.snow.size),
         set: |s, v| s.snow.size = f64::from(v) / 100.0,
     }),
@@ -292,6 +331,7 @@ const SNOW_ROWS: &[Row] = &[
         min: 0,
         max: 100,
         step: 1.0,
+        log: None,
         get: |s| pct(s.snow.opacity),
         set: |s, v| s.snow.opacity = f64::from(v) / 100.0,
     }),
@@ -302,6 +342,7 @@ const SNOW_ROWS: &[Row] = &[
         min: (range::FALL_SPEED.0 * 100.0) as i32,
         max: (range::FALL_SPEED.1 * 100.0) as i32,
         step: 1.0,
+        log: None,
         get: |s| pct(s.snow.fall_speed),
         set: |s, v| s.snow.fall_speed = f64::from(v) / 100.0,
     }),
@@ -312,20 +353,23 @@ const SNOW_ROWS: &[Row] = &[
         min: 0,
         max: 200,
         step: 1.0,
+        log: None,
         get: |s| pct(s.snow.sway),
         set: |s, v| s.snow.sway = f64::from(v) / 100.0,
     }),
-    // Realistic only: 100 % draws every flake; less skips its faintest, mostly
-    // far flakes, which are most of its GPU work (core::particles::faint_cut).
+    // Realistic only: how far into the snow one sees, 100 % = as designed, on
+    // a log scale with 100 % in the middle. Far flakes are most of Realistic's
+    // GPU work (core::particles::far_limits).
     Row::Slider(Slider {
         id: 108,
-        label: "Faint distant snow",
+        label: "Far distance",
         unit: "%",
         min: 0,
-        max: 100,
+        max: FAR_STEPS,
         step: 1.0,
-        get: |s| pct(s.snow.faint),
-        set: |s, v| s.snow.faint = f64::from(v) / 100.0,
+        log: Some((range::FAR.0 * 100.0, range::FAR.1 * 100.0)),
+        get: |s| far_slider().position(s.snow.far * 100.0),
+        set: |s, v| s.snow.far = far_slider().value(v) / 100.0,
     }),
     Row::Combo(ID_PLACEMENT, "Snow falls"),
     Row::Slider(Slider {
@@ -335,6 +379,7 @@ const SNOW_ROWS: &[Row] = &[
         min: 0,
         max: 100,
         step: 1.0,
+        log: None,
         get: |s| pct(s.coverage),
         set: |s, v| s.coverage = f64::from(v) / 100.0,
     }),
@@ -350,6 +395,7 @@ const WIND_ROWS: &[Row] = &[
         min: range::WIND_STRENGTH.0 as i32,
         max: range::WIND_STRENGTH.1 as i32,
         step: 1.0,
+        log: None,
         get: |s| s.wind.strength.round() as i32,
         set: |s, v| s.wind.strength = f64::from(v),
     }),
@@ -360,6 +406,7 @@ const WIND_ROWS: &[Row] = &[
         min: range::GUSTS.0 as i32,
         max: range::GUSTS.1 as i32,
         step: 1.0,
+        log: None,
         get: |s| s.wind.gusts_per_minute.round() as i32,
         set: |s, v| s.wind.gusts_per_minute = f64::from(v),
     }),
@@ -371,6 +418,7 @@ const WIND_ROWS: &[Row] = &[
         min: (range::GUST_SECONDS.0 * 2.0) as i32,
         max: (range::GUST_SECONDS.1 * 2.0) as i32,
         step: 0.5,
+        log: None,
         get: |s| (s.wind.gust_seconds * 2.0).round() as i32,
         set: |s, v| s.wind.gust_seconds = f64::from(v) / 2.0,
     }),
@@ -381,6 +429,7 @@ const WIND_ROWS: &[Row] = &[
         min: 0,
         max: 200,
         step: 1.0,
+        log: None,
         get: |s| pct(s.wind.randomness),
         set: |s, v| s.wind.randomness = f64::from(v) / 100.0,
     }),
@@ -397,6 +446,7 @@ macro_rules! drift_rows {
                 min: 0,
                 max: 100,
                 step: 1.0,
+                log: None,
                 get: |s| (s.$($layer).+.opacity * 100.0).round() as i32,
                 set: |s, v| s.$($layer).+.opacity = v as f32 / 100.0,
             }),
@@ -407,6 +457,7 @@ macro_rules! drift_rows {
                 min: range::DRIFT_HEIGHT.0 as i32,
                 max: range::DRIFT_HEIGHT.1 as i32,
                 step: 1.0,
+                log: None,
                 get: |s| s.$($layer).+.height_min.round() as i32,
                 set: |s, v| {
                     let l = &mut s.$($layer).+;
@@ -421,6 +472,7 @@ macro_rules! drift_rows {
                 min: range::DRIFT_HEIGHT.0 as i32,
                 max: range::DRIFT_HEIGHT.1 as i32,
                 step: 1.0,
+                log: None,
                 get: |s| s.$($layer).+.height_max.round() as i32,
                 set: |s, v| {
                     let l = &mut s.$($layer).+;
@@ -435,6 +487,7 @@ macro_rules! drift_rows {
                 min: range::DRIFT_NOISE.0 as i32,
                 max: range::DRIFT_NOISE.1 as i32,
                 step: 1.0,
+                log: None,
                 get: |s| s.$($layer).+.noise_height.round() as i32,
                 set: |s, v| s.$($layer).+.noise_height = v as f32,
             }),
@@ -454,6 +507,7 @@ const SPINDRIFT_ROWS: &[Row] = &[
         min: 0,
         max: 300,
         step: 1.0,
+        log: None,
         get: |s| pct(s.pile.spindrift),
         set: |s, v| s.pile.spindrift = f64::from(v) / 100.0,
     }),
@@ -478,6 +532,7 @@ const PILE_ROWS: &[Row] = &[
         min: 4,
         max: 200,
         step: 1.0,
+        log: None,
         get: |s| s.pile.params.max_depth.round() as i32,
         set: |s, v| {
             s.pile.params.max_depth = f64::from(v);
@@ -491,6 +546,7 @@ const PILE_ROWS: &[Row] = &[
         min: 0,
         max: 200,
         step: 1.0,
+        log: None,
         get: |s| s.pile.min_depth.round() as i32,
         set: |s, v| {
             s.pile.min_depth = f64::from(v);
@@ -504,6 +560,7 @@ const PILE_ROWS: &[Row] = &[
         min: 0,
         max: 20,
         step: 1.0,
+        log: None,
         get: |s| s.pile.params.growth.round() as i32,
         set: |s, v| s.pile.params.growth = f64::from(v),
     }),
@@ -514,6 +571,7 @@ const PILE_ROWS: &[Row] = &[
         min: 0,
         max: 20,
         step: 1.0,
+        log: None,
         get: |s| s.pile.params.melt_rate.round() as i32,
         set: |s, v| s.pile.params.melt_rate = f64::from(v),
     }),
@@ -524,6 +582,7 @@ const PILE_ROWS: &[Row] = &[
         min: 0,
         max: 10,
         step: 1.0,
+        log: None,
         get: |s| s.pile.params.erosion.round() as i32,
         set: |s, v| s.pile.params.erosion = f64::from(v),
     }),
@@ -536,6 +595,7 @@ const PILE_ROWS: &[Row] = &[
         min: range::WINDOW_DEPTH.0 as i32,
         max: range::WINDOW_DEPTH.1 as i32,
         step: 1.0,
+        log: None,
         get: |s| s.pile.window_max_depth.round() as i32,
         set: |s, v| s.pile.window_max_depth = f64::from(v),
     }),
@@ -546,6 +606,7 @@ const PILE_ROWS: &[Row] = &[
         min: 0,
         max: 10,
         step: 1.0,
+        log: None,
         get: |s| s.pile.window_erosion.round() as i32,
         set: |s, v| s.pile.window_erosion = f64::from(v),
     }),
@@ -562,6 +623,7 @@ const SANTA_ROWS: &[Row] = &[
         min: 1,
         max: 120,
         step: 0.5,
+        log: None,
         get: |s| (s.santa.params.interval * 2.0).round().max(1.0) as i32,
         set: |s, v| s.santa.params.interval = f64::from(v) / 2.0,
     }),
@@ -573,6 +635,7 @@ const SANTA_ROWS: &[Row] = &[
         min: (santa_limits::SPEED.0 / 10.0) as i32,
         max: (santa_limits::SPEED.1 / 10.0) as i32,
         step: 10.0,
+        log: None,
         get: |s| (s.santa.params.speed / 10.0).round() as i32,
         set: |s, v| s.santa.params.speed = f64::from(v) * 10.0,
     }),
@@ -583,6 +646,7 @@ const SANTA_ROWS: &[Row] = &[
         min: 0,
         max: (santa_limits::WIND.1 * 100.0) as i32,
         step: 1.0,
+        log: None,
         get: |s| pct(s.santa.params.wind),
         set: |s, v| s.santa.params.wind = f64::from(v) / 100.0,
     }),
@@ -593,6 +657,7 @@ const SANTA_ROWS: &[Row] = &[
         min: (santa_limits::SIZE.0 * 100.0) as i32,
         max: (santa_limits::SIZE.1 * 100.0) as i32,
         step: 1.0,
+        log: None,
         get: |s| pct(s.santa.params.size_min),
         set: |s, v| {
             s.santa.params.size_min = f64::from(v) / 100.0;
@@ -606,6 +671,7 @@ const SANTA_ROWS: &[Row] = &[
         min: (santa_limits::SIZE.0 * 100.0) as i32,
         max: (santa_limits::SIZE.1 * 100.0) as i32,
         step: 1.0,
+        log: None,
         get: |s| pct(s.santa.params.size_max),
         set: |s, v| {
             s.santa.params.size_max = f64::from(v) / 100.0;
@@ -619,6 +685,7 @@ const SANTA_ROWS: &[Row] = &[
         min: 0,
         max: 100,
         step: 1.0,
+        log: None,
         get: |s| pct(s.santa.front_snow),
         set: |s, v| s.santa.front_snow = f64::from(v) / 100.0,
     }),
@@ -3436,6 +3503,28 @@ mod tests {
         let speed = slider(141).unwrap();
         assert_eq!(speed.show(20), "200");
         assert_eq!(speed.parse("204"), Some(20));
+    }
+
+    #[test]
+    fn far_distance_slider_is_centred_and_keeps_whole_percents() {
+        let far = far_slider();
+        assert_eq!(far.show(FAR_STEPS / 2), "100");
+        assert_eq!(far.show(0), "50");
+        assert_eq!(far.show(FAR_STEPS), "200");
+        for pct in 50..=200 {
+            let shown: i32 = far.show(far.position(f64::from(pct))).parse().unwrap();
+            assert!((shown - pct).abs() <= 1, "{pct} {shown}");
+        }
+        for v in [0.68, 0.8, 1.0, 1.15, 1.44, 2.0] {
+            let mut s = Settings::default();
+            s.snow.far = v;
+            let pos = (far.get)(&s);
+            assert_eq!(far.show(pos), format!("{}", (v * 100.0).round()));
+            (far.set)(&mut s, pos);
+            assert!((s.snow.far - v).abs() < 0.006, "{v} {}", s.snow.far);
+        }
+        assert_eq!(far.parse("1000"), Some(FAR_STEPS));
+        assert_eq!(far.parse("0"), Some(0));
     }
 
     #[test]
