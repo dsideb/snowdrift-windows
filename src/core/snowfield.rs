@@ -45,6 +45,9 @@ pub struct SnowParams {
     /// Realistic: Far distance, how far into the snow one sees (0.5..2, 1 =
     /// as designed; core::particles::far_limits). 2 draws every flake.
     pub far: f64,
+    /// Realistic: Near distance, how close the nearest flakes come (0.5..2,
+    /// × particles::Z_NEAR, 1 = as designed).
+    pub near: f64,
     pub style: Style,
 }
 
@@ -57,6 +60,7 @@ impl Default for SnowParams {
             sway: 1.0,
             opacity: 1.0,
             far: 1.0,
+            near: 1.0,
             style: Style::Classic,
         }
     }
@@ -74,6 +78,10 @@ pub fn sanitize(p: SnowParams) -> SnowParams {
         opacity: finite(p.opacity, d.opacity).clamp(0.0, 1.0),
         far: finite(p.far, d.far)
             .clamp(super::particles::FAR_RANGE.0, super::particles::FAR_RANGE.1),
+        near: finite(p.near, d.near).clamp(
+            super::particles::NEAR_RANGE.0,
+            super::particles::NEAR_RANGE.1,
+        ),
         style: p.style,
     }
 }
@@ -232,6 +240,7 @@ mod tests {
             sway: -1.0,
             opacity: 2.0,
             far: -3.0,
+            near: 9.0,
             style: Style::Realistic,
         });
         assert_eq!(p.amount, 0.8);
@@ -240,6 +249,7 @@ mod tests {
         assert_eq!(p.sway, 0.0);
         assert_eq!(p.opacity, 1.0);
         assert_eq!(p.far, 0.5);
+        assert_eq!(p.near, 2.0);
     }
 
     #[test]

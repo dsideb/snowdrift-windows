@@ -283,7 +283,7 @@ struct Tab {
     reset: fn(&mut Settings, &Settings),
 }
 
-/// Far distance slider positions: enough that every whole % from 50 to 200
+/// Near and Far distance slider positions: enough that every whole % from 50 to 200
 /// has one (2 % apart at the top).
 const FAR_STEPS: i32 = 300;
 
@@ -291,6 +291,13 @@ fn far_slider() -> &'static Slider {
     match slider(108) {
         Some(sl) => sl,
         None => unreachable!("the Far distance slider is in SNOW_ROWS"),
+    }
+}
+
+fn near_slider() -> &'static Slider {
+    match slider(109) {
+        Some(sl) => sl,
+        None => unreachable!("the Near distance slider is in SNOW_ROWS"),
     }
 }
 
@@ -356,6 +363,20 @@ const SNOW_ROWS: &[Row] = &[
         log: None,
         get: |s| pct(s.snow.sway),
         set: |s, v| s.snow.sway = f64::from(v) / 100.0,
+    }),
+    // Realistic only: how close the nearest (biggest, most blurred) flakes
+    // come, 100 % = 1.05 m, on a log scale with 100 % in the middle
+    // (core::particles::Z_NEAR).
+    Row::Slider(Slider {
+        id: 109,
+        label: "Near distance",
+        unit: "%",
+        min: 0,
+        max: FAR_STEPS,
+        step: 1.0,
+        log: Some((range::NEAR.0 * 100.0, range::NEAR.1 * 100.0)),
+        get: |s| near_slider().position(s.snow.near * 100.0),
+        set: |s, v| s.snow.near = near_slider().value(v) / 100.0,
     }),
     // Realistic only: how far into the snow one sees, 100 % = as designed, on
     // a log scale with 100 % in the middle. Far flakes are most of Realistic's
@@ -993,7 +1014,7 @@ fn enabled(id: i32, s: &Settings) -> bool {
         131 => s.pile.windows && wind,
         105 => s.placement == Placement::AboveWindows,
         106 => s.snow.style == Style::Classic,
-        108 => s.snow.style == Style::Realistic,
+        108 | 109 => s.snow.style == Style::Realistic,
         142 => s.santa.enabled && wind,
         140..=145 | ID_SANTA_MONITORS => s.santa.enabled,
         _ => true,
@@ -3525,6 +3546,19 @@ mod tests {
         }
         assert_eq!(far.parse("1000"), Some(FAR_STEPS));
         assert_eq!(far.parse("0"), Some(0));
+    }
+
+    #[test]
+    fn near_distance_slider_is_centred() {
+        let near = near_slider();
+        assert_eq!(near.show(FAR_STEPS / 2), "100");
+        assert_eq!(
+            (near.show(0), near.show(FAR_STEPS)),
+            ("50".into(), "200".into())
+        );
+        let mut s = Settings::default();
+        (near.set)(&mut s, near.position(150.0));
+        assert!((s.snow.near - 1.5).abs() < 0.006);
     }
 
     #[test]

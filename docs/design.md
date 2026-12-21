@@ -380,6 +380,15 @@ off within 3 s.
   (Snug at home 1.00 to 0.52 W) and Blizzard hygge went from 25 to 30 fps
   (2.55 to 1.43 W); GPU work rises about with the flakes drawn: 1.5x at
   115 %, 4x at 200 %.
+- Realistic's "Near distance" (Snow tab, Realistic only, 50 to 200 %, log
+  slider with 100 % in the middle, kept per style and in presets) sets how
+  close the nearest flakes come: 100 % = 1.05 m (`Z_NEAR`). The flakes and
+  the 96 depth bins reach from 0.525 m (`Z_MIN`), whatever the setting, and
+  the shader skips flakes nearer than it (`u_pt_range.z`), so a change never
+  moves the flakes at other depths. Near flakes are still thinned: 30 % at
+  the near distance, all from 2.4 times it (`u_pt_range.w`). Fog and focus
+  stay as they are. By simulation, Realistic's pixel work is about +10 % at
+  50 % (biggest flakes about 100 px) and -20 % at 200 %.
 - "Amount of snow" (1 to 100 %) sets the flake count as count(old 80 %) x
   amount^1.5 (`particles::flakes_per_mpx`), so the lower part of the slider
   is very light snow and the defaults sit near the middle (51 % Realistic,
