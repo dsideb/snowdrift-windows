@@ -231,8 +231,8 @@ pub(super) fn slider_changed(tb: HWND, old: i32, new: i32) {
         let _ = UiaRaiseAutomationPropertyChangedEvent(
             &p,
             UIA_RangeValueValuePropertyId,
-            &VARIANT::from(f64::from(old) * sl.step),
-            &VARIANT::from(f64::from(new) * sl.step),
+            &VARIANT::from(sl.value(old)),
+            &VARIANT::from(sl.value(new)),
         );
     }
 }
@@ -553,13 +553,13 @@ impl IValueProvider_Impl for Element_Impl {
 impl IRangeValueProvider_Impl for Element_Impl {
     fn SetValue(&self, val: f64) -> Result<()> {
         let (sl, _) = self.slider()?;
-        self.move_to(sl, (val / sl.step).round() as i32);
+        self.move_to(sl, sl.position(val));
         Ok(())
     }
 
     fn Value(&self) -> Result<f64> {
         let (sl, pos) = self.slider()?;
-        Ok(f64::from(pos) * sl.step)
+        Ok(sl.value(pos))
     }
 
     fn IsReadOnly(&self) -> Result<BOOL> {
@@ -568,12 +568,12 @@ impl IRangeValueProvider_Impl for Element_Impl {
 
     fn Maximum(&self) -> Result<f64> {
         let (sl, _) = self.slider()?;
-        Ok(f64::from(sl.max) * sl.step)
+        Ok(sl.value(sl.max))
     }
 
     fn Minimum(&self) -> Result<f64> {
         let (sl, _) = self.slider()?;
-        Ok(f64::from(sl.min) * sl.step)
+        Ok(sl.value(sl.min))
     }
 
     fn LargeChange(&self) -> Result<f64> {

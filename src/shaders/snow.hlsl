@@ -481,7 +481,8 @@ cbuffer Particles : register(b4) {
   float4 u_pt_hist[XS_HISTORY / 4]; // spawn history ring: flakes per million px that entered in each slot
   float4 u_pt_motion;        // Classic sway clock (s, wrapped at XS_SWAY_PERIOD), Snow opacity (0..1),
                              // flakes drawn (instances, set by gpu.rs), Realistic's
-                             // faint-flake cut (peak opacity; core::particles::faint_cut)
+                             // faint-flake cut (peak opacity; core::particles::far_limits)
+  float4 u_pt_range;         // Realistic's farthest depth (m, 0 = none), share of it fading out
 };
 
 // Outlines of big, sharp flakes (core::flake_shapes): coverage tiles with
@@ -637,6 +638,12 @@ bool xs_flake(uint iid, out XsFlake f) {
 
   float fog = 1.0 - exp(-(z - XS_Z_NEAR) / XS_FOG_DIST);
   float energy = XS_OPACITY * (0.72 + 0.28 * frac(h3.z * 7.13 + h1.x * 3.7)) * (1.0 - XS_FOG_LOSS * fog);
+  // Far distance below the cut's reach: flakes end at a depth, fading out.
+  if (u_pt_range.x > 0.0) {
+    float fade = saturate((u_pt_range.x - z) / (u_pt_range.y * u_pt_range.x));
+    if (fade <= 0.0) return false;
+    energy *= fade;
+  }
   // Blurred near flakes keep more light (bright bokeh).
   float spread = (coc + 0.5 * len) / max(dpx, 0.5);
   float fore = saturate((XS_FOCUS - z) / XS_FOCUS * 2.5);
@@ -651,7 +658,7 @@ bool xs_flake(uint iid, out XsFlake f) {
   float disc = saturate((coc - 6.0) / 10.0) * (z < XS_FOCUS ? 1.0 : 0.0);
   // Its light spread over the blur and along the streak.
   float peak = energy * XS_FILL * min(1.0, dpx * dpx / (8.0 * sigma2)) * (2.5066 * sigma / (2.5066 * sigma + len));
-  if (max(peak, energy * shape) < u_pt_motion.w) return false; // Faint distant snow
+  if (max(peak, energy * shape) < u_pt_motion.w) return false; // Far distance
 
   float ext = 2.5 * sigma + 1.0;
   if (shape > 0.0) ext = max(ext, 0.5 * dpx + 1.5);

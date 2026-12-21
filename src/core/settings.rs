@@ -7,10 +7,17 @@
 
 use super::heightmap::{PileParams, sanitize_pile};
 use super::layers::Placement;
+use super::particles;
 use super::santa::{SantaParams, sanitize_santa};
 use super::snowfield::{SnowParams, Style, sanitize};
 use super::spindrift::{DriftLayer, HAZE, MAX_INTENSITY, STREAMS};
 use super::wind::{MAX_RANDOMNESS, WindParams};
+
+/// Written to every settings file. 2 (0.17): Amount of snow on its new
+/// scale (`{style}-amount`, was `{style}-density`) and Far distance (`{style}-
+/// far-distance`, was `{style}-faint-snow`); older files' keys still load,
+/// converted.
+pub const SETTINGS_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
@@ -227,8 +234,8 @@ impl Default for PileSettings {
 /// set for that style. The monitors are shared.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StyleSettings {
-    /// Amount of snow.
-    pub density: f64,
+    /// Amount of snow, 0..1 (snowfield::SnowParams::amount).
+    pub amount: f64,
     pub size: f64,
     pub fall_speed: f64,
     /// Used by Classic only.
@@ -236,8 +243,8 @@ pub struct StyleSettings {
     pub placement: Placement,
     pub coverage: f64,
     pub opacity: f64,
-    /// Faint distant snow, 0..1. Used by Realistic only.
-    pub faint: f64,
+    /// Far distance (snowfield::SnowParams::far). Used by Realistic only.
+    pub far: f64,
 }
 
 impl StyleSettings {
@@ -245,24 +252,24 @@ impl StyleSettings {
     pub fn defaults(style: Style) -> Self {
         match style {
             Style::Classic => Self {
-                density: 0.26,
+                amount: 0.53,
                 size: 1.0,
                 fall_speed: 0.95,
                 sway: 1.0,
                 placement: Placement::Desktop,
                 coverage: 0.25,
                 opacity: 1.0,
-                faint: 0.25,
+                far: 1.0,
             },
             Style::Realistic => Self {
-                density: 0.25,
+                amount: 0.51,
                 size: 0.9,
                 fall_speed: 0.8,
                 sway: 1.0,
                 placement: Placement::Desktop,
                 coverage: 0.25,
                 opacity: 1.0,
-                faint: 0.25,
+                far: 1.0,
             },
         }
     }
@@ -319,9 +326,10 @@ impl Default for Settings {
 
 /// Ranges shown by the settings window; values are clamped to them on load.
 pub mod range {
-    pub const DENSITY: (f64, f64) = (0.05, 1.0);
+    pub const AMOUNT: (f64, f64) = (0.01, 1.0);
     pub const SIZE: (f64, f64) = (0.25, 3.0);
-    pub const FALL_SPEED: (f64, f64) = (0.2, 3.0);
+    pub const FALL_SPEED: (f64, f64) = (0.01, 2.0);
+    pub const FAR: (f64, f64) = crate::core::particles::FAR_RANGE;
     pub const WIND_STRENGTH: (f64, f64) = (0.0, 200.0);
     pub const GUSTS: (f64, f64) = (0.0, 10.0);
     pub const PILE_MIN_DEPTH: (f64, f64) = (0.0, 400.0);
@@ -349,26 +357,26 @@ impl Settings {
     /// The current style's Snow tab values, as they are now.
     pub fn style_settings(&self) -> StyleSettings {
         StyleSettings {
-            density: self.snow.density,
+            amount: self.snow.amount,
             size: self.snow.size,
             fall_speed: self.snow.fall_speed,
             sway: self.snow.sway,
             placement: self.placement,
             coverage: self.coverage,
             opacity: self.snow.opacity,
-            faint: self.snow.faint,
+            far: self.snow.far,
         }
     }
 
     fn load_style(&mut self, v: StyleSettings) {
-        self.snow.density = v.density;
+        self.snow.amount = v.amount;
         self.snow.size = v.size;
         self.snow.fall_speed = v.fall_speed;
         self.snow.sway = v.sway;
         self.placement = v.placement;
         self.coverage = v.coverage;
         self.snow.opacity = v.opacity;
-        self.snow.faint = v.faint;
+        self.snow.far = v.far;
     }
 
     /// Another snow style: the current one keeps its values, the new one's
@@ -394,7 +402,7 @@ impl Settings {
         };
         let d = Settings::default();
         let s = &mut self.snow;
-        s.density = clamp(s.density, range::DENSITY, d.snow.density);
+        s.amount = clamp(s.amount, range::AMOUNT, d.snow.amount);
         s.size = clamp(s.size, range::SIZE, d.snow.size);
         s.fall_speed = clamp(s.fall_speed, range::FALL_SPEED, d.snow.fall_speed);
         *s = sanitize(*s);
@@ -432,13 +440,13 @@ impl Settings {
         for style in STYLES {
             let dv = StyleSettings::defaults(style);
             let v = &mut self.styles[style_index(style)];
-            v.density = clamp(v.density, range::DENSITY, dv.density);
+            v.amount = clamp(v.amount, range::AMOUNT, dv.amount);
             v.size = clamp(v.size, range::SIZE, dv.size);
             v.fall_speed = clamp(v.fall_speed, range::FALL_SPEED, dv.fall_speed);
             v.sway = clamp(v.sway, (0.0, 2.0), dv.sway);
             v.coverage = clamp(v.coverage, (0.0, 1.0), dv.coverage);
             v.opacity = clamp(v.opacity, (0.0, 1.0), dv.opacity);
-            v.faint = clamp(v.faint, (0.0, 1.0), dv.faint);
+            v.far = clamp(v.far, range::FAR, dv.far);
         }
         self.styles[style_index(self.snow.style)] = self.style_settings();
         self.santa.params = sanitize_santa(self.santa.params);
@@ -466,22 +474,22 @@ impl Settings {
                 };
                 let k = style_key(st);
                 format!(
-                    "{k}-density = {}\n\
+                    "{k}-amount = {}\n\
                      {k}-snow-size = {}\n\
                      {k}-fall-speed = {}\n\
                      {k}-sway = {}\n\
                      {k}-snow-placement = {}\n\
                      {k}-coverage = {}\n\
                      {k}-opacity = {}\n\
-                     {k}-faint-snow = {}\n",
-                    v.density,
+                     {k}-far-distance = {}\n",
+                    v.amount,
                     v.size,
                     v.fall_speed,
                     v.sway,
                     placement_text(v.placement),
                     v.coverage,
                     v.opacity,
-                    v.faint
+                    v.far
                 )
             })
             .collect();
@@ -509,6 +517,7 @@ impl Settings {
         let haze = drift("haze", &p.haze);
         format!(
             "# Snowdrift settings. Edited by the settings window; safe to edit by hand.\n\
+             settings-version = {SETTINGS_VERSION}\n\
              style = {style}\n\
              {styles}\
              wind = {}\n\
@@ -579,6 +588,10 @@ impl Settings {
 
     pub fn from_text(text: &str) -> Self {
         let mut o = Settings::default();
+        // Per style: Amount of snow and Far distance as read (new keys, then
+        // the old keys they replace).
+        let mut new_keys: [(Option<f64>, Option<f64>); 2] = [(None, None); 2];
+        let mut old_keys: [(Option<f64>, Option<f64>); 2] = [(None, None); 2];
         for line in text.lines() {
             let line = line.trim();
             // The saved presets follow, in sections of their own.
@@ -617,9 +630,15 @@ impl Settings {
                         "sway" => set(&mut v.sway, num(value)),
                         "snow-placement" => set(&mut v.placement, parse_placement(value)),
                         "coverage" => set(&mut v.coverage, num(value)),
-                        "density" => set(&mut v.density, num(value)),
+                        "amount" => set(&mut new_keys[style_index(st)].0, num(value).map(Some)),
+                        "far-distance" => {
+                            set(&mut new_keys[style_index(st)].1, num(value).map(Some))
+                        }
                         "opacity" => set(&mut v.opacity, num(value)),
-                        "faint-snow" => set(&mut v.faint, num(value)),
+                        // Keys of settings files before version 2, on their
+                        // old scales: a new key wins over them.
+                        "density" => set(&mut old_keys[style_index(st)].0, num(value).map(Some)),
+                        "faint-snow" => set(&mut old_keys[style_index(st)].1, num(value).map(Some)),
                         _ => {}
                     }
                 }
@@ -678,6 +697,16 @@ impl Settings {
                 }
                 "paused" => set(&mut o.paused, flag(value)),
                 _ => {}
+            }
+        }
+        for (i, v) in o.styles.iter_mut().enumerate() {
+            let (amount, far) = new_keys[i];
+            let (density, faint) = old_keys[i];
+            if let Some(a) = amount.or(density.map(particles::amount_from_density)) {
+                v.amount = a;
+            }
+            if let Some(f) = far.or(faint.map(particles::far_from_faint)) {
+                v.far = f;
             }
         }
         o.load_style(o.styles[style_index(o.snow.style)]);
@@ -832,22 +861,22 @@ impl BuiltIn {
 /// "Silent Night": sparse Classic snow swaying in a steady breeze, Santa on.
 const SILENT_NIGHT: &str = "\
 style = classic\n\
-classic-density = 0.13\n\
+classic-amount = 0.35\n\
 classic-snow-size = 1\n\
 classic-fall-speed = 1.1\n\
 classic-sway = 1.15\n\
 classic-snow-placement = desktop\n\
 classic-coverage = 0.25\n\
 classic-opacity = 0.88\n\
-classic-faint-snow = 0.25\n\
-realistic-density = 0.2\n\
+classic-far-distance = 1\n\
+realistic-amount = 0.44\n\
 realistic-snow-size = 0.9\n\
 realistic-fall-speed = 0.3\n\
 realistic-sway = 1\n\
 realistic-snow-placement = desktop\n\
 realistic-coverage = 0.25\n\
 realistic-opacity = 1\n\
-realistic-faint-snow = 0.25\n\
+realistic-far-distance = 1\n\
 wind = true\n\
 wind-strength = 80\n\
 gusts-per-minute = 4\n\
@@ -886,22 +915,22 @@ enabled-on-monitors = all\n\
 /// "Snug at home": close to the defaults, in the Realistic style, Santa 75-110 %.
 const SNUG_AT_HOME: &str = "\
 style = realistic\n\
-classic-density = 0.26\n\
+classic-amount = 0.53\n\
 classic-snow-size = 1\n\
 classic-fall-speed = 0.95\n\
 classic-sway = 1\n\
 classic-snow-placement = desktop\n\
 classic-coverage = 0.25\n\
 classic-opacity = 1\n\
-classic-faint-snow = 0.25\n\
-realistic-density = 0.26\n\
+classic-far-distance = 1\n\
+realistic-amount = 0.53\n\
 realistic-snow-size = 0.9\n\
 realistic-fall-speed = 0.8\n\
 realistic-sway = 1\n\
 realistic-snow-placement = desktop\n\
 realistic-coverage = 0.25\n\
 realistic-opacity = 1\n\
-realistic-faint-snow = 0.35\n\
+realistic-far-distance = 1.15\n\
 wind = true\n\
 wind-strength = 60\n\
 gusts-per-minute = 3\n\
@@ -940,22 +969,22 @@ enabled-on-monitors = all\n\
 /// "Snowed in": few, big, slow Realistic flakes in a light wind, no Santa.
 const SNOWED_IN: &str = "\
 style = realistic\n\
-classic-density = 0.45\n\
+classic-amount = 0.75\n\
 classic-snow-size = 1.4\n\
 classic-fall-speed = 0.95\n\
 classic-sway = 1\n\
 classic-snow-placement = desktop\n\
 classic-coverage = 0.25\n\
 classic-opacity = 1\n\
-classic-faint-snow = 0.25\n\
-realistic-density = 0.15\n\
+classic-far-distance = 1\n\
+realistic-amount = 0.38\n\
 realistic-snow-size = 1.45\n\
 realistic-fall-speed = 0.4\n\
 realistic-sway = 1\n\
 realistic-snow-placement = desktop\n\
 realistic-coverage = 0.25\n\
 realistic-opacity = 1\n\
-realistic-faint-snow = 0.25\n\
+realistic-far-distance = 1\n\
 wind = true\n\
 wind-strength = 48\n\
 gusts-per-minute = 3\n\
@@ -994,22 +1023,22 @@ enabled-on-monitors = all\n\
 /// "Blizzard hygge": dense, big Realistic snow in strong, gusty wind, no Santa.
 const BLIZZARD_HYGGE: &str = "\
 style = realistic\n\
-classic-density = 0.45\n\
+classic-amount = 0.75\n\
 classic-snow-size = 1.4\n\
 classic-fall-speed = 0.95\n\
 classic-sway = 1\n\
 classic-snow-placement = desktop\n\
 classic-coverage = 0.25\n\
 classic-opacity = 1\n\
-classic-faint-snow = 0.25\n\
-realistic-density = 0.88\n\
+classic-far-distance = 1\n\
+realistic-amount = 1\n\
 realistic-snow-size = 1.5\n\
 realistic-fall-speed = 0.93\n\
 realistic-sway = 1\n\
 realistic-snow-placement = desktop\n\
 realistic-coverage = 0.25\n\
 realistic-opacity = 1\n\
-realistic-faint-snow = 0.1\n\
+realistic-far-distance = 0.8\n\
 wind = true\n\
 wind-strength = 90\n\
 gusts-per-minute = 5\n\
@@ -1166,7 +1195,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let mut s = Settings::default();
-        s.snow.density = 0.8;
+        s.snow.amount = 0.8;
         s.snow.size = 1.5;
         s.snow.sway = 0.6;
         s.snow.opacity = 0.7;
@@ -1255,9 +1284,12 @@ mod tests {
             (d.santa.params.size_min, d.santa.params.size_max),
             (0.6, 1.1)
         );
-        assert_eq!((d.snow.density, d.snow.fall_speed), (0.26, 0.95));
+        assert_eq!((d.snow.amount, d.snow.fall_speed), (0.53, 0.95));
         let r = StyleSettings::defaults(Style::Realistic);
-        assert_eq!((r.density, r.size, r.fall_speed), (0.25, 0.9, 0.8));
+        assert_eq!(
+            (r.amount, r.size, r.fall_speed, r.far),
+            (0.51, 0.9, 0.8, 1.0)
+        );
         assert_eq!(d.pile.min_depth, 14.0);
         assert_eq!(d.pile.params.melt_rate, 2.0);
         assert_eq!(d.pile.params.erosion, 2.0);
@@ -1294,9 +1326,10 @@ mod tests {
     #[test]
     fn values_are_clamped_and_pairs_ordered() {
         let s = Settings::from_text(
-            "classic-density = 9\nclassic-snow-size = 15\nclassic-sway = -1\nclassic-coverage = 2\nframe-divisor = 0\nwind-strength = -5\n",
+            "classic-amount = 9\nclassic-fall-speed = 0.001\nclassic-snow-size = 15\nclassic-sway = -1\nclassic-coverage = 2\nframe-divisor = 0\nwind-strength = -5\n",
         );
-        assert_eq!(s.snow.density, 1.0);
+        assert_eq!(s.snow.amount, 1.0);
+        assert_eq!(s.snow.fall_speed, 0.01);
         assert_eq!(s.snow.size, 3.0);
         assert_eq!(s.snow.sway, 0.0);
         assert_eq!(s.coverage, 1.0);
@@ -1314,8 +1347,8 @@ mod tests {
     #[test]
     fn tolerates_spacing_and_comments() {
         let s =
-            Settings::from_text("  ; comment\n# other\n  classic-fall-speed=2.5  \r\nwind=off\r\n");
-        assert_eq!(s.snow.fall_speed, 2.5);
+            Settings::from_text("  ; comment\n# other\n  classic-fall-speed=1.5  \r\nwind=off\r\n");
+        assert_eq!(s.snow.fall_speed, 1.5);
         assert!(!s.wind.enabled);
     }
 
@@ -1324,20 +1357,20 @@ mod tests {
         let mut s = Settings::default();
         s.snow.size = 2.0;
         s.placement = Placement::AboveWindows;
-        s.snow.density = 0.8;
+        s.snow.amount = 0.8;
         s.switch_style(Style::Realistic);
         assert_eq!(
             s.style_settings(),
             StyleSettings::defaults(Style::Realistic)
         );
-        assert_eq!(s.snow.density, 0.25, "each style has its own amount");
+        assert_eq!(s.snow.amount, 0.51, "each style has its own amount");
         s.snow.fall_speed = 1.5;
         let s = Settings::from_text(&s.sanitized().to_text());
         assert_eq!(s.snow.fall_speed, 1.5);
         let mut s = s;
         s.switch_style(Style::Classic);
         assert_eq!((s.snow.size, s.placement), (2.0, Placement::AboveWindows));
-        assert_eq!(s.snow.density, 0.8);
+        assert_eq!(s.snow.amount, 0.8);
         s.reset_style();
         assert_eq!(s.style_settings(), StyleSettings::defaults(Style::Classic));
     }
@@ -1398,9 +1431,9 @@ mod tests {
     fn presets_keep_both_styles_and_monitors() {
         let mut p = Settings::default();
         p.switch_style(Style::Realistic);
-        p.snow.density = 0.7;
+        p.snow.amount = 0.7;
         p.switch_style(Style::Classic);
-        p.snow.density = 0.1;
+        p.snow.amount = 0.1;
         p.monitors = Monitors::display(2);
         p.santa.monitors = Monitors(1 | 1 << 2);
         let p = p.sanitized();
@@ -1408,11 +1441,11 @@ mod tests {
         let (_, back) = file_from_text(&text);
         let mut s = Settings::default();
         s.apply_preset(&back[0].settings);
-        assert_eq!(s.snow.density, 0.1);
+        assert_eq!(s.snow.amount, 0.1);
         assert_eq!(s.monitors, Monitors::display(2));
         assert_eq!(s.santa.monitors, Monitors(1 | 1 << 2));
         s.switch_style(Style::Realistic);
-        assert_eq!(s.snow.density, 0.7);
+        assert_eq!(s.snow.amount, 0.7);
     }
 
     #[test]
@@ -1493,7 +1526,7 @@ mod tests {
         let calm = BuiltIn::SilentNight.settings();
         assert_eq!(calm.snow.style, Style::Classic);
         assert!(calm.santa.enabled);
-        assert_eq!(calm.snow.density, 0.13);
+        assert_eq!(calm.snow.amount, 0.35);
         assert_eq!(calm.snow.opacity, 0.88);
         assert_eq!(calm.styles[classic].sway, 1.15);
         assert_eq!(calm.wind.gust_seconds, 6.5);
@@ -1502,8 +1535,8 @@ mod tests {
         assert_eq!(snug.snow.style, Style::Realistic);
         assert_eq!(snug.wind, d.wind);
         assert_eq!(snug.pile, d.pile);
-        assert_eq!(snug.snow.density, 0.26);
-        assert_eq!(snug.snow.faint, 0.35);
+        assert_eq!(snug.snow.amount, 0.53);
+        assert_eq!(snug.snow.far, 1.15);
 
         let snowed = BuiltIn::SnowedIn.settings();
         assert_eq!(snowed.snow.style, Style::Realistic);
@@ -1519,14 +1552,58 @@ mod tests {
         assert!(storm.wind.gusts_per_minute > d.wind.gusts_per_minute);
         assert!(storm.wind.gust_seconds > d.wind.gust_seconds);
         assert!(storm.wind.strength > d.wind.strength);
-        assert!(storm.snow.density > snug.snow.density && storm.snow.size > snug.snow.size);
-        assert_eq!(storm.snow.density, 0.88);
-        assert_eq!(storm.snow.faint, 0.1);
+        assert!(storm.snow.amount > snug.snow.amount && storm.snow.size > snug.snow.size);
+        assert_eq!(storm.snow.amount, 1.0);
+        assert_eq!(storm.snow.far, 0.8);
         assert_eq!(storm.wind.randomness, 0.86);
 
         for p in [&calm, &snug] {
             let sp = &p.santa.params;
             assert_eq!((sp.size_min, sp.size_max), (0.75, 1.1));
         }
+    }
+
+    #[test]
+    fn old_files_convert_and_new_keys_win() {
+        // A settings file from before version 2: old amount and faint snow
+        // keys, a fall speed above the new top.
+        let old = "style = realistic\nrealistic-density = 0.26\nrealistic-faint-snow = 0.35\n\
+                   realistic-fall-speed = 3\nclassic-density = 0.88\nclassic-faint-snow = 0.1\n";
+        let s = Settings::from_text(old);
+        assert!((s.snow.amount - 0.53).abs() < 0.005, "{}", s.snow.amount);
+        assert!((s.snow.far - 1.15).abs() < 1e-9);
+        assert_eq!(s.snow.fall_speed, 2.0);
+        let c = s.styles[style_index(Style::Classic)];
+        assert_eq!((c.amount, c.far), (1.0, 0.8));
+        assert!(Settings::has_unknown_keys(old));
+        // Saved again, only the new keys and the version are written.
+        let text = s.to_text();
+        assert!(text.starts_with("# Snowdrift settings."));
+        assert!(text.contains("settings-version = 2\n"));
+        assert!(
+            text.contains("realistic-amount = ")
+                && text.contains("realistic-far-distance = 1.15\n")
+        );
+        assert!(!text.contains("-density") && !text.contains("faint-snow"));
+        assert!(!Settings::has_unknown_keys(&text));
+        assert_eq!(Settings::from_text(&text), s);
+        // A new key wins over its old one, whichever comes first.
+        for t in [
+            "realistic-amount = 0.2\nrealistic-density = 0.9\nrealistic-far-distance = 1.5\nrealistic-faint-snow = 0\n",
+            "realistic-density = 0.9\nrealistic-amount = 0.2\nrealistic-faint-snow = 0\nrealistic-far-distance = 1.5\n",
+        ] {
+            let v = Settings::from_text(t).styles[style_index(Style::Realistic)];
+            assert_eq!((v.amount, v.far), (0.2, 1.5), "{t}");
+        }
+        // Out of range: the nearest limit.
+        let v = Settings::from_text("realistic-far-distance = 7\nclassic-far-distance = 0\n");
+        assert_eq!(v.styles[style_index(Style::Realistic)].far, 2.0);
+        assert_eq!(v.styles[style_index(Style::Classic)].far, 0.5);
+        // Saved presets convert the same way.
+        let file = "wind = true\n\n[preset]\nname = Mine\nstyle = realistic\nrealistic-density = 0.45\nrealistic-faint-snow = 0.25\n";
+        let (_, presets) = file_from_text(file);
+        let p = &presets[0];
+        assert!((p.settings.snow.amount - 0.75).abs() < 0.005);
+        assert_eq!(p.settings.snow.far, 1.0);
     }
 }

@@ -365,14 +365,30 @@ off within 3 s.
   a sharp flake's streak, with a slightly softer mip when they are spaced
   more than 2 px apart. "Render scale" (`--render-scale`) only scales the
   overlay; the desktop layer always draws at full size.
-- Realistic skips flakes whose peak opacity is under a cut set by the Snow
-  tab's "Faint distant snow" (Realistic only, 0 to 100 %, kept per style and
-  in presets): 100 % draws every flake down to 0.3 % (as up to 0.14.1), 0 %
-  skips those under 5 %, on a log scale between (`particles::faint_cut`,
-  passed in `u_pt_motion.w`; `--faint-cut X` overrides it). The default 25 %
-  is about 2.5 %: on the N150 that halved Realistic's GPU power (Snug at
-  home 1.00 to 0.52 W) and Blizzard hygge went from 25 to 30 fps (2.55 to
-  1.43 W). From 3 % the far snow looked thinner.
+- Realistic's "Far distance" (Snow tab, Realistic only, 50 to 200 %, kept
+  per style and in presets; a log-scale slider with 100 % in the middle)
+  says how far into the snow one sees: the depth within which 90 % of the
+  drawn flakes lie, over 9.8 m at 100 %. It works by skipping flakes whose
+  peak opacity is under a cut (`particles::far_limits`, passed in
+  `u_pt_motion.w`; `--faint-cut X` overrides it), so big flakes stay visible
+  farther than small ones: 200 % draws every flake down to 0.3 % opacity
+  (as up to 0.14.1), 100 % skips those under about 2.5 %, 68 % those under
+  5 %. Below 68 % the cut no longer thins the snow, so flakes also end at a
+  depth (`u_pt_range`), fading out over its last 20 %. The pairs of Far
+  distance and cut were found by running the shader's opacity sums over the
+  flake population. The 2.5 % cut halved Realistic's GPU power on the N150
+  (Snug at home 1.00 to 0.52 W) and Blizzard hygge went from 25 to 30 fps
+  (2.55 to 1.43 W); GPU work rises about with the flakes drawn: 1.5x at
+  115 %, 4x at 200 %.
+- "Amount of snow" (1 to 100 %) sets the flake count as count(old 80 %) x
+  amount^1.5 (`particles::flakes_per_mpx`), so the lower part of the slider
+  is very light snow and the defaults sit near the middle (51 % Realistic,
+  53 % Classic). The snowfall curve underneath (mm/h, flake budget) is the
+  one the look was tuned on; piles take its snowfall rate where it draws
+  as many flakes (`amount_snowfall_rate`), and less, down to none, below
+  its least snow. "Fall speed" is 1 to 200 %; at startup window snow waits
+  for the first snow to reach the screens' bottom, at most 60 s
+  (`STARTUP_WAIT_MAX`).
 
 ## Settings
 
@@ -386,7 +402,14 @@ off within 3 s.
 - **File**: `%APPDATA%\Snowdrift\settings.ini`, `key = value` lines,
   style keys prefixed `classic-` / `realistic-`. Keys follow GNOME's names
   where the setting exists there. If the file has keys the app no longer
-  saves, it is rewritten at startup. Old keys are not migrated.
+  saves, it is rewritten at startup. `settings-version` says which format
+  wrote it. Version 2 (0.17) renamed the keys whose scale changed and reads
+  the old ones as aliases, converted: `{style}-density` to `{style}-amount`
+  (same flake count, at most 100 %) and `{style}-faint-snow` to
+  `{style}-far-distance` (same opacity cut); a new key wins over its alias.
+  Saved presets convert the same way. Values out of range clamp to the
+  nearest limit (fall speeds above 200 % become 200 %). Other removed keys
+  are not migrated.
 - **Presets**: each saved preset is a `[preset]` section after the
   settings, with a `name` and the usual keys for everything except the
   Application tab (frame rate, pauses, theme, logging) and the tray pause.
@@ -395,8 +418,8 @@ off within 3 s.
   in code (`BuiltIn::settings`), each as preset text in the file format:
   Silent Night (sparse Classic snow in a steady breeze), Snug at home (close
   to the defaults, Realistic), Snowed in (few big, slow Realistic flakes,
-  light wind) and Blizzard hygge (dense, big Realistic snow in strong gusts,
-  10 % faint distant snow).
+  light wind) and Blizzard hygge (the most Realistic snow, big, in strong
+  gusts, Far distance 80 %).
 - **Live**: the UI thread calls `store::update`, which flags a change; the
   snow thread applies only what changed (`App::apply`), and recreates the
   overlays only when the monitors or the stats setting change.
