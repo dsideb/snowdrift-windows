@@ -883,14 +883,16 @@ impl BuiltIn {
 /// "Silent Night": sparse Classic snow swaying in a steady breeze, Santa on.
 const SILENT_NIGHT: &str = "\
 style = classic\n\
-classic-amount = 0.35\n\
+classic-amount = 0.2\n\
 classic-snow-size = 1\n\
-classic-fall-speed = 1.1\n\
+classic-fall-speed = 1\n\
 classic-sway = 1.15\n\
 classic-snow-placement = desktop\n\
 classic-coverage = 0.25\n\
-classic-opacity = 0.88\n\
+classic-opacity = 0.95\n\
 classic-far-distance = 1\n\
+classic-near-distance = 1\n\
+classic-rotation = 0.5\n\
 realistic-amount = 0.44\n\
 realistic-snow-size = 0.9\n\
 realistic-fall-speed = 0.3\n\
@@ -899,8 +901,10 @@ realistic-snow-placement = desktop\n\
 realistic-coverage = 0.25\n\
 realistic-opacity = 1\n\
 realistic-far-distance = 1\n\
+realistic-near-distance = 1\n\
+realistic-rotation = 0.5\n\
 wind = true\n\
-wind-strength = 80\n\
+wind-strength = 70\n\
 gusts-per-minute = 4\n\
 gust-seconds = 6.5\n\
 wind-randomness = 1\n\
@@ -921,7 +925,7 @@ pile-window-max-depth = 26\n\
 pile-window-erosion = 2\n\
 pile-window-crumble = true\n\
 pile-melt-rate = 2\n\
-pile-growth = 4\n\
+pile-growth = 6\n\
 pile-erosion = 2\n\
 santa-enabled = true\n\
 santa-interval = 5\n\
@@ -929,7 +933,7 @@ santa-speed = 180\n\
 santa-wind = 0.25\n\
 santa-size-min = 0.75\n\
 santa-size-max = 1.1\n\
-santa-snow-in-front = 0.25\n\
+santa-snow-in-front = 0.5\n\
 santa-monitors = all\n\
 enabled-on-monitors = all\n\
 ";
@@ -945,14 +949,18 @@ classic-snow-placement = desktop\n\
 classic-coverage = 0.25\n\
 classic-opacity = 1\n\
 classic-far-distance = 1\n\
+classic-near-distance = 1\n\
+classic-rotation = 0.5\n\
 realistic-amount = 0.53\n\
-realistic-snow-size = 0.9\n\
-realistic-fall-speed = 0.8\n\
+realistic-snow-size = 1\n\
+realistic-fall-speed = 0.7\n\
 realistic-sway = 1\n\
 realistic-snow-placement = desktop\n\
 realistic-coverage = 0.25\n\
 realistic-opacity = 1\n\
 realistic-far-distance = 1.15\n\
+realistic-near-distance = 1.19\n\
+realistic-rotation = 0.76\n\
 wind = true\n\
 wind-strength = 60\n\
 gusts-per-minute = 3\n\
@@ -975,7 +983,7 @@ pile-window-max-depth = 26\n\
 pile-window-erosion = 2\n\
 pile-window-crumble = true\n\
 pile-melt-rate = 2\n\
-pile-growth = 4\n\
+pile-growth = 6\n\
 pile-erosion = 2\n\
 santa-enabled = true\n\
 santa-interval = 5\n\
@@ -983,7 +991,7 @@ santa-speed = 180\n\
 santa-wind = 0.25\n\
 santa-size-min = 0.75\n\
 santa-size-max = 1.1\n\
-santa-snow-in-front = 0.25\n\
+santa-snow-in-front = 1\n\
 santa-monitors = all\n\
 enabled-on-monitors = all\n\
 ";
@@ -999,7 +1007,9 @@ classic-snow-placement = desktop\n\
 classic-coverage = 0.25\n\
 classic-opacity = 1\n\
 classic-far-distance = 1\n\
-realistic-amount = 0.38\n\
+classic-near-distance = 1\n\
+classic-rotation = 0.5\n\
+realistic-amount = 0.3\n\
 realistic-snow-size = 1.45\n\
 realistic-fall-speed = 0.4\n\
 realistic-sway = 1\n\
@@ -1007,6 +1017,8 @@ realistic-snow-placement = desktop\n\
 realistic-coverage = 0.25\n\
 realistic-opacity = 1\n\
 realistic-far-distance = 1\n\
+realistic-near-distance = 1\n\
+realistic-rotation = 0.76\n\
 wind = true\n\
 wind-strength = 48\n\
 gusts-per-minute = 3\n\
@@ -1029,7 +1041,7 @@ pile-window-max-depth = 26\n\
 pile-window-erosion = 2\n\
 pile-window-crumble = true\n\
 pile-melt-rate = 2\n\
-pile-growth = 4\n\
+pile-growth = 6\n\
 pile-erosion = 2\n\
 santa-enabled = false\n\
 santa-interval = 5\n\
@@ -1053,14 +1065,18 @@ classic-snow-placement = desktop\n\
 classic-coverage = 0.25\n\
 classic-opacity = 1\n\
 classic-far-distance = 1\n\
-realistic-amount = 1\n\
-realistic-snow-size = 1.5\n\
-realistic-fall-speed = 0.93\n\
+classic-near-distance = 1\n\
+classic-rotation = 0.5\n\
+realistic-amount = 0.9\n\
+realistic-snow-size = 1.44\n\
+realistic-fall-speed = 0.8\n\
 realistic-sway = 1\n\
 realistic-snow-placement = desktop\n\
 realistic-coverage = 0.25\n\
 realistic-opacity = 1\n\
 realistic-far-distance = 0.8\n\
+realistic-near-distance = 0.7\n\
+realistic-rotation = 0.65\n\
 wind = true\n\
 wind-strength = 90\n\
 gusts-per-minute = 5\n\
@@ -1083,7 +1099,7 @@ pile-window-max-depth = 26\n\
 pile-window-erosion = 2\n\
 pile-window-crumble = true\n\
 pile-melt-rate = 2\n\
-pile-growth = 4\n\
+pile-growth = 5\n\
 pile-erosion = 2\n\
 santa-enabled = false\n\
 santa-interval = 5\n\
@@ -1548,17 +1564,19 @@ mod tests {
         let calm = BuiltIn::SilentNight.settings();
         assert_eq!(calm.snow.style, Style::Classic);
         assert!(calm.santa.enabled);
-        assert_eq!(calm.snow.amount, 0.35);
-        assert_eq!(calm.snow.opacity, 0.88);
+        assert_eq!(calm.snow.amount, 0.2);
+        assert_eq!(calm.snow.opacity, 0.95);
         assert_eq!(calm.styles[classic].sway, 1.15);
         assert_eq!(calm.wind.gust_seconds, 6.5);
 
         let snug = BuiltIn::SnugAtHome.settings();
         assert_eq!(snug.snow.style, Style::Realistic);
         assert_eq!(snug.wind, d.wind);
-        assert_eq!(snug.pile, d.pile);
+        assert_eq!(snug.pile.params.growth, 6.0);
         assert_eq!(snug.snow.amount, 0.53);
         assert_eq!(snug.snow.far, 1.15);
+        assert_eq!(snug.snow.near, 1.19);
+        assert_eq!(snug.snow.rotation, 0.76);
 
         let snowed = BuiltIn::SnowedIn.settings();
         assert_eq!(snowed.snow.style, Style::Realistic);
@@ -1575,8 +1593,10 @@ mod tests {
         assert!(storm.wind.gust_seconds > d.wind.gust_seconds);
         assert!(storm.wind.strength > d.wind.strength);
         assert!(storm.snow.amount > snug.snow.amount && storm.snow.size > snug.snow.size);
-        assert_eq!(storm.snow.amount, 1.0);
+        assert_eq!(storm.snow.amount, 0.9);
         assert_eq!(storm.snow.far, 0.8);
+        assert_eq!(storm.snow.near, 0.7);
+        assert_eq!(storm.snow.rotation, 0.65);
         assert_eq!(storm.wind.randomness, 0.86);
 
         for p in [&calm, &snug] {
