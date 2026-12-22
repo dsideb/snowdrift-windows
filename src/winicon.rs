@@ -29,7 +29,12 @@ pub fn snowflake_icon(size: u32) -> Result<HICON> {
         let color = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)?;
         // Icon colour data is straight (not premultiplied) alpha.
         let dst = std::slice::from_raw_parts_mut(bits as *mut u8, px.len());
-        for (d, s) in dst.chunks_exact_mut(4).zip(px.chunks_exact(4)) {
+        for (d, s) in dst
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(px.as_chunks::<4>().0)
+        {
             let a = u32::from(s[3]);
             for k in 0..3 {
                 d[k] = ((u32::from(s[k]) * 255 + a / 2).checked_div(a).unwrap_or(0)).min(255) as u8;
