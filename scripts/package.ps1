@@ -7,7 +7,7 @@ Set-Location $root
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
 
-cargo build --release
+cargo build --release --locked
 if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 # snowdrift.exe is a GUI-subsystem app, so `&` would not wait for it to exit.
 Remove-Item target\release\snowdrift.ico -ErrorAction SilentlyContinue

@@ -326,7 +326,7 @@ impl Canvas {
         fill: Option<Rgb>,
         stroke: Option<(f32, Rgb)>,
     ) {
-        if points.len() < 4 || (points.len() - 1) % 3 != 0 {
+        if points.len() < 4 || !(points.len() - 1).is_multiple_of(3) {
             return;
         }
         let pts: Vec<PointF> = points.iter().map(|&(x, y)| PointF { X: x, Y: y }).collect();

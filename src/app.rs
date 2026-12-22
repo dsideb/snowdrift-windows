@@ -16,7 +16,8 @@ use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
 use snowdrift::core::layers::{LayerMasks, Split, layer_masks};
 use snowdrift::core::ledges::{Ledges, WindowInfo};
 use snowdrift::core::particles::{self, style_per_mpx};
-use snowdrift::core::pile_state::{SavedMonitor, SavedPiles, SavedWindow, worth_saving};
+use snowdrift::core::pile_state::{KeptPiles, SavedMonitor, SavedPiles, SavedWindow, worth_saving};
+use snowdrift::core::retry::Retry;
 use snowdrift::core::rng::Rng;
 use snowdrift::core::santa::{Area, Pose, SANTA_SHEET, Santa};
 use snowdrift::core::settings::{BuiltIn, Settings};
@@ -25,7 +26,6 @@ use snowdrift::core::spans::Rect;
 use snowdrift::core::spindrift::{MAX_INTENSITY, Spindrift};
 use snowdrift::core::wind::Wind;
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, RECT};
-use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
 use windows::Win32::Graphics::Gdi::{
     DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
     HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
@@ -56,21 +56,22 @@ use crate::overlay::{Monitor, Overlay};
 /// rebuilds the overlays.
 pub static DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
 
+/// Set by the tray window when a taskbar or app bar moved, or started or
+/// stopped hiding itself; the snow thread reads the work areas again.
+pub static WORK_AREA_CHANGED: AtomicBool = AtomicBool::new(false);
+
 const STATS_PERIOD: Duration = Duration::from_secs(10);
 const PAUSE_CHECK_PERIOD: Duration = Duration::from_millis(500);
 /// How often a pile layer outside the desktop tries to get back in.
 const DESKTOP_RETRY_PERIOD: Duration = Duration::from_secs(3);
 /// About two minutes of tries.
 const DESKTOP_RETRIES: u32 = 40;
-/// Settings are saved this long after the last change, so dragging a slider
-/// writes the file once.
-const SAVE_DELAY: Duration = Duration::from_millis(800);
 /// The piles are saved this often (if they changed), on quit and as Windows
 /// signs out, so a crash or power cut loses little.
 const PILE_SAVE_PERIOD: Duration = Duration::from_secs(300);
 
 /// Command-line options. Tuning flags override the saved settings for this
-/// run only (nothing is saved while they are in use), for measuring.
+/// run only (they are never saved), for measuring.
 #[derive(Clone, Debug)]
 pub struct Options {
     pub settings: Settings,
@@ -88,11 +89,8 @@ pub struct Options {
     pub empty: bool,
     /// `--seed N`: the same snow, wind, piles and Santa on every run (benchmarks).
     pub seed: Option<u32>,
-    /// `--legacy-render`: draw as 0.14.0 did (flakes placed per vertex on
-    /// every monitor, full-screen pass, 24 streak taps), to compare.
-    pub legacy_render: bool,
     /// `--faint-cut X`: Realistic flakes fainter than this peak opacity are
-    /// not drawn, in place of the Faint distant snow setting, to compare values.
+    /// not drawn, in place of the Far distance setting's cut, to compare values.
     pub faint_cut: Option<f32>,
     /// `--wind-log`: a line a second with the wind and spindrift, so a
     /// benchmark can line GPU samples up with the gusts.
@@ -102,7 +100,7 @@ pub struct Options {
 impl Options {
     /// `--stats --preset NAME --seed N --divisor N --style classic|realistic
     ///  --sway X --rotation X --amount X --density X --wind X --gusts X --wind-randomness X
-    ///  --pile-growth X --no-pile --no-santa --legacy-render --wind-log
+    ///  --pile-growth X --no-pile --no-santa --wind-log
     ///  --faint-cut X --settings
     ///  --write-icon PATH`.
     /// Flags apply in order, so put `--preset` first.
@@ -116,7 +114,6 @@ impl Options {
             render_scale: 1.0,
             empty: false,
             seed: None,
-            legacy_render: false,
             faint_cut: None,
             wind_log: false,
         };
@@ -226,10 +223,6 @@ impl Options {
                         o.save = false;
                     }
                 }
-                "--legacy-render" => {
-                    o.legacy_render = true;
-                    o.save = false;
-                }
                 "--no-santa" => {
                     s.santa.enabled = false;
                     o.save = false;
@@ -259,9 +252,12 @@ pub struct App {
     /// `--wind-log`, and when it last wrote.
     wind_log: bool,
     last_wind_log: Instant,
+    /// False in a run with tuning flags: the piles are not saved.
     save: bool,
-    /// When settings last changed and are not saved yet.
-    unsaved_since: Option<Instant>,
+    /// After an error (a lost GPU device above all): when to rebuild. Until
+    /// then there are no overlays and nothing is drawn.
+    down_until: Option<Instant>,
+    retry: Retry,
     on_battery: bool,
     /// Windows animations were off at the last pause check.
     animations_off: bool,
@@ -330,10 +326,11 @@ pub struct App {
     pile_steps: u32,
     pile_uploads: u32,
     pile_work_max_us: f64,
-    /// Bottom piles saved by the last run, until the first overlays take them.
-    restore: Option<SavedPiles>,
-    /// Saved bottom piles of displays not connected now, kept for when they are.
-    other_monitors: Vec<SavedMonitor>,
+    /// The piles of displays that went away while the app runs, and, during
+    /// a rebuild, of all of them.
+    kept_piles: KeptPiles<BottomPile>,
+    /// Bottom piles saved by an earlier run on displays not shown since.
+    saved_piles: Vec<SavedMonitor>,
     /// When the piles were last saved, and what was written.
     last_pile_save: Instant,
     last_piles: Option<SavedPiles>,
@@ -342,12 +339,14 @@ pub struct App {
 impl App {
     pub fn new(options: Options) -> Result<Self> {
         let settings = options.settings;
-        let gpu = Gpu::new(
-            options.legacy_render,
-            options
-                .faint_cut
-                .or(options.legacy_render.then_some(particles::FAINT_ALL as f32)),
-        )?;
+        let gpu = Gpu::new(options.faint_cut)?;
+        // A run with tuning flags neither saves nor restores the piles.
+        let saved = if options.save {
+            crate::piles_file::load()
+        } else {
+            None
+        }
+        .unwrap_or_default();
         let seed = options.seed.unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -364,7 +363,8 @@ impl App {
             wind_log: options.wind_log,
             last_wind_log: now,
             save: options.save,
-            unsaved_since: None,
+            down_until: None,
+            retry: Retry::default(),
             on_battery: false,
             animations_off: false,
             gpu,
@@ -409,51 +409,29 @@ impl App {
             pile_steps: 0,
             pile_uploads: 0,
             pile_work_max_us: 0.0,
-            // A run with tuning flags neither saves nor restores the piles.
-            restore: if options.save {
-                crate::piles_file::load()
-            } else {
-                None
-            },
-            other_monitors: Vec::new(),
+            kept_piles: KeptPiles::default(),
+            saved_piles: saved.monitors,
             last_pile_save: now,
             last_piles: None,
         };
-        if let Some(saved) = &mut app.restore {
-            let windows = std::mem::take(&mut saved.windows);
-            app.ledges.restore(
-                windows
-                    .into_iter()
-                    .map(|w| (w.id, w.rect, w.heights))
-                    .collect(),
-            );
-        }
+        app.ledges.restore(
+            saved
+                .windows
+                .into_iter()
+                .map(|w| (w.id, w.rect, w.heights))
+                .collect(),
+        );
         app.pile_rate = snowfall_rate(app.field.layers());
         app.masks = masks_for(&settings);
         app.sync_santa(false);
         app.build_overlays()?;
-        if let Some(saved) = app.restore.take() {
-            let shown: Vec<u32> = app.overlays.iter().map(|o| o.monitor.number).collect();
-            app.other_monitors = saved
-                .monitors
-                .into_iter()
-                .filter(|m| !shown.contains(&m.number))
-                .collect();
-        }
         // The screen starts empty and the snow falls in from the top.
         app.field.fall_in();
         Ok(app)
     }
 
     fn build_overlays(&mut self) -> Result<()> {
-        // Piles carry over to the same display (else the same place in the
-        // list): a monitor change elsewhere, a GPU reset, or a new scale,
-        // resolution or orientation of that display, where the heights are
-        // stretched to its new width (the pile has the same number of
-        // samples at any width).
-        let old_numbers: Vec<u32> = self.overlays.iter().map(|o| o.monitor.number).collect();
-        self.overlays.clear();
-        let mut old_piles = std::mem::take(&mut self.piles);
+        self.release_overlays();
         let all = monitors();
         let chosen = self.settings.monitors;
         let mut shown: Vec<Monitor> = Vec::new();
@@ -498,35 +476,12 @@ impl App {
             ));
             let i = self.overlays.len();
             let width = f64::from(m.logical_size().0);
-            let old = old_numbers.iter().position(|&n| n == m.number).unwrap_or(i);
-            let pile = match old_piles.get_mut(old).and_then(Option::take) {
-                Some(mut p) if (p.width() - width).abs() < 0.5 => {
-                    p.mark_dirty();
-                    Some(p)
-                }
-                Some(p) => self.new_pile(i, width).map(|mut new| {
-                    new.load(p.heights());
-                    new
-                }),
-                None => self.new_pile(i, width).map(|mut p| {
-                    // Saved by the last run on this display at this width.
-                    if let Some(h) = self
-                        .restore
-                        .as_ref()
-                        .and_then(|r| r.monitor(m.number, width))
-                    {
-                        p.load(h);
-                    }
-                    p
-                }),
-            };
+            let number = m.number;
+            // Made first: if it fails, the pile stays with the kept ones.
+            let overlay = Overlay::new(&self.gpu, m, self.stats_on, self.render_scale)?;
+            let pile = self.pile_for(i, number, width);
             self.piles.push(pile);
-            self.overlays.push(Overlay::new(
-                &self.gpu,
-                m,
-                self.stats_on,
-                self.render_scale,
-            )?);
+            self.overlays.push(overlay);
         }
         // Snow falling in starts at the top of the highest monitor and ends
         // past the bottom of the lowest.
@@ -555,6 +510,52 @@ impl App {
         self.pile_layer_drift_on = vec![false; self.overlays.len()];
         self.santa_drawn = vec![false; self.overlays.len()];
         Ok(())
+    }
+
+    /// Drops every overlay and window-snow window. Their piles are kept by
+    /// display number, for when that display is shown again.
+    fn release_overlays(&mut self) {
+        for (o, pile) in self.overlays.drain(..).zip(self.piles.drain(..)) {
+            if let Some(p) = pile {
+                self.kept_piles.put(o.monitor.number, p);
+            }
+        }
+        self.neighbours.clear();
+        self.ledge_windows.clear();
+        // A window that failed may do better with the new device.
+        self.ledge_failed.clear();
+    }
+
+    /// The pile for display `number`, `width` logical px wide: its own from
+    /// before (a monitor change, a GPU reset, unplugged for a while), else
+    /// the one the last run saved at this width, else a new one. At a new
+    /// scale, resolution or orientation the heights are stretched to the new
+    /// width (a pile has the same number of samples at any width).
+    fn pile_for(&mut self, index: usize, number: u32, width: f64) -> Option<BottomPile> {
+        let kept = self.kept_piles.take(number);
+        let saved = self
+            .saved_piles
+            .iter()
+            .position(|m| m.number == number)
+            .map(|k| self.saved_piles.swap_remove(k));
+        let mut new = self.new_pile(index, width)?;
+        match (kept, saved) {
+            (Some(mut p), _) if (p.width() - width).abs() < 0.5 => {
+                // The settings may have changed while it was away.
+                let s = self.settings.pile;
+                p.set_params(s.params, s.min_depth);
+                p.mark_dirty();
+                return Some(p);
+            }
+            (Some(p), _) => {
+                new.load(p.heights());
+            }
+            (None, Some(m)) if m.fits(width) => {
+                new.load(&m.heights);
+            }
+            _ => {}
+        }
+        Some(new)
     }
 
     fn new_pile(&self, index: usize, width: f64) -> Option<BottomPile> {
@@ -647,7 +648,6 @@ impl App {
         Some((rect, frame))
     }
 
-    /// Applies the pile settings to every monitor.
     /// Gives each monitor a pile layer tall enough for the deepest pile and
     /// its highest spindrift, or none while piles are off.
     fn update_pile_layers(&mut self) -> Result<()> {
@@ -681,8 +681,12 @@ impl App {
         Ok(())
     }
 
+    /// Applies the pile settings to every monitor.
     fn apply_pile(&mut self) {
         let p = self.settings.pile;
+        if !p.bottom {
+            self.kept_piles.clear();
+        }
         for i in 0..self.overlays.len() {
             if !p.bottom {
                 self.piles[i] = None;
@@ -824,7 +828,8 @@ impl App {
     }
 
     /// Keeps each ledge's own window in place right above its window, and
-    /// redraws the ones whose snow changed or is easing in.
+    /// redraws the ones whose snow changed or is easing in. Fails only when
+    /// the GPU device is lost: anything else leaves one window bare.
     fn draw_ledge_windows(&mut self) -> Result<()> {
         if !self.settings.pile.windows {
             self.ledge_windows.clear();
@@ -884,6 +889,9 @@ impl App {
             let mut w = match w {
                 Ok(w) => w,
                 Err(e) => {
+                    if self.gpu.lost() {
+                        return Err(e);
+                    }
                     crate::log(&format!("window snow: none on window {:#x}: {e}", l.id));
                     self.ledge_failed.push(l.id);
                     continue;
@@ -912,7 +920,14 @@ impl App {
                 ];
                 let c =
                     LedgeWindowConstants::new(geom, progress, pad, l.pile.target(), l.pile.prev());
-                w.draw(&self.gpu, &c)?;
+                if let Err(e) = w.draw(&self.gpu, &c) {
+                    if self.gpu.lost() {
+                        return Err(e);
+                    }
+                    crate::log(&format!("window snow: not drawn on {:#x}: {e}", l.id));
+                    self.ledge_failed.push(l.id);
+                    continue;
+                }
                 w.drawn = Some((version, blending, now));
             }
             keep.push((l.id, w));
@@ -1063,14 +1078,14 @@ impl App {
         Some(c)
     }
 
-    /// What overlay `o` draws of the snow on window tops, in its logical px,
-    /// and the windows that can hide it there, top first.
+    /// The windows that can hide the snow falling in overlay `o`, in its
+    /// logical px and by id, top first. (The snow on window tops is drawn in
+    /// its own windows: ledge_window.rs.)
     fn ledge_constants(&self, o: &Overlay, now: f64) -> (Box<LedgeConstants>, Vec<u64>) {
         let mut c = LedgeConstants::empty();
         let (r, scale) = (o.rect, o.monitor.scale);
         let m = rect(o.monitor.rect);
         let local = |x: i32, y: i32| ((x - r.left) as f32 / scale, (y - r.top) as f32 / scale);
-        // Windows that can hide a ledge here, top first.
         let mut occ: Vec<u64> = Vec::new();
         for w in self.windows.iter().rev() {
             if occ.len() >= MAX_OCCLUDERS {
@@ -1085,21 +1100,40 @@ impl App {
             c.occ[occ.len()] = [x, y, wr.width as f32 / scale, wr.height as f32 / scale];
             occ.push(w.id);
         }
-        // The ledges themselves are drawn in their own windows
-        // (ledge_window.rs); the occluders still hide the falling snow.
-        let n = 0;
-        c.count = [n as f32, occ.len() as f32, 0.0, 0.0];
+        c.count[1] = occ.len() as f32;
         (c, occ)
     }
 
-    /// Rebuilds everything after a GPU reset or a monitor change.
+    /// Rebuilds everything after an error or a monitor change, on a new GPU
+    /// device when asked for or when the current one is out of date.
     fn rebuild(&mut self, new_device: bool) -> Result<()> {
-        self.overlays.clear();
-        self.ledge_windows.clear();
-        if new_device {
-            self.gpu = Gpu::new(self.gpu.legacy, self.gpu.faint_cut)?;
+        self.release_overlays();
+        if new_device || self.gpu.out_of_date() {
+            self.gpu = Gpu::new(self.gpu.faint_cut)?;
         }
         self.build_overlays()
+    }
+
+    /// `housekeeping` or `frame` failed. Nearly always the GPU device is
+    /// gone: a driver update or reset, or a display change at a bad moment.
+    /// Lets go of it all, and `housekeeping` rebuilds after a while; the
+    /// driver can take many seconds to come back. Fails with `e` once this
+    /// has gone on for too long.
+    pub fn recover(&mut self, e: windows::core::Error) -> Result<()> {
+        let Some(wait) = self.retry.failed(self.start.elapsed().as_secs_f64()) else {
+            return Err(e);
+        };
+        crate::log(&format!(
+            "{} ({e}), rebuilding in {wait} s",
+            if self.gpu.lost() {
+                "GPU device lost"
+            } else {
+                "error"
+            }
+        ));
+        self.release_overlays();
+        self.down_until = Some(Instant::now() + Duration::from_secs_f64(wait));
+        Ok(())
     }
 
     /// Handles to wait on, and the overlay index each belongs to.
@@ -1146,13 +1180,8 @@ impl App {
             self.overlays[i].occ_ids = occ;
         }
         // Once a frame: on the first monitor that draws.
-        if self.overlays.iter().position(|o| o.visible) == Some(i)
-            && let Err(e) = self.draw_ledge_windows()
-        {
-            crate::log(&format!("window snow: {e}"));
-            self.ledge_windows.clear();
-        }
         if self.overlays.iter().position(|o| o.visible) == Some(i) {
+            self.draw_ledge_windows()?;
             self.step_santa(now);
         }
         self.advance_falls(now);
@@ -1269,30 +1298,36 @@ impl App {
         if filled_changed {
             self.update_pause();
         }
-        if let Err(e) = result {
-            if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
-                crate::log(&format!("GPU device lost ({e}), recreating"));
-                return self.rebuild(true);
-            }
-            return Err(e);
-        }
-        Ok(())
+        result
     }
 
     /// Periodic work between frames: monitor changes, pausing, stats.
     pub fn housekeeping(&mut self) -> Result<()> {
+        crate::store::save_if_due();
+        if crate::piles_file::CLEAR_NOW.swap(false, Ordering::Relaxed) {
+            self.clear_bottom_piles();
+        }
+        if crate::piles_file::SAVE_NOW.load(Ordering::Relaxed) {
+            self.save_piles();
+            crate::piles_file::SAVE_NOW.store(false, Ordering::Relaxed);
+        }
+        if let Some(t) = self.down_until {
+            if Instant::now() < t {
+                return Ok(());
+            }
+            self.rebuild(true)?;
+            self.down_until = None;
+            crate::log("rebuilt after an error");
+        }
         if crate::store::take_changed() {
             self.apply(crate::store::current())?;
-        }
-        if let Some(t) = self.unsaved_since
-            && t.elapsed() >= SAVE_DELAY
-        {
-            self.unsaved_since = None;
-            crate::store::save(&self.settings);
         }
         if DISPLAYS_CHANGED.swap(false, Ordering::Relaxed) {
             crate::log("displays changed, rebuilding overlays");
             self.rebuild(false)?;
+        }
+        if WORK_AREA_CHANGED.swap(false, Ordering::Relaxed) {
+            self.update_work_areas();
         }
         let now = Instant::now();
         if now.duration_since(self.last_pause_check) >= PAUSE_CHECK_PERIOD {
@@ -1340,13 +1375,7 @@ impl App {
                     .map(|l| l.hwnd()),
             );
         }
-        if crate::piles_file::CLEAR_NOW.swap(false, Ordering::Relaxed) {
-            self.clear_bottom_piles();
-        }
-        if crate::piles_file::SAVE_NOW.load(Ordering::Relaxed) {
-            self.save_piles();
-            crate::piles_file::SAVE_NOW.store(false, Ordering::Relaxed);
-        } else if now.duration_since(self.last_pile_save) >= PILE_SAVE_PERIOD {
+        if now.duration_since(self.last_pile_save) >= PILE_SAVE_PERIOD {
             self.save_piles();
         }
         if now.duration_since(self.last_pile_step).as_secs_f64() >= PILE_STEP_SECONDS {
@@ -1370,6 +1399,18 @@ impl App {
         Ok(())
     }
 
+    /// The taskbar moved, or started or stopped hiding itself: window snow
+    /// and Santa keep to the new work areas.
+    fn update_work_areas(&mut self) {
+        let now = monitors();
+        for o in &mut self.overlays {
+            if let Some(m) = now.iter().find(|m| m.handle == o.monitor.handle) {
+                o.monitor.work = m.work;
+            }
+        }
+        crate::wintrack::mark_dirty();
+    }
+
     /// Applies changed settings live.
     fn apply(&mut self, s: Settings) -> Result<()> {
         let old = self.settings;
@@ -1380,7 +1421,6 @@ impl App {
         }
         if s.pile != old.pile {
             self.apply_pile();
-            self.update_pile_layers()?;
             if s.pile.windows != old.pile.windows {
                 self.ledges.clear();
                 self.falls.clear();
@@ -1401,19 +1441,22 @@ impl App {
             self.sync_santa(s.santa.enabled && !old.santa.enabled);
         }
         let masks = masks_for(&s);
-        if masks != self.masks || s.santa.enabled != old.santa.enabled {
-            self.masks = masks;
-            self.update_pile_layers()?;
-        }
+        let new_layers =
+            s.pile != old.pile || masks != self.masks || s.santa.enabled != old.santa.enabled;
+        self.masks = masks;
         if s.debug_stats != old.debug_stats {
             crate::set_log_file(s.debug_stats);
         }
+        // The GPU's part comes last: if it fails, the rest is applied and the
+        // rebuild after the error makes the layers from it.
         let stats_on = self.stats_arg || s.debug_stats;
         if s.monitors != old.monitors || stats_on != self.stats_on {
             // The overlays take the monitor list and GPU timing when made.
             self.stats_on = stats_on;
             crate::log(&format!("snow on monitors: {}", s.monitors.to_text()));
             self.rebuild(false)?;
+        } else if new_layers {
+            self.update_pile_layers()?;
         }
         if s.paused != old.paused
             || s.pause_on_battery != old.pause_on_battery
@@ -1421,17 +1464,13 @@ impl App {
         {
             self.update_pause();
         }
-        if self.save {
-            self.unsaved_since = Some(Instant::now());
-        }
         Ok(())
     }
 
-    /// Saves settings that changed less than SAVE_DELAY ago, and the piles (on quit).
+    /// Saves the settings changed since the last save, and the piles (on
+    /// quit, and before ending on an error).
     pub fn flush(&mut self) {
-        if self.unsaved_since.take().is_some() {
-            crate::store::save(&self.settings);
-        }
+        crate::store::save_pending();
         self.save_piles();
     }
 
@@ -1443,7 +1482,8 @@ impl App {
         for pile in self.piles.iter_mut().flatten() {
             pile.melt_away(time);
         }
-        self.other_monitors.clear();
+        self.kept_piles.clear();
+        self.saved_piles.clear();
         crate::log("bottom piles cleared");
         self.save_piles();
     }
@@ -1458,25 +1498,20 @@ impl App {
             boot: crate::piles_file::boot_time(),
             ..Default::default()
         };
-        for (o, pile) in self.overlays.iter().zip(&self.piles) {
-            if let Some(p) = pile
-                && o.monitor.number > 0
-                && worth_saving(p.heights())
-            {
+        let shown = (self.overlays.iter())
+            .zip(&self.piles)
+            .filter_map(|(o, p)| Some((o.monitor.number, p.as_ref()?)));
+        let kept = self.kept_piles.iter().map(|(n, p)| (*n, p));
+        for (number, p) in shown.chain(kept) {
+            if number > 0 && worth_saving(p.heights()) {
                 saved.monitors.push(SavedMonitor {
-                    number: o.monitor.number,
-                    width: f64::from(o.monitor.logical_size().0).round() as u32,
+                    number,
+                    width: p.width().round() as u32,
                     heights: p.heights().to_vec(),
                 });
             }
         }
-        let shown: Vec<u32> = self.overlays.iter().map(|o| o.monitor.number).collect();
-        saved.monitors.extend(
-            self.other_monitors
-                .iter()
-                .filter(|m| !shown.contains(&m.number))
-                .cloned(),
-        );
+        saved.monitors.extend(self.saved_piles.iter().cloned());
         for l in self.ledges.iter() {
             if worth_saving(l.pile.heights()) {
                 let pid = crate::piles_file::window_pid(l.id);

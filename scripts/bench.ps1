@@ -1,5 +1,5 @@
-# Benchmark: the same snow scenes, run the same way every time, comparing the
-# current renderer with the 0.14.0 one (--legacy-render) in one exe.
+# Benchmark: the same snow scenes, run the same way every time, as it
+# is and, with -Variants, with other tuning flags to compare.
 #
 # Per run it records, each second for -Seconds after -Settle seconds (samples.csv,
 # with the wind speed, gusts and spindrift the app logs), and per run the
@@ -11,12 +11,13 @@
 #   - where Windows has them (many Intel PCs): "Energy Meter" power (W) of the
 #     package / GPU rails
 #   - Snowdrift's CPU %, and its own stats: fps and dropped frames
-# Runs alternate between the two renderers, in a different order each repeat,
-# so drift (heat, background work) falls on both alike.
+# Runs alternate between the variants, in a different order each repeat,
+# so drift (heat, background work) falls on all alike.
 #
 # Before: save your work. The script quits a running Snowdrift (and starts it
 # again at the end), minimizes all windows, and needs hands off the PC (no
-# mouse, no keyboard) until it ends: about 40 minutes with the defaults.
+# mouse, no keyboard) until it ends: about 20 minutes with the defaults,
+# and as long again for each variant.
 # Results: a CSV and a summary text file in -Out (default: Documents\snowdrift-bench).
 #
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Exe C:\path\to\snowdrift.exe
@@ -25,7 +26,7 @@
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug at home','Blizzard hygge' -NoIdle -Variants 'cut 0.02=--faint-cut 0.02'
 # Only some scenes:
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Scenes 'Snug gusty' -NoIdle
-# Quick check that everything works (about 5 minutes):
+# Quick check that everything works (about 3 minutes):
 #   powershell -ExecutionPolicy Bypass -File bench.ps1 -Exe ... -Seconds 15 -Repeats 1
 param(
     [string]$Exe = "$PSScriptRoot\snowdrift.exe",
@@ -37,7 +38,7 @@ param(
     [string[]]$Scenes = @(),
     # Skip the idle run (no Snowdrift).
     [switch]$NoIdle,
-    # Compare "new" with these instead of 0.14.0: 'name=flags', e.g.
+    # Compare "new" with these: 'name=flags', e.g.
     # -Variants 'cut 0.02=--faint-cut 0.02', 'cut 0.05=--faint-cut 0.05'
     [string[]]$Variants = @(),
     [string]$Out = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'snowdrift-bench')
@@ -68,12 +69,8 @@ if ($Scenes.Count) {
     foreach ($k in @($sceneFlags.Keys)) { if ($Scenes -notcontains $k) { $sceneFlags.Remove($k) } }
     if ($sceneFlags.Count -eq 0) { throw "No scene matches -Scenes $($Scenes -join ' / '). Scenes: Silent Night, Snug at home, Snug strong wind, Snug gusty, Snowed in, Blizzard hygge" }
 }
-$renderers = [ordered]@{
-    'new'   = @()
-    '0.14.0' = @('--legacy-render')
-}
+$renderers = [ordered]@{ 'new' = @() }
 if ($Variants.Count) {
-    $renderers = [ordered]@{ 'new' = @() }
     foreach ($v in $Variants) {
         $name, $flags = $v -split '=', 2
         $renderers[$name.Trim()] = @($flags.Trim() -split '\s+')

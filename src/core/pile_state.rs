@@ -33,6 +33,13 @@ pub struct SavedMonitor {
     pub heights: Vec<f32>,
 }
 
+impl SavedMonitor {
+    /// Whether the display is still `width` logical px wide.
+    pub fn fits(&self, width: f64) -> bool {
+        f64::from(self.width) == width.round()
+    }
+}
+
 /// The snow on a window top.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedWindow {
@@ -50,14 +57,6 @@ pub struct SavedWindow {
 pub const SAME_BOOT: i64 = 60;
 
 impl SavedPiles {
-    /// The monitor pile saved for display `number` at `width` logical px.
-    pub fn monitor(&self, number: u32, width: f64) -> Option<&[f32]> {
-        self.monitors
-            .iter()
-            .find(|m| m.number == number && f64::from(m.width) == width.round())
-            .map(|m| m.heights.as_slice())
-    }
-
     pub fn same_boot(&self, boot: i64) -> bool {
         (self.boot - boot).abs() <= SAME_BOOT
     }
@@ -147,6 +146,45 @@ impl SavedPiles {
     }
 }
 
+/// Piles of displays that are not shown now (unplugged, off, or taken out of
+/// "Snow on"), by display number, for when they come back.
+#[derive(Debug)]
+pub struct KeptPiles<T>(Vec<(u32, T)>);
+
+/// Windows can give a display a new number each time it is plugged in: only
+/// this many are kept, the latest.
+const MAX_KEPT: usize = 16;
+
+impl<T> Default for KeptPiles<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T> KeptPiles<T> {
+    /// Keeps display `number`'s pile.
+    pub fn put(&mut self, number: u32, pile: T) {
+        self.0.push((number, pile));
+        if self.0.len() > MAX_KEPT {
+            self.0.remove(0);
+        }
+    }
+
+    /// Display `number`'s own pile, never another display's.
+    pub fn take(&mut self, number: u32) -> Option<T> {
+        let i = self.0.iter().position(|(n, _)| *n == number)?;
+        Some(self.0.remove(i).1)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(u32, T)> {
+        self.0.iter()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// Whether a pile has snow worth saving.
 pub fn worth_saving(heights: &[f32]) -> bool {
     heights.iter().any(|&h| h > EMPTY)
@@ -213,11 +251,10 @@ mod tests {
     }
 
     #[test]
-    fn finds_a_monitor_by_display_and_width() {
+    fn a_saved_pile_fits_its_width() {
         let s = sample();
-        assert!(s.monitor(2, 1920.2).is_some());
-        assert!(s.monitor(2, 1600.0).is_none());
-        assert!(s.monitor(1, 1920.0).is_none());
+        assert!(s.monitors[0].fits(1920.2));
+        assert!(!s.monitors[0].fits(1600.0));
     }
 
     #[test]
@@ -239,6 +276,46 @@ mod tests {
         assert_eq!(s.monitors.len(), 1);
         assert_eq!(s.monitors[0].heights, vec![4.0, 5.0]);
         assert!(s.windows.is_empty());
+    }
+
+    /// Shows `displays`, as the app does: every pile is kept first, then each
+    /// display takes its own (or a new, empty one).
+    fn show(
+        shown: &mut Vec<(u32, &'static str)>,
+        kept: &mut KeptPiles<&'static str>,
+        displays: &[u32],
+    ) {
+        for (n, p) in shown.drain(..) {
+            kept.put(n, p);
+        }
+        for &n in displays {
+            shown.push((n, kept.take(n).unwrap_or("empty")));
+        }
+    }
+
+    #[test]
+    fn a_display_gets_its_own_pile_back() {
+        for gone in [1, 2] {
+            let mut kept = KeptPiles::default();
+            let mut shown = vec![(1, "one"), (2, "two")];
+            show(&mut shown, &mut kept, &[3 - gone]);
+            assert_eq!(shown, [(3 - gone, if gone == 1 { "two" } else { "one" })]);
+            show(&mut shown, &mut kept, &[1, 2]);
+            assert_eq!(shown, [(1, "one"), (2, "two")], "display {gone} unplugged");
+            assert_eq!(kept.iter().count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_new_display_starts_empty_and_none_are_kept_for_ever() {
+        let mut kept = KeptPiles::default();
+        let mut shown = vec![(1, "one"), (2, "two")];
+        show(&mut shown, &mut kept, &[3]);
+        assert_eq!(shown, [(3, "empty")]);
+        for n in 10..100 {
+            kept.put(n, "more");
+        }
+        assert_eq!(kept.iter().count(), MAX_KEPT);
     }
 
     #[test]

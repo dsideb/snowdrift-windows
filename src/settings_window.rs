@@ -31,9 +31,10 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
     CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
     DT_WORDBREAK, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect, GetDC,
-    GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MapWindowPoints,
-    PAINTSTRUCT, RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY,
-    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    GetMonitorInfoW, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MapWindowPoints, MonitorFromWindow, PAINTSTRUCT,
+    RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY, ScreenToClient,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -72,19 +73,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CB_SETITEMHEIGHT, CBN_CLOSEUP, CBN_DROPDOWN, CBN_SELCHANGE, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
     CBS_OWNERDRAWFIXED, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
     EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, GetClientRect, GetCursorPos, GetDlgCtrlID,
-    GetForegroundWindow, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL, IsChild,
-    IsDialogMessageW, IsWindowVisible, MSG, NONCLIENTMETRICSW, PostMessageW, RegisterClassW,
-    SM_CXICON, SM_CXSMICON, SPI_GETNONCLIENTMETRICS, SPI_SETNONCLIENTMETRICS, SW_HIDE, SW_SHOW,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_DRAWITEM, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENABLE, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN,
-    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOVE,
-    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETFOCUS, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE,
-    WM_SYSKEYDOWN, WM_UPDATEUISTATE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_CONTROLPARENT, WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-    WS_VSCROLL,
+    GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HICON, HMENU,
+    ICON_BIG, ICON_SMALL, IsChild, IsDialogMessageW, IsWindowVisible, MSG, NONCLIENTMETRICSW,
+    PostMessageW, RegisterClassW, SM_CXICON, SM_CXSMICON, SPI_GETNONCLIENTMETRICS,
+    SPI_SETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow,
+    SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DRAWITEM, WM_DWMCOLORIZATIONCOLORCHANGED,
+    WM_ENABLE, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY, WM_NOTIFY, WM_PAINT,
+    WM_SETFOCUS, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
+    WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -1195,7 +1196,12 @@ pub fn open() -> Result<()> {
             None,
         )?;
         HWND_OPEN.store(hwnd.0 as isize, Ordering::Relaxed);
-        build(hwnd, GetDpiForWindow(hwnd))?;
+        if let Err(e) = build(hwnd, GetDpiForWindow(hwnd)) {
+            // Not left behind blank: the next try starts afresh.
+            let _ = DestroyWindow(hwnd);
+            return Err(e);
+        }
+        keep_on_screen(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(hwnd);
     }
@@ -1324,9 +1330,97 @@ fn scale(v: i32, dpi: u32) -> i32 {
     (v as i64 * dpi as i64 / 96) as i32
 }
 
+/// The part of the window's monitor that taskbars leave free.
+fn work_area(hwnd: HWND) -> Option<RECT> {
+    unsafe {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
+            .as_bool()
+            .then_some(info.rcWork)
+    }
+}
+
+/// Moves the window up or left when Windows placed part of it past the edge
+/// of the screen.
+fn keep_on_screen(hwnd: HWND) {
+    let mut r = RECT::default();
+    let Some(work) = work_area(hwnd) else { return };
+    unsafe {
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return;
+        }
+        let x = r.left.min(work.right - (r.right - r.left)).max(work.left);
+        let y = r.top.min(work.bottom - (r.bottom - r.top)).max(work.top);
+        if (x, y) != (r.left, r.top) {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// The smallest the layout shrinks to fit a small screen.
+const MIN_FIT: f32 = 0.6;
+
+/// How much to shrink a window `outer` px in size, `client` of them its
+/// content, to fit in `work` px (1: it fits).
+fn fit_factor(outer: (i32, i32), client: (i32, i32), work: (i32, i32)) -> f32 {
+    let f = |outer: i32, client: i32, work: i32| {
+        if outer <= work {
+            1.0
+        } else {
+            (work - (outer - client)) as f32 / client.max(1) as f32
+        }
+    };
+    f(outer.0, client.0, work.0)
+        .min(f(outer.1, client.1, work.1))
+        .clamp(MIN_FIT, 1.0)
+}
+
 /// Creates every control for `dpi` and the current theme, and sizes the
-/// window to fit the tallest tab.
+/// window to fit the tallest tab. On a screen too small for that (a high
+/// scale or a large text size) everything is made smaller.
 unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
+    unsafe {
+        build_at(hwnd, dpi, 1.0)?;
+        let (mut outer, mut client) = (RECT::default(), RECT::default());
+        if let Some(work) = work_area(hwnd)
+            && GetWindowRect(hwnd, &mut outer).is_ok()
+            && GetClientRect(hwnd, &mut client).is_ok()
+        {
+            let size = |r: RECT| (r.right - r.left, r.bottom - r.top);
+            let fit = fit_factor(size(outer), size(client), size(work));
+            if fit < 1.0 {
+                // A little less, for what rounding adds.
+                build_at(hwnd, dpi, fit * 0.99)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `build` for an open window, which closes if that fails: half its controls
+/// would be missing.
+fn rebuild(hwnd: HWND, dpi: u32) {
+    unsafe {
+        if let Err(e) = build(hwnd, dpi) {
+            crate::log(&format!("settings window closed: {e}"));
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+/// `build` with everything `fit` times its usual size.
+unsafe fn build_at(hwnd: HWND, dpi: u32, fit: f32) -> Result<()> {
     unsafe {
         let focus_id = {
             let f = GetFocus();
@@ -1352,14 +1446,15 @@ unsafe fn build(hwnd: HWND, dpi: u32) -> Result<()> {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0).0,
             dpi,
         )?;
-        let body = metrics.lfMessageFont;
+        let mut body = metrics.lfMessageFont;
         // Settings > Accessibility > Text size grows the system fonts but not
         // the DPI: lay everything out as if at a DPI that much higher, so the
         // larger text fits (the message font is 12 px at 96 DPI and 100 %).
         let window_dpi = dpi;
         let text_scale =
             (body.lfHeight.unsigned_abs() as f32 / (12.0 * dpi as f32 / 96.0)).clamp(1.0, 2.25);
-        let dpi = (dpi as f32 * text_scale).round() as u32;
+        let dpi = (dpi as f32 * text_scale * fit).round() as u32;
+        body.lfHeight = (body.lfHeight as f32 * fit).round() as i32;
         LAYOUT_DPI.store(dpi, Ordering::Relaxed);
         let font = CreateFontIndirectW(&body);
         let mut lf = body;
@@ -2865,7 +2960,8 @@ fn set_text_if_changed(hwnd: HWND, text: &str) {
 }
 
 fn window_text(hwnd: HWND) -> String {
-    let mut buf = [0u16; 64];
+    let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as usize;
+    let mut buf = vec![0u16; len + 1];
     let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
@@ -3466,8 +3562,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_REBUILD => {
-                let dpi = GetDpiForWindow(hwnd);
-                let _ = build(hwnd, dpi);
+                rebuild(hwnd, GetDpiForWindow(hwnd));
                 LRESULT(0)
             }
             WM_SETTINGCHANGE => {
@@ -3504,7 +3599,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
                 if with_state(|s| s.window_dpi) != Some(dpi) {
-                    let _ = build(hwnd, dpi);
+                    rebuild(hwnd, dpi);
                 }
                 LRESULT(0)
             }
@@ -3525,6 +3620,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrinks_only_to_fit_a_small_screen() {
+        assert_eq!(fit_factor((656, 616), (640, 577), (1920, 1040)), 1.0);
+        // 1366 x 768 at 125 %: the frame keeps its size, the content shrinks.
+        let f = fit_factor((816, 770), (800, 721), (1366, 720));
+        assert!((721.0 * f + 49.0 - 720.0).abs() < 0.01);
+        assert_eq!(fit_factor((1640, 1500), (1600, 1450), (800, 560)), MIN_FIT);
+    }
 
     #[test]
     fn slider_text_round_trips() {

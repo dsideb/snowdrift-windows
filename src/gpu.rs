@@ -49,6 +49,10 @@ pub const SIDE_OVERHANG: f32 = 4.0;
 /// ... and hangs over its top edge by up to this, logical px.
 pub const LIP: f32 = 4.0;
 
+/// Texture taps along a sharp flake's streak, at most (more cost a lot on
+/// weak GPUs and looked the same).
+const MAX_TAPS: u32 = 8;
+
 /// Constant buffer layout, matching `cbuffer Snow` in snow.hlsl (16-byte rows).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -112,7 +116,7 @@ pub struct PileConstants {
     pub prev: [f32; PILE_SAMPLES],
 }
 
-const _: () = assert!(PILE_SAMPLES % 4 == 0 && size_of::<PileConstants>() <= 65536);
+const _: () = assert!(PILE_SAMPLES.is_multiple_of(4) && size_of::<PileConstants>() <= 65536);
 
 /// Windows above the ledges that can hide them, per monitor.
 pub const MAX_OCCLUDERS: usize = 32;
@@ -230,11 +234,8 @@ pub struct Gpu {
     flake_pass: Option<FlakePass>,
     /// Scissor on: ps_main draws only where the pile, spindrift or Santa can be.
     scissor: ID3D11RasterizerState,
-    /// `--legacy-render`: no compute pass, no clear (a full-screen ps_main), 24
-    /// streak taps, as 0.14.0 drew; for comparing.
-    pub legacy: bool,
-    /// `--faint-cut X` (or 0.003 with `legacy`): Realistic's faint-flake cut
-    /// in place of the Faint distant snow setting's.
+    /// `--faint-cut X`: Realistic's faint-flake cut in place of the Far
+    /// distance setting's.
     pub faint_cut: Option<f32>,
     /// Outlines of big, sharp flakes (core::flake_shapes), with mips.
     shapes: Option<ID3D11ShaderResourceView>,
@@ -244,7 +245,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(legacy: bool, faint_cut: Option<f32>) -> Result<Self> {
+    pub fn new(faint_cut: Option<f32>) -> Result<Self> {
         unsafe {
             let levels = [
                 D3D_FEATURE_LEVEL_11_1,
@@ -273,7 +274,7 @@ impl Gpu {
             let factory: IDXGIFactory2 = adapter.GetParent()?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
 
-            let source = shader_source(if legacy { 24 } else { 8 });
+            let source = shader_source();
             let vs_blob = compile(&source, s!("vs_main"), s!("vs_4_0"))?;
             let ps_blob = compile(&source, s!("ps_main"), s!("ps_4_0"))?;
             let mut vs = None;
@@ -286,7 +287,7 @@ impl Gpu {
             device.CreateVertexShader(blob_bytes(&pvs_blob), None, Some(&mut particle_vs))?;
             let mut particle_ps = None;
             device.CreatePixelShader(blob_bytes(&pps_blob), None, Some(&mut particle_ps))?;
-            let flake_pass = if !legacy && device.GetFeatureLevel().0 >= D3D_FEATURE_LEVEL_11_0.0 {
+            let flake_pass = if device.GetFeatureLevel().0 >= D3D_FEATURE_LEVEL_11_0.0 {
                 match FlakePass::new(&device, &source) {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -392,13 +393,24 @@ impl Gpu {
                 particle_count: 0,
                 flake_pass,
                 scissor: scissor.expect("no rasterizer state"),
-                legacy,
                 faint_cut,
                 shapes,
                 santa,
                 sampler: sampler.expect("no sampler"),
             })
         }
+    }
+
+    /// The device is gone: a driver update, reset or crash, or the graphics
+    /// card was removed. Everything made with it has to be made again.
+    pub fn lost(&self) -> bool {
+        unsafe { self.device.GetDeviceRemovedReason().is_err() }
+    }
+
+    /// Lost, or the graphics cards or drivers changed since it was made (it
+    /// may be on Windows' slow stand-in driver from the middle of an update).
+    pub fn out_of_date(&self) -> bool {
+        self.lost() || !unsafe { self.factory.IsCurrent() }.as_bool()
     }
 
     /// Santa's sprite loaded: he can fly.
@@ -613,13 +625,9 @@ impl Gpu {
             // something: the pile and spindrift strip and Santa in the
             // desktop layer, the whole window while snow crumbles in the
             // overlay. A clear costs far less than shading every pixel.
-            if self.legacy {
-                ctx.Draw(3, 0);
-            } else {
-                ctx.ClearRenderTargetView(target, &[0.0; 4]);
-            }
+            ctx.ClearRenderTargetView(target, &[0.0; 4]);
             let regions = main_regions(&constants, width, height, falling);
-            if !self.legacy && !regions.is_empty() {
+            if !regions.is_empty() {
                 ctx.RSSetState(&self.scissor);
                 for r in &regions {
                     ctx.RSSetScissorRects(Some(&[*r]));
@@ -974,8 +982,7 @@ fn ledge_source() -> String {
     )
 }
 
-/// `max_taps`: most texture taps along a sharp flake's streak.
-fn shader_source(max_taps: u32) -> String {
+fn shader_source() -> String {
     let pile_samples = PILE_SAMPLES as f64;
     let pile_vecs = PILE_SAMPLES / 4;
     let ledge_samples = LEDGE_SAMPLES as f64;
@@ -995,7 +1002,7 @@ fn shader_source(max_taps: u32) -> String {
          #define XS_FALL_GRAVITY {FALL_GRAVITY:.1}\n\
          #define XS_PUSH_TAU {PUSH_TAU:.2}\n\
          #define XS_DRIFT_PERIOD {DRIFT_PERIOD:.1}\n\
-         #define XS_MAX_TAPS {max_taps}.0\n\
+         #define XS_MAX_TAPS {MAX_TAPS}.0\n\
          {}\
          #line 1 \"snow.hlsl\"\n{SHADER_SOURCE}",
         particle_defines()

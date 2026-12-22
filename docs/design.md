@@ -72,7 +72,10 @@ These came out of the work so far and hold everywhere:
 | `src/core/bottom_pile.rs` | A monitor's pile as the GPU sees it, eased between steps |
 | `src/core/spindrift.rs` | Wind to the four floats the spindrift shader needs |
 | `src/core/ledges.rs` | Which windows get snow, and each one's pile |
-| `src/core/pile_state.rs` | The saved piles and their text format |
+| `src/core/pile_state.rs` | The saved piles and their text format, and the piles of displays that went away |
+| `src/core/retry.rs` | When to try again after an error on the snow thread |
+| `src/core/text_file.rs` | Reading a settings file in any encoding |
+| `src/core/startup.rs` | Task Manager's choice for "Start with Windows" |
 | `src/core/spans.rs` | Where a window's top edge is open to the sky |
 | `src/core/side_resize.rs` | Snow on a window resized from one side |
 | `src/core/falls.rs` | Snow crumbling off a window: timing and geometry |
@@ -155,8 +158,8 @@ pass that places every flake once and appends the ones on this window to a
 buffer; the vertex shader then draws only those, 4 vertices each, with the
 count taken from the buffer (`DrawInstancedIndirect`). Without feature level
 11, `vs_particle` places each flake again for each of its 6 vertices, for
-every flake of the whole desktop on every monitor. The CPU keeps 64 depth bins; per bin it sends how far the snow at
-that depth has drifted and fallen (wrapped to a repeating area 128 px larger
+every flake of the whole desktop on every monitor. The CPU keeps 96
+depth bins; per bin it sends how far the snow at that depth has drifted and fallen (wrapped to a repeating area 128 px larger
 than the desktop on every side), its screen velocity and, for Classic, its
 diameter and opacity. All flakes in a bin move together; per-flake sway and
 wander are closed-form functions of time added in the shader.
@@ -240,8 +243,11 @@ Classic flakes; each depth and style scales it.
   scrolling noise offsets, height gain); the shader draws it as added light
   in a band at the bottom, with noise in desktop coordinates so it runs on
   across monitors.
-- A paused monitor's pile stays as it is. Piles carry over a monitor change
-  when the monitor keeps its width; they start empty at each launch.
+- A paused monitor's pile stays as it is. A display that goes away
+  (unplugged, asleep, taken out of "Snow on") leaves its pile in
+  `App::kept_piles`, by display number, and gets that one back when it
+  returns, stretched if its width changed. A display never takes another
+  one's pile. Piles are also kept between runs (see "Piles across restarts").
 
 ## Snow on windows
 
@@ -271,7 +277,8 @@ Classic flakes; each depth and style scales it.
   its input queue with the owned window's thread, so each snow window has a
   thread of its own that only pumps messages, and the snow thread only uses
   asynchronous calls on it: a hung app can only hold up its own snow
-  window. If ownership is refused, the window is unowned and restacked each
+  window, and the snow thread for at most half a second while one is made
+  (`CREATE_WAIT`; the window is then made unowned). If ownership is refused, the window is unowned and restacked each
   frame; if one snow window fails, only that window stays bare. It redraws
   only when its snow changes, eases in after a step, or its overhang
   (up to 4 px over the edge and the ends, varying slowly) moves.
@@ -303,11 +310,11 @@ Classic flakes; each depth and style scales it.
 and the snow on windows are written to `%LOCALAPPDATA%\Snowdrift\piles.txt`
 (per user and per PC, apart from `settings.ini`, since it changes all the
 time): on quit, as Windows signs out or shuts down (the tray window's
-`WM_ENDSESSION` waits up to 2 s for the snow thread), and every 5 minutes if
-anything changed. Heights in 0.1 px steps, empty piles left out; a few KB.
+`WM_ENDSESSION` waits up to 2 s for the snow thread), before ending on an
+error, and every 5 minutes if anything changed. Heights in 0.1 px steps, empty piles left out; a few KB.
 - **Bottom piles** come back on the same `\\.\DISPLAYn` at the same width
   in logical px; otherwise that monitor starts bare. Piles of displays not
-  connected now stay in the file for when they are.
+  shown now stay in the file for when they are.
 - **Clear snow piles** (Snow piles tab button, tray menu item, both only
   while bottom piles are on) sets `piles_file::CLEAR_NOW`; the snow thread
   empties every bottom pile with `BottomPile::melt_away` (one 2 s blend down
@@ -319,7 +326,7 @@ anything changed. Heights in 0.1 px steps, empty piles left out; a few KB.
   while the app was off starts bare; so does every window after a restart
   of Windows. Saved snow for a window on another virtual desktop waits until
   it shows.
-- A run with tuning flags (nothing saved) neither restores nor saves piles.
+- A run with tuning flags neither restores nor saves piles.
 
 ## Santa
 
@@ -354,8 +361,8 @@ off within 3 s.
   half render scale) saved at most about 1 W. GPU timestamp queries proved
   unreliable (they include other work between the two queries); use power
   readings (`scripts\perf.ps1`, `nvidia-smi`) instead. `scripts\bench.ps1`
-  compares renderers on fixed scenes (`--preset`, `--seed`,
-  `--legacy-render`) with Windows' per-process GPU engine counters, which
+  measures fixed scenes (`--preset`, `--seed`), and compares tuning flags
+  on them (`-Variants`), with Windows' per-process GPU engine counters, which
   also work on Intel, and separates Snowdrift's load from DWM's.
 - On an Intel N150 (two 1920 x 1080 monitors, 0.14.0) Task Manager showed
   about 35 % GPU for Classic and 60 % for Realistic, up to 80 % in strong
@@ -414,7 +421,7 @@ off within 3 s.
 - **Model** (`core::settings`). `Settings` holds everything; `sanitized()`
   clamps it. Each snow style keeps its own Snow tab values
   (`StyleSettings`: amount, size, opacity, fall speed, sway, placement,
-  coverage); the live values are the current style's, and switching style
+  coverage, far distance, near distance, flake rotation); the live values are the current style's, and switching style
   stores them and restores the other's. Defaults differ from GNOME's where
   Windows needed it (deeper pile because of the taskbar, wind, Santa sizes,
   spindrift opacity) and are pinned by a unit test.
@@ -422,16 +429,27 @@ off within 3 s.
   style keys prefixed `classic-` / `realistic-`. Keys follow GNOME's names
   where the setting exists there. If the file has keys the app no longer
   saves, it is rewritten at startup. `settings-version` says which format
-  wrote it. Version 2 (0.17) renamed the keys whose scale changed and reads
+  wrote it: a file from a newer version is not rewritten at startup, and is
+  kept as a backup (below) before a change is saved over it. Version 2 (0.17) renamed the keys whose scale changed and reads
   the old ones as aliases, converted: `{style}-density` to `{style}-amount`
   (same flake count, at most 100 %) and `{style}-faint-snow` to
   `{style}-far-distance` (same opacity cut); a new key wins over its alias.
   Saved presets convert the same way. Values out of range clamp to the
   nearest limit (fall speeds above 200 % become 200 %). Other removed keys
   are not migrated.
+- **Reading and saving** (`store.rs`). Only a missing file means a first run.
+  One that something else holds is tried again for 2 s; UTF-16 and ANSI files
+  are read too (`core::text_file`). Before the app saves over a file it could
+  not read in full, or that changed since it last read or wrote it, it copies
+  that file to `settings.ini.bak`, and saves nothing if the copy fails. Saves
+  are 0.8 s after the last change, on quit, as Windows signs out and before
+  ending on an error; one lock keeps the two threads' writes apart, and the
+  new file is flushed to disk before it replaces the old one. In a run with
+  tuning flags the live settings are never written: saving a preset then
+  writes the settings the file already had.
 - **Presets**: each saved preset is a `[preset]` section after the
   settings, with a `name` and the usual keys for everything except the
-  Application tab (frame rate, pauses, theme, logging) and the tray pause.
+  Application tab (frame rate, pauses, theme, logging, update check) and the tray pause.
   Applying a preset keeps those. The sections are written in the list's
   order, so reordering the list reorders the file. The four built-ins are
   in code (`BuiltIn::settings`), each as preset text in the file format:
@@ -453,6 +471,8 @@ tab shown. Layout is in 96-DPI units, rebuilt when the window changes monitor
 scale or the theme, accent, monitors or system fonts change. Windows' text
 size (Accessibility > Text size) grows the fonts but not the DPI, so the
 layout uses the window's DPI times the message font's growth over 12 px.
+Where the window would then be larger than the screen's work area, everything
+in it shrinks to fit (`fit_factor`, down to 60 %).
 
 - Tabs are auto radio buttons, switches are check boxes, sliders are
   trackbars with a borderless edit beside them, drop-downs are owner-drawn
@@ -499,22 +519,34 @@ layout uses the window's DPI times the message font's growth over 12 px.
 ## Application shell
 
 - **Tray** (`tray.rs`): a hidden top-level window (not message-only, so it
-  gets `TaskbarCreated` and re-adds the icon after Explorer restarts). Click:
+  gets `TaskbarCreated` and re-adds the icon after Explorer restarts). At
+  sign-in the taskbar may not be ready: adding the icon is tried again every
+  2 s, and the snow runs meanwhile. Click:
   settings; right-click: Settings, Pause snow, Clear snow piles (while bottom
   piles are on), Quit (and "Download Snowdrift
   x.y.z…" once a newer release is known). It also relays `WM_DISPLAYCHANGE`
-  to the snow thread.
+  and work area changes (a taskbar moved or hides itself) to the snow thread.
 - **Single instance**: a named mutex; a second start asks the running one to
   open its settings and exits. The process sets the AppUserModelID
   `dsideb.Snowdrift`, the same as the Start menu shortcut.
 - **Start with Windows**: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
-  written by the installer's task and the Application tab's switch.
+  written by the installer's task and the Application tab's switch. The switch
+  also reads `Explorer\StartupApproved\Run`, where Windows notes an entry
+  turned off in Task Manager (`core::startup`), and clears that note when used.
 - **Installer** (`installer/snowdrift.iss`, built by `scripts\package.ps1`):
   Inno Setup, per user, no admin, version from `Cargo.toml`. The icon is
   drawn in code (`core::icon`) and written to `snowdrift.ico` by
   `snowdrift.exe --write-icon` during packaging, so there is no binary icon
   to keep in step. `snowdrift.manifest` (themed controls, per-monitor DPI v2,
   Windows 10+) is embedded by `build.rs`.
+- **Errors on the snow thread** (`App::recover`, `core::retry`): most often
+  the GPU device is gone, after a driver update or reset. The app lets go of
+  its windows, keeps the piles, and rebuilds everything on a new device after
+  0.25 s, then less and less often up to every 5 s, as a driver can take a
+  while to come back. After 2 minutes of failures in a row it saves the
+  settings and piles, removes the tray icon and ends with a message. A display
+  change also makes a new device when the graphics cards or drivers changed
+  (`Gpu::out_of_date`).
 - **Logging**: `crate::log` goes to stderr (the console in debug builds, or
   the starting terminal with `--stats`), and to
   `%LOCALAPPDATA%\Snowdrift\snowdrift.log` while "Log frame statistics" is
@@ -543,14 +575,15 @@ layout uses the window's DPI times the message font's growth over 12 px.
   `v<version>` on the commit built. Publishing the draft is what makes
   installed copies offer it, so bump the version in `Cargo.toml` first.
 - **Shaders** are compiled at startup with the system's `d3dcompiler_47.dll`
-  (shader model 4.0, feature level 10_0 and up). The app prepends `#define`s
+  (shader model 4.0, feature level 10_0 and up; the pass that places the
+  flakes needs 5.0 and feature level 11_0). The app prepends `#define`s
   generated from the Rust constants, so the two never disagree.
 
 ## Checks
 
-- `cargo test --lib`: about 120 unit tests over `src/core` (piles, ledges,
-  falls, side resizes, Santa, wind, layers, particles, settings and presets).
-  They run on any OS.
+- `cargo test`: the unit tests of `src/core` (piles, ledges, falls, side
+  resizes, Santa, wind, layers, particles, settings and presets) run on any
+  OS; those of the settings window only on Windows.
 - `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings`
   and `cargo fmt --check` check the Windows code from any OS.
 - HLSL can be syntax-checked off Windows with glslang's HLSL front end
@@ -618,8 +651,9 @@ Short, so the same ideas are not tried again without a new reason.
 - *A constant slope limit*: perfectly straight eroded slopes. Now varies.
 
 **Settings and accessibility**
-- *Migrating old settings keys*: dropped; old keys are ignored and the file
-  is rewritten without them.
+- *Migrating every old settings key*: only the keys that version 2 renamed
+  are converted (see Settings). Older ones are ignored and the file is
+  rewritten without them.
 - *`IAccPropServices` annotations for slider values and control types*: UI
   Automation ignores annotated values and patterns. Replaced by providers.
 - *The native drop-down list*: could not be themed to match Windows 10

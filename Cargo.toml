@@ -1,8 +1,8 @@
 [package]
 name = "snowdrift"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 description = "Falling snow over the Windows desktop, a successor to xsnow"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/dsideb/snowdrift-windows"
