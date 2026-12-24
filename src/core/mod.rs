@@ -11,6 +11,7 @@ pub mod icon;
 pub mod layers;
 pub mod ledges;
 pub mod particles;
+pub mod pause;
 pub mod pile_state;
 pub mod retry;
 pub mod rng;

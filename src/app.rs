@@ -16,6 +16,7 @@ use snowdrift::core::heightmap::{PILE_STEP_SECONDS, snowfall_rate};
 use snowdrift::core::layers::{LayerMasks, Split, layer_masks};
 use snowdrift::core::ledges::{Ledges, WindowInfo};
 use snowdrift::core::particles::{self, style_per_mpx};
+use snowdrift::core::pause::{PauseReason, PauseState};
 use snowdrift::core::pile_state::{KeptPiles, SavedMonitor, SavedPiles, SavedWindow, worth_saving};
 use snowdrift::core::retry::Retry;
 use snowdrift::core::rng::Rng;
@@ -1574,15 +1575,18 @@ impl App {
                 "Windows animations on"
             });
         }
-        let global = self.settings.paused
-            || (self.settings.pause_on_battery && battery)
-            || (self.settings.pause_without_animations && animations_off)
-            || unsafe {
+        let reason = PauseReason::of(PauseState {
+            user: self.settings.paused,
+            battery: self.settings.pause_on_battery && battery,
+            animations_off: self.settings.pause_without_animations && animations_off,
+            game: unsafe {
                 matches!(
                     SHQueryUserNotificationState(),
                     Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
                 )
-            };
+            },
+        });
+        let global = reason.is_some();
         let fullscreen_on = if global { None } else { fullscreen_monitor() };
         // Snow crumbling off a window that was just maximised shows first:
         // the pause waits until it has fallen (checked every 0.5 s).
@@ -1595,7 +1599,7 @@ impl App {
                 crate::log(&format!(
                     "monitor {i}: {}",
                     if paused {
-                        "paused (maximised or fullscreen window)"
+                        reason.unwrap_or(PauseReason::Windows).text()
                     } else {
                         "resumed"
                     }
@@ -1604,6 +1608,8 @@ impl App {
                 self.last_frame[i] = None;
             }
         }
+        let covered = !self.overlays.is_empty() && self.overlays.iter().all(|o| !o.visible);
+        crate::tray::set_pause_reason(reason.or(covered.then_some(PauseReason::Windows)));
         if global {
             // Paused: the snow on windows goes too (back on the next frame).
             self.ledge_windows.clear();

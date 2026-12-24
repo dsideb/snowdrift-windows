@@ -73,6 +73,7 @@ These came out of the work so far and hold everywhere:
 | `src/core/spindrift.rs` | Wind to the four floats the spindrift shader needs |
 | `src/core/ledges.rs` | Which windows get snow, and each one's pile |
 | `src/core/pile_state.rs` | The saved piles and their text format, and the piles of displays that went away |
+| `src/core/pause.rs` | Why the snow is paused, for the tray tooltip |
 | `src/core/retry.rs` | When to try again after an error on the snow thread |
 | `src/core/text_file.rs` | Reading a settings file in any encoding |
 | `src/core/startup.rs` | Task Manager's choice for "Start with Windows" |
@@ -351,7 +352,8 @@ off within 3 s.
   All monitors pause when paused from the tray, on battery (optional), while
   Windows animations are off (optional), and during exclusive full-screen
   Direct3D or presentation mode (`SHQueryUserNotificationState`). Checked on
-  window changes and every 0.5 s.
+  window changes and every 0.5 s. While no monitor shows snow, the tray
+  tooltip says why (`core/pause.rs`): "Snowdrift (paused on battery)".
 - In the default placement (all snow behind windows) the overlay draws and
   presents nothing while no snow crumbles. Window snow and pile uploads
   happen only on change.

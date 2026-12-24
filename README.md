@@ -60,9 +60,10 @@ kept well under control.
   display.
 - **Stays out of the way.** Click-through, never takes the focus, stays under
   the taskbar. It pauses on a monitor whose front window is maximised or full
-  screen, during games and presentations, and on battery (optional). It
-  draws at half the refresh rate by default and adds only a few watts of
-  GPU power.
+  screen, during games and presentations, and on battery (on by default, a
+  switch in the Application tab). Point at the tray icon to see why it is
+  paused. It draws at half the refresh rate by default and adds only a few
+  watts of GPU power.
 
 ## Install
 

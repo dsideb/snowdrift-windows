@@ -6,7 +6,9 @@
 //! Explorer restarts.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+
+use snowdrift::core::pause::PauseReason;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -35,6 +37,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_OPEN_SETTINGS: u32 = WM_APP + 2;
 /// Sent by the update thread: a newer release is out.
 pub const WM_UPDATE_FOUND: u32 = WM_APP + 3;
+/// Sent by the snow thread: PAUSE_REASON changed.
+const WM_PAUSE_CHANGED: u32 = WM_APP + 4;
 /// NIN_BALLOONUSERCLICK: the user clicked the notification.
 const NIN_BALLOONUSERCLICK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_USER + 5;
 const TRAY_ID: u32 = 1;
@@ -50,6 +54,9 @@ const CMD_CLEAR_PILES: usize = 104;
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 /// The tray window, for `remove_icon_now`.
 static TRAY_WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Why the snow is paused, as the snow thread last saw it (a PauseReason; 0:
+/// it is not).
+static PAUSE_REASON: AtomicU8 = AtomicU8::new(0);
 
 pub struct Tray {
     pub hwnd: HWND,
@@ -163,10 +170,29 @@ pub fn remove_icon_now() {
     }
 }
 
+/// Tells the tooltip why the snow is paused (any thread; cheap when nothing
+/// changed).
+pub fn set_pause_reason(reason: Option<PauseReason>) {
+    let n = reason.map_or(0, |r| r as u8);
+    if PAUSE_REASON.swap(n, Ordering::Relaxed) != n {
+        let hwnd = HWND(TRAY_WINDOW.load(Ordering::Relaxed) as *mut _);
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_PAUSE_CHANGED, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn tip() -> String {
     let mut tip = String::from("Snowdrift");
-    if crate::store::current().paused {
-        tip.push_str(" (paused)");
+    // The user's own pause is known here before the snow thread sees it.
+    let reason = if crate::store::current().paused {
+        Some(PauseReason::User)
+    } else {
+        PauseReason::from_u8(PAUSE_REASON.load(Ordering::Relaxed))
+            .filter(|r| *r != PauseReason::User)
+    };
+    if let Some(r) = reason {
+        tip.push_str(&format!(" ({})", r.text()));
     }
     if let Some(v) = crate::update::available() {
         tip.push_str(&format!("\nVersion {v} is available"));
@@ -175,7 +201,7 @@ fn tip() -> String {
 }
 
 /// Refreshes the tooltip after pausing or resuming.
-pub fn update_tip(hwnd: HWND) {
+fn update_tip(hwnd: HWND) {
     let mut nid = icon_data(hwnd);
     nid.uFlags = NIF_TIP | NIF_SHOWTIP;
     copy_wide(&mut nid.szTip, &tip());
@@ -324,6 +350,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_UPDATE_FOUND => {
                 on_update_found(hwnd);
+                LRESULT(0)
+            }
+            WM_PAUSE_CHANGED => {
+                update_tip(hwnd);
                 LRESULT(0)
             }
             WM_ENDSESSION if wparam.0 != 0 => {
