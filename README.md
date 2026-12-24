@@ -60,9 +60,10 @@ kept well under control.
   display.
 - **Stays out of the way.** Click-through, never takes the focus, stays under
   the taskbar. It pauses on a monitor whose front window is maximised or full
-  screen, during games and presentations, and on battery (optional). It
-  draws at half the refresh rate by default and adds only a few watts of
-  GPU power.
+  screen, during games and presentations, and on battery (on by default, a
+  switch in the Application tab). Point at the tray icon to see why it is
+  paused. It draws at half the refresh rate by default and adds only a few
+  watts of GPU power.
 
 ## Install
 
@@ -81,8 +82,9 @@ Snowdrift needs Windows 10 or 11, 64-bit, and a Direct3D 10 capable GPU.
    again from the Start menu also opens the settings.
 
 Settings and saved presets are kept in `%APPDATA%\Snowdrift\settings.ini`,
-a plain text file that is safe to edit by hand; they survive reinstalling and
-uninstalling. The piles are kept between runs in
+a plain text file that is safe to edit by hand while Snowdrift is not running;
+they survive reinstalling and uninstalling. If Snowdrift finds that file changed
+or cannot read all of it, it copies it to `settings.ini.bak` before saving over it. The piles are kept between runs in
 `%LOCALAPPDATA%\Snowdrift\piles.txt`; delete it to start bare. Uninstall from
 Settings > Apps like any other app.
 
@@ -96,7 +98,7 @@ attach the newest `crash-….txt` and `.dmp` to an issue.
 
 You need a Windows 10 or 11 PC with:
 
-- [Rust](https://rustup.rs) stable with the MSVC toolchain
+- [Rust](https://rustup.rs) stable, 1.95 or later, with the MSVC toolchain
   (`stable-x86_64-pc-windows-msvc`), plus `clippy` and `rustfmt`;
 - the Visual Studio Build Tools with the "Desktop development with C++"
   workload, for the MSVC linker and the Windows SDK;
@@ -108,7 +110,7 @@ You need a Windows 10 or 11 PC with:
 git clone https://github.com/dsideb/snowdrift-windows
 cd snowdrift-windows
 cargo run                  # debug build, with a console for the log
-cargo test --lib           # unit tests for src/core (also run on Linux and macOS)
+cargo test                 # unit tests (those of src/core also run on Linux and macOS)
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo build --release      # target\release\snowdrift.exe, no console
@@ -123,7 +125,7 @@ running it needs Windows. The shaders are compiled when the app starts, so a
 shader error shows up on the first run.
 
 Command-line options, for measuring and debugging. Tuning options override the
-saved settings for that run only, and nothing is saved while one is in use.
+saved settings for that run only and are never saved.
 
 ```powershell
 snowdrift.exe --stats                # frame, CPU and GPU stats every 10 s in this terminal
@@ -138,15 +140,14 @@ snowdrift.exe --preset snug-at-home --seed 1234   # a built-in preset (put it fi
 snowdrift.exe --wind 200 --gusts 0 --wind-randomness 0   # a steady strong wind
 snowdrift.exe --no-santa             # no Santa
 snowdrift.exe --wind-log             # a line a second: wind speed, gust, spindrift
-snowdrift.exe --legacy-render        # draw as 0.14.0 did, to compare
 snowdrift.exe --faint-cut 0.003      # skip Realistic flakes fainter than 0.3 %, in place of Far distance's cut
 snowdrift.exe --check-updates-now   # ask GitHub for a newer release at once
 snowdrift.exe --crash-test panic     # crash after 5 s (or: fault), to try the crash report
 ```
 
 `scripts\bench.ps1` is the benchmark: the built-in presets and a strong wind,
-each with the current and the 0.14.0 renderer, alternating, repeated, with a
-fixed seed. It records GPU load of Snowdrift and of the Desktop Window Manager
+repeated, with a fixed seed, and with other tuning flags to compare if you give
+any (`-Variants`), alternating. It records GPU load of Snowdrift and of the Desktop Window Manager
 from Windows' counters (any GPU), power from `nvidia-smi` or Windows' Energy
 Meter counters where present, CPU, fps and dropped frames: every second, with
 the wind and gusts (`samples.csv`), and per run as average, 95th percentile and

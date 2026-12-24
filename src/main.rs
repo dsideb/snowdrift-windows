@@ -50,10 +50,11 @@ fn main() {
 /// to `%LOCALAPPDATA%\Snowdrift\snowdrift.log`.
 #[cfg(windows)]
 pub fn log(line: &str) {
-    eprintln!("[snowdrift] {line}");
+    use std::io::Write;
+    // Not eprintln!, which panics when the terminal that started us is gone.
+    let _ = writeln!(std::io::stderr(), "[snowdrift] {line}");
     let mut file = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(f) = file.as_mut() {
-        use std::io::Write;
         let t = LOG_START.elapsed().as_secs_f64();
         if writeln!(f, "[{t:9.1}] {line}").is_err() {
             *file = None;
@@ -96,7 +97,7 @@ pub fn set_log_file(on: bool) {
 fn main() {
     crash::install();
     if let Err(e) = run() {
-        fail(&e);
+        fail("could not start", &e);
     }
 }
 
@@ -113,14 +114,15 @@ fn run() -> windows::core::Result<()> {
     };
     use windows::core::w;
 
-    let options = app::Options::from_args(store::load());
+    let saved = store::load();
+    let options = app::Options::from_args(saved);
     if let Some(path) = &options.write_icon {
         let ico = snowdrift::core::icon::ico(&[16, 20, 24, 32, 40, 48, 64, 256], [255, 255, 255]);
         return std::fs::write(path, ico).map_err(|e| {
             windows::core::Error::new(windows::core::HRESULT(0x80004005u32 as i32), e.to_string())
         });
     }
-    store::init(options.settings);
+    store::init(options.settings, saved, options.save);
     if options.settings.debug_stats {
         set_log_file(true);
     }
@@ -150,8 +152,10 @@ fn run() -> windows::core::Result<()> {
         log(&format!("starting with {options:?}"));
         update::start(tray.hwnd, tray::WM_UPDATE_FOUND);
         crash::test_from_args();
-        if options.open_settings {
-            settings_window::open()?;
+        if options.open_settings
+            && let Err(e) = settings_window::open()
+        {
+            log(&format!("could not open the settings window: {e}"));
         }
 
         // The snow runs on its own thread, so that anything that holds the UI
@@ -173,6 +177,8 @@ fn run() -> windows::core::Result<()> {
 
         QUIT.store(true, Ordering::Relaxed);
         let _ = snow.join();
+        // A change made after the snow thread's last look.
+        store::save_pending();
         drop(tray);
         let _ = CloseHandle(mutex);
     }
@@ -198,13 +204,20 @@ fn snow_thread(options: app::Options) {
         PeekMessageW, QS_ALLINPUT, TranslateMessage,
     };
 
+    let mut app = match app::App::new(options) {
+        Ok(app) => app,
+        Err(e) => fail("could not start", &e),
+    };
+    // An error in the loop is most often a lost GPU device: the app lets go
+    // of everything and rebuilds it, and only gives up when that keeps failing.
     let result = (|| -> windows::core::Result<()> {
-        let mut app = app::App::new(options)?;
         let mut handles = Vec::new();
         let mut owners = Vec::new();
         let mut msg = MSG::default();
         while !QUIT.load(Ordering::Relaxed) {
-            app.housekeeping()?;
+            if let Err(e) = app.housekeeping() {
+                app.recover(e)?;
+            }
             app.wait_handles(&mut handles, &mut owners);
             unsafe {
                 let r = MsgWaitForMultipleObjectsEx(
@@ -214,8 +227,10 @@ fn snow_thread(options: app::Options) {
                     MWMO_INPUTAVAILABLE,
                 );
                 let k = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
-                if k < handles.len() {
-                    app.frame(owners[k])?;
+                if k < handles.len()
+                    && let Err(e) = app.frame(owners[k])
+                {
+                    app.recover(e)?;
                 }
                 // The overlay windows' own messages.
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -224,21 +239,25 @@ fn snow_thread(options: app::Options) {
                 }
             }
         }
-        app.flush();
         Ok(())
     })();
+    app.flush();
     if let Err(e) = result {
-        fail(&e);
+        // Takes its windows away before the message.
+        drop(app);
+        fail("stopped because of an error", &e);
     }
 }
 
-/// Reports a fatal error and ends the process.
+/// Says that Snowdrift `what` ("could not start") because of `e`, and ends
+/// the process.
 #[cfg(windows)]
-fn fail(e: &windows::core::Error) -> ! {
-    log(&format!("error: {e}"));
+fn fail(what: &str, e: &windows::core::Error) -> ! {
+    log(&format!("{what}: {e}"));
+    tray::remove_icon_now();
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-        let text = windows::core::HSTRING::from(format!("Snowdrift could not start:\n\n{e}"));
+        let text = windows::core::HSTRING::from(format!("Snowdrift {what}:\n\n{e}"));
         MessageBoxW(
             None,
             &text,
@@ -246,5 +265,7 @@ fn fail(e: &windows::core::Error) -> ! {
             MB_OK | MB_ICONERROR,
         );
     }
+    // Changed in the settings window while the message was up.
+    store::save_pending();
     std::process::exit(1);
 }

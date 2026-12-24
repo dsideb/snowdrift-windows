@@ -6,6 +6,9 @@
 //! Explorer restarts.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+
+use snowdrift::core::pause::PauseReason;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -21,10 +24,11 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, FindWindowW, GetCursorPos, GetWindowThreadProcessId,
-    MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    KillTimer, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SPI_SETWORKAREA, SetForegroundWindow, SetMenuDefaultItem,
+    SetTimer, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE,
+    WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{Result, w};
 
@@ -33,9 +37,14 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_OPEN_SETTINGS: u32 = WM_APP + 2;
 /// Sent by the update thread: a newer release is out.
 pub const WM_UPDATE_FOUND: u32 = WM_APP + 3;
+/// Sent by the snow thread: PAUSE_REASON changed.
+const WM_PAUSE_CHANGED: u32 = WM_APP + 4;
 /// NIN_BALLOONUSERCLICK: the user clicked the notification.
 const NIN_BALLOONUSERCLICK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_USER + 5;
 const TRAY_ID: u32 = 1;
+/// Timer: tries again to add the icon.
+const TIMER_ICON: usize = 1;
+const ICON_RETRY_MS: u32 = 2000;
 const CMD_SETTINGS: usize = 100;
 const CMD_PAUSE: usize = 101;
 const CMD_QUIT: usize = 102;
@@ -43,6 +52,11 @@ const CMD_UPDATE: usize = 103;
 const CMD_CLEAR_PILES: usize = 104;
 
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
+/// The tray window, for `remove_icon_now`.
+static TRAY_WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Why the snow is paused, as the snow thread last saw it (a PauseReason; 0:
+/// it is not).
+static PAUSE_REASON: AtomicU8 = AtomicU8::new(0);
 
 pub struct Tray {
     pub hwnd: HWND,
@@ -77,7 +91,8 @@ impl Tray {
                 None,
             )?;
 
-            add_icon(hwnd)?;
+            TRAY_WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
+            show_icon(hwnd);
             Ok(Self { hwnd })
         }
     }
@@ -100,8 +115,29 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
+/// Adds the icon. At sign-in the taskbar may not be ready for it, and the
+/// snow does not need it: tried again every ICON_RETRY_MS until it works (and
+/// when Explorer says that a new taskbar is there).
+fn show_icon(hwnd: HWND) {
+    unsafe {
+        match add_icon(hwnd) {
+            Ok(()) => {
+                let _ = KillTimer(Some(hwnd), TIMER_ICON);
+                // Found while there was no icon to notify from.
+                on_update_found(hwnd);
+            }
+            Err(e) => {
+                crate::log(&format!("no tray icon yet: {e}"));
+                SetTimer(Some(hwnd), TIMER_ICON, ICON_RETRY_MS, None);
+            }
+        }
+    }
+}
+
 unsafe fn add_icon(hwnd: HWND) -> Result<()> {
     unsafe {
+        // A failed try can still have added it, and then adding fails for ever.
+        remove_icon(hwnd);
         let mut nid = icon_data(hwnd);
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
         nid.uCallbackMessage = WM_TRAY;
@@ -125,10 +161,38 @@ unsafe fn remove_icon(hwnd: HWND) {
     }
 }
 
+/// Takes the icon away as the app ends on an error (any thread): Windows
+/// would leave it there until the pointer passes over it.
+pub fn remove_icon_now() {
+    let hwnd = HWND(TRAY_WINDOW.load(Ordering::Relaxed) as *mut _);
+    if !hwnd.is_invalid() {
+        unsafe { remove_icon(hwnd) };
+    }
+}
+
+/// Tells the tooltip why the snow is paused (any thread; cheap when nothing
+/// changed).
+pub fn set_pause_reason(reason: Option<PauseReason>) {
+    let n = reason.map_or(0, |r| r as u8);
+    if PAUSE_REASON.swap(n, Ordering::Relaxed) != n {
+        let hwnd = HWND(TRAY_WINDOW.load(Ordering::Relaxed) as *mut _);
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_PAUSE_CHANGED, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn tip() -> String {
     let mut tip = String::from("Snowdrift");
-    if crate::store::current().paused {
-        tip.push_str(" (paused)");
+    // The user's own pause is known here before the snow thread sees it.
+    let reason = if crate::store::current().paused {
+        Some(PauseReason::User)
+    } else {
+        PauseReason::from_u8(PAUSE_REASON.load(Ordering::Relaxed))
+            .filter(|r| *r != PauseReason::User)
+    };
+    if let Some(r) = reason {
+        tip.push_str(&format!(" ({})", r.text()));
     }
     if let Some(v) = crate::update::available() {
         tip.push_str(&format!("\nVersion {v} is available"));
@@ -137,7 +201,7 @@ fn tip() -> String {
 }
 
 /// Refreshes the tooltip after pausing or resuming.
-pub fn update_tip(hwnd: HWND) {
+fn update_tip(hwnd: HWND) {
     let mut nid = icon_data(hwnd);
     nid.uFlags = NIF_TIP | NIF_SHOWTIP;
     copy_wide(&mut nid.szTip, &tip());
@@ -288,14 +352,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 on_update_found(hwnd);
                 LRESULT(0)
             }
+            WM_PAUSE_CHANGED => {
+                update_tip(hwnd);
+                LRESULT(0)
+            }
             WM_ENDSESSION if wparam.0 != 0 => {
                 // Signing out or shutting down: the process may be stopped
                 // once this returns.
+                crate::store::save_pending();
                 crate::piles_file::save_now_and_wait(std::time::Duration::from_secs(2));
                 LRESULT(0)
             }
             WM_DISPLAYCHANGE => {
-                crate::app::DISPLAYS_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+                crate::app::DISPLAYS_CHANGED.store(true, Ordering::Relaxed);
+                LRESULT(0)
+            }
+            WM_SETTINGCHANGE if wparam.0 == SPI_SETWORKAREA.0 as usize => {
+                crate::app::WORK_AREA_CHANGED.store(true, Ordering::Relaxed);
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TIMER_ICON => {
+                show_icon(hwnd);
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -304,7 +381,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             m if Some(&m) == TASKBAR_CREATED.get() => {
-                let _ = add_icon(hwnd);
+                show_icon(hwnd);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),

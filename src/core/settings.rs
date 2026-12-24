@@ -158,7 +158,7 @@ impl Default for SantaSettings {
     }
 }
 
-/// Snow piling up along the bottom of each monitor (on top of the taskbar).
+/// Snow piling up along the bottom of each monitor (behind the taskbar).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PileSettings {
     pub bottom: bool,
@@ -536,7 +536,8 @@ impl Settings {
         let streams = drift("streams", &p.streams);
         let haze = drift("haze", &p.haze);
         format!(
-            "# Snowdrift settings. Edited by the settings window; safe to edit by hand.\n\
+            "# Snowdrift settings. Edited by the settings window; safe to edit by hand\n\
+             # while Snowdrift is not running.\n\
              settings-version = {SETTINGS_VERSION}\n\
              style = {style}\n\
              {styles}\
@@ -735,6 +736,18 @@ impl Settings {
         o.sanitized()
     }
 
+    /// Whether `text` was written by a newer version of the app, whose
+    /// settings this one may not know.
+    pub fn is_newer(text: &str) -> bool {
+        text.lines()
+            .map(str::trim)
+            .take_while(|l| !l.starts_with('['))
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == "settings-version")
+            .and_then(|(_, v)| v.trim().parse::<u32>().ok())
+            .is_some_and(|v| v > SETTINGS_VERSION)
+    }
+
     /// Whether `text` has keys these settings no longer save (settings
     /// removed in an earlier version), so the file is worth rewriting.
     pub fn has_unknown_keys(text: &str) -> bool {
@@ -855,7 +868,7 @@ impl BuiltIn {
         }
     }
 
-    /// One line on what the preset is like, at the bottom of its tile.
+    /// One line on what the preset is like: its tile's tooltip.
     pub fn blurb(self) -> &'static str {
         match self {
             BuiltIn::SilentNight => "Classic and calming",
@@ -1502,6 +1515,16 @@ mod tests {
         let rewritten = file_to_text(&s, &presets);
         assert!(!file_has_unknown_keys(&rewritten));
         assert!(!rewritten.contains("quality") && !rewritten.contains("[window]"));
+    }
+
+    #[test]
+    fn knows_a_file_from_a_newer_version() {
+        let ours = Settings::default().to_text();
+        assert!(!Settings::is_newer(&ours));
+        assert!(!Settings::is_newer("style = classic\n"));
+        assert!(!Settings::is_newer("settings-version = x\n"));
+        assert!(!Settings::is_newer("[preset]\nsettings-version = 99\n"));
+        assert!(Settings::is_newer("# hi\nsettings-version = 99\n"));
     }
 
     #[test]

@@ -397,8 +397,8 @@ mod tests {
             "the rounded end gives up snow: {:?}",
             s.falling
         );
-        for i in 8..=20 {
-            close(s.kept[i], i as f64, "kept");
+        for (i, &h) in s.kept.iter().enumerate().take(21).skip(8) {
+            close(h, i as f64, "kept");
         }
         assert!(s.kept[30] < 15.0, "the cut end is low");
         assert!(s.kept[29] < 29.0, "and slopes up from it");
@@ -499,8 +499,8 @@ mod tests {
             g.kept[(625.0 / step) as usize] > 0.5,
             "snow out past the cut"
         );
-        for i in (642.0 / step).ceil() as usize..64 {
-            assert_eq!(g.kept[i], 0.0, "bare at {i}");
+        for (i, &h) in (g.kept.iter().enumerate()).skip((642.0 / step).ceil() as usize) {
+            assert_eq!(h, 0.0, "bare at {i}");
         }
         for i in (540.0 / step).ceil() as usize..(620.0 / step) as usize {
             assert!((g.kept[i + 1] - g.kept[i]).abs() < 3.5, "smooth at {i}");

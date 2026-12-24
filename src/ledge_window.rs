@@ -14,16 +14,21 @@
 //! window brought forward showed bare first). A cross-thread owner shares its
 //! input queue with the owned window's thread, so each snow window lives on
 //! a small thread of its own that only pumps messages: a hung app can then
-//! only hold up its own snow window, never the snow thread or another app.
+//! only hold up its own snow window, never another app, and the snow thread
+//! for no longer than CREATE_WAIT as the window is made.
 //! The snow thread draws into it and moves it with asynchronous calls only.
 //! When Windows refuses the owner (an elevated app), the window is made
 //! without one and restacked every frame as before.
 
 use std::cell::RefCell;
 use std::sync::Once;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use snowdrift::core::spans::Rect;
-use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    E_ACCESSDENIED, E_FAIL, ERROR_TIMEOUT, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Buffer, ID3D11RenderTargetView, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionTarget, IDCompositionVisual};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -36,8 +41,8 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE, GetMessageW,
-    GetWindow, GetWindowLongW, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE,
+    GetMessageW, GetWindow, GetWindowLongW, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
     IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
     SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindowAsync,
@@ -76,6 +81,10 @@ pub struct LedgeWindow {
 
 /// How long Windows has to cloak a parked snow window along with its owner, s.
 const PARK_GRACE: f64 = 0.5;
+
+/// How long a snow window may take to make, as the snow stands still
+/// meanwhile. A hung app can hold up a window that it owns.
+const CREATE_WAIT: Duration = Duration::from_millis(500);
 
 /// At most this many windows in `denied`.
 const MAX_DENIED: usize = 32;
@@ -428,17 +437,22 @@ fn spawn_window(rect: Rect, owner: Option<HWND>) -> Result<HWND> {
                     return;
                 }
             };
-            let _ = tx.send(Ok(hwnd.0 as usize));
+            if tx.send(Ok(hwnd.0 as usize)).is_err() {
+                // Too late: nobody waits for it any more.
+                let _ = DestroyWindow(hwnd);
+                return;
+            }
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 DispatchMessageW(&msg);
             }
         })
         .map_err(|_| Error::from(E_FAIL))?;
-    match rx.recv() {
+    match rx.recv_timeout(CREATE_WAIT) {
         Ok(Ok(h)) => Ok(HWND(h as *mut std::ffi::c_void)),
         Ok(Err(code)) => Err(code.into()),
-        Err(_) => Err(E_FAIL.into()),
+        Err(RecvTimeoutError::Timeout) => Err(ERROR_TIMEOUT.into()),
+        Err(RecvTimeoutError::Disconnected) => Err(E_FAIL.into()),
     }
 }
 

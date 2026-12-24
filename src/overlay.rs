@@ -97,12 +97,23 @@ enum Placement {
     Desktop(crate::desktop::Host),
 }
 
+/// A swap chain's frame-latency waitable, closed when dropped.
+struct Waitable(HANDLE);
+
+impl Drop for Waitable {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
 /// One click-through window and its swap chain.
 struct Surface {
     hwnd: HWND,
     swap_chain: IDXGISwapChain2,
     target_view: ID3D11RenderTargetView,
-    waitable: HANDLE,
+    waitable: Waitable,
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual,
     width: u32,
@@ -251,6 +262,23 @@ impl Surface {
                 );
             }
 
+            let made = Self::attach(gpu, hwnd, (width, height), (screen_w, screen_h));
+            if made.is_err() {
+                let _ = DestroyWindow(hwnd);
+            }
+            made
+        }
+    }
+
+    /// Gives the new window `hwnd`, `screen` px in size, a swap chain of
+    /// `size` px, and shows it.
+    unsafe fn attach(
+        gpu: &Gpu,
+        hwnd: HWND,
+        (width, height): (u32, u32),
+        (screen_w, screen_h): (i32, i32),
+    ) -> Result<Self> {
+        unsafe {
             // A layered window stays invisible until its attributes are set.
             SetLayeredWindowAttributes(hwnd, Default::default(), 255, LWA_ALPHA)?;
 
@@ -275,7 +303,7 @@ impl Surface {
                 .CreateSwapChainForComposition(&gpu.device, &desc, None)?
                 .cast()?;
             swap_chain.SetMaximumFrameLatency(1)?;
-            let waitable = swap_chain.GetFrameLatencyWaitableObject();
+            let waitable = Waitable(swap_chain.GetFrameLatencyWaitableObject());
 
             let buffer: ID3D11Texture2D = swap_chain.GetBuffer(0)?;
             let mut target_view = None;
@@ -320,7 +348,7 @@ impl Surface {
     /// first signalled handle, the other monitors never get a frame (a
     /// freeze, seen when the snow placement was switched).
     fn try_acquire(&self) -> bool {
-        unsafe { WaitForSingleObject(self.waitable, 0) == WAIT_OBJECT_0 }
+        unsafe { WaitForSingleObject(self.waitable.0, 0) == WAIT_OBJECT_0 }
     }
 
     fn show(&self, visible: bool) {
@@ -334,7 +362,6 @@ impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
-            let _ = windows::Win32::Foundation::CloseHandle(self.waitable);
         }
     }
 }
@@ -433,8 +460,8 @@ impl Overlay {
     /// Signalled when the pacing swap chain can take the next frame.
     pub fn waitable(&self) -> HANDLE {
         match &self.pile_layer {
-            Some(p) if p.pacer => p.surface.waitable,
-            _ => self.surface.waitable,
+            Some(p) if p.pacer => p.surface.waitable.0,
+            _ => self.surface.waitable.0,
         }
     }
 

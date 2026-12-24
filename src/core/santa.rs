@@ -45,7 +45,7 @@ pub fn sheet_bgra_premultiplied() -> Option<(u32, u32, Vec<u8>)> {
         return None;
     }
     buf.truncate(info.buffer_size());
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         let a = u16::from(px[3]);
         let pm = |c: u8| ((u16::from(c) * a + 127) / 255) as u8;
         let (r, g, b) = (pm(px[0]), pm(px[1]), pm(px[2]));
@@ -428,10 +428,12 @@ mod tests {
         assert_eq!((w, h), (3560, 132));
         assert_eq!(px.len(), (w * h * 4) as usize);
         assert!(
-            px.chunks_exact(4)
+            px.as_chunks::<4>()
+                .0
+                .iter()
                 .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
         );
-        assert!(px.chunks_exact(4).any(|p| p[3] == 255));
+        assert!(px.as_chunks::<4>().0.iter().any(|p| p[3] == 255));
     }
 
     #[test]

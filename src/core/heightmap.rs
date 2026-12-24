@@ -1,5 +1,5 @@
-//! A 1D snow heightmap: the pile at the bottom of each monitor (later also the
-//! snow on window tops). Started as a port of snowdrift-gnome's
+//! A 1D snow heightmap: the pile at the bottom of each monitor, and the snow
+//! on a window top. Started as a port of snowdrift-gnome's
 //! `src/core/heightmap.ts`; this version leads, the two are not kept in step.
 //!
 //! `samples` heights spread evenly over the width. Each step:
